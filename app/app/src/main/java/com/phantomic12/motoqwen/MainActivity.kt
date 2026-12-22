@@ -459,12 +459,12 @@ class MainActivity : Activity() {
                 val (files, err) = HuggingFace.listGguf(repo)
                 ui.post {
                     if (files.isEmpty()) {
-                        status.text = "No GGUF files: $err"
+                        status.text = "No .gguf/.tarkh files: $err"
                         return@post
                     }
                     hfRepo = repo
                     hfFiles = files
-                    status.text = "${files.size} GGUF file(s) in $repo"
+                    status.text = "${files.size} model file(s) in $repo"
                     for (f in files) {
                         val row = LinearLayout(this@MainActivity)
                         row.orientation = LinearLayout.VERTICAL

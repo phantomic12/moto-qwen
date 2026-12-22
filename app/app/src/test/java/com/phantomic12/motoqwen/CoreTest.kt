@@ -167,6 +167,13 @@ class CoreTest {
         val maple = Core.curated.first { it.repo == "deepgrove/maple-preview-GGUF" }
         assertEquals("MIT", maple.license)
         assertTrue(maple.files.any { it.contains("TQ1_0") })
+        assertTrue(maple.sizeText.contains("4,984,016,416"))
+        val tarkh = Core.curated.first { it.repo == "RTorney/Qwen4-35B-A3B-Tarkh-Mobile-v2" }
+        assertTrue(tarkh.files.any { it.endsWith(".tarkh") })
+        assertTrue(Core.curated.any { it.repo == "RTorney/MiniCPM5-15B-A2.5B-Tarkh-Mobile-v2" })
+        assertTrue(Core.curated.any { it.repo == "openbmb/MiniCPM5-15B-A2.5B-GGUF" })
+        assertTrue(Core.curated.any { it.repo == "precision-numerics/Boole-1.7B-GGUF" })
+        assertTrue(Core.curated.any { it.repo == "llmsforall/Millie-1.1-35B-A3B-Ternary" })
         val qwen = Core.curated.first { it.repo == "unsloth/Qwen4-35B-A3B-GGUF" }
         assertEquals(2, qwen.files.size)
         for (m in Core.curated) {

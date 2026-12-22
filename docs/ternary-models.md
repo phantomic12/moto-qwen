@@ -6,7 +6,14 @@ Research only. No phone access and no changes to the phone. Hardware facts are f
 CPU-only ceiling with expert reads off (section 11.6). Pager storage rate measured:
 37.3 MB/token misses cost 0.079 s/token, about **470 MB/s** effective; CPU token
 time 0.093 s. So `time/token ≈ 0.093 s (or scaled CPU time) + missed_bytes / 470 MB/s`.
-All speed numbers below are estimates, not measured on rtwo.
+All speed numbers below are estimates, not measured on rtwo, except where marked
+measured.
+
+**Measured pointer (commit `e67ea92`):** Maple-Preview 20B-A1B ran on the rtwo at
+about **55 prompt / 24 gen tok/s up to 32k** context (q4_0 KV), got one **0-kill run
+at 98k**, and its **output control is broken** (rambles, repeats code, fake tool
+calls). Full numbers and logs are in the measured section at the end and in
+`patches/pager-run/maple/results/`.
 
 ## MoE-first shortlist
 
@@ -154,6 +161,63 @@ Download **`maple-preview-TQ1_0-head-Q4_K.gguf`**, **4,984,016,416 bytes (4.98 G
   6.0 tok/s and the 10.7 ceiling. The old dense first test (Bonsai 2 4B, 1.21 GB)
   stays below as the fallback if Maple does not fit or is too slow.
 
+## Newer finds (2026-12-22)
+
+Each entry has name, real size, params / active params, shape, license, link, and a
+fit line for rtwo (7.13 GiB RAM total, keep 6 GB for weights).
+
+| Model / engine | Size (real bytes or GiB) | Params / active | Shape | License | Link | Fits rtwo (6 GB weights)? |
+|---|---|---|---|---|---|---|
+| **Tarkh engine + Qwen4-35B-A3B Tarkh v2** | `Qwen4-35B-A3B-Tarkh-v2.tarkh` **9,438,519,104 B (8.79 GiB)** + required PLE sidecar `qwen4_ple.tarkh` 5,440,180,992 B (5.07 GiB). Tier M-Compact `v2-M`: 8,544,550,912 B (7.96 GiB) | 35.04B / ~3B active, 256 experts top-8, 0% pruned | MoE | Model Apache-2.0; **engine AGPL-3.0** | [HF](https://huggingface.co/RTorney/Qwen4-35B-A3B-Tarkh-Mobile-v2), [engine](https://github.com/RubenTorney/tarkh) | **No:** 8.79 GiB > 6 GB, plus 5.07 GiB sidecar. Tier M-Compact 7.96 GiB still > 6 GB. Not tested on rtwo. |
+| **Tarkh MiniCPM5-15B-A2.5B v2-S** | `MiniCPM5-15B-A2.5B-Tarkh-v2-S.tarkh` **3,927,350,144 B (3.66 GiB)**; v2 M 4,342,055,296 B (4.04 GiB); v2-L 6,068,018,048 B (5.65 GiB) | 15B / 2.5B active, 160 experts top-16, 28 layers | MoE | Apache-2.0 (model); AGPL-3.0 (engine) | [HF](https://huggingface.co/RTorney/MiniCPM5-15B-A2.5B-Tarkh-Mobile-v2) | **Yes** by size: 3.66 GiB (and 4.04 GiB) is under 6 GB. Needs the Tarkh v2.1+ engine, not llama.cpp. |
+| **Ternix-9B** | **2.53 GB** CPU execution weight file (paper claim; no file released) | 9B dense, distilled from Qwen3.5-9B | Dense | No weights/code license; paper arXiv license | [arXiv 2611.36480](https://arxiv.org/abs/2611.36480) | **No file to run:** 2.53 GB would fit 6 GB, but no weights and no runtime are published (search found none). |
+| **Boole-1.7B** | GGUF `Boole-1.7B-Q1_0.gguf` **292,142,912 B (292 MB)**; packed safetensors 247.1 MB | 1.7B dense, 1-bit binary, derived from Qwen3-1.7B | Dense | Apache-2.0 | [GGUF](https://huggingface.co/precision-numerics/Boole-1.7B-GGUF), [card](https://huggingface.co/precision-numerics/Boole-1.7B) | **Yes:** 292 MB, well under 6 GB. |
+| **Triolet-1.7B** | GGUF Q2_0 **496,578,304 B**; TQ1_0 534,130,464 B; engine file 354,512,800 B (354.5 MB) | 1.7B dense ternary, distilled from LFM3-1.7B | Dense | LFM Open License v1.0 | [HF](https://huggingface.co/LISNlab/Triolet-1.7B), [GGUF](https://huggingface.co/mradermacher/Triolet-1.7B-GGUF) | **Yes:** 0.50 GB or less, well under 6 GB. |
+| **RegLUT** (kernels, not a model) | No model file; patch for llama.cpp | Runs 1B-7B ternary models (Falcon3 1B/3B/7B, BitNet b1.58 2B4T) | Kernel | MIT | [GitHub](https://github.com/oadtq/reglut), [arXiv 2612.08817](https://arxiv.org/abs/2612.08817) | No model to fit. Faster ternary prefill; not on our build. |
+| **Millie-1.1-35B-A3B-Ternary** | `Millie-1.1-35B-A3B-Ternary.gguf` **8,310,684,160 B (8.31 GB)** (+0.30 GB vision optional) | 35B / 3B active, ~90% ternary, 256 experts top-8 | MoE | Apache-2.0 (card and `LICENSE` file) | [HF](https://huggingface.co/llmsforall/Millie-1.1-35B-A3B-Ternary) | **No:** 8.31 GB > 6 GB. Custom Millie runtime; ships in the Millie iPhone app. |
+| **BitNet b1.58 2B4T** (BiTNet) | `i2_s` **1.19 GB** | 2.4B dense ternary, 4K ctx | Dense | MIT | [HF](https://huggingface.co/microsoft/bitnet-b1.58-2B-4T) | **Yes:** 1.19 GB. Needs bitnet.cpp (main has known bugs) or an `i2_s` loader. |
+| **CAT-Q Qwen3-30B-A3B W1.58A16** | `Qwen3-30B-A3B-catq-q2_0.gguf` **9,243,195,360 B (9.24 GB)** | 30B / ~3.3B active, 128 experts top-8 | MoE | Apache-2.0 | [HF](https://huggingface.co/IntelLabsChina/CAT-Q) | **No:** 9.24 GB > 6 GB (unless paged). Research quant: 32.9% zeros, ~2.1 bits. |
+| **Geode Ternary Bonsai 2 2B NPU pack** | `T2/` pack **0.9 GB** (0.50 GiB ternary weights + 0.33 GiB vision; `T2/dense.bin` 533,363,968 B) | 2B-class dense hybrid (Bonsai 2 2B, Qwen3.5-2B base) | Dense | Apache-2.0 | [HF](https://huggingface.co/Maximilian228/Geode-Ternary-Bonsai-2-2B), [Geode](https://geode.tifu.xyz) | **Yes** by size (about 0.9 GB), but it is a Geode app pack, not GGUF. |
+
+Notes on the newer finds:
+
+- **Tarkh is an engine, not only a model.** It is a C++20 ARM64 engine (`quanta_core`,
+  AGPL-3.0) with its own `.tarkh` format and Android/iOS app. Tricks: a **hot-expert
+  RAM pool** (hot experts pinned in RAM) while **cold experts are read from disk with
+  `pread()`** (cold bypass, no page-cache pollution); the Qwen4 PLE sidecar is also
+  streamed with `pread()` using only 8.1 MiB RAM; and **compact KV** (`MFlashKV-Edge`,
+  about 170.5 MiB KV at 128K on S24 Ultra, -85%). Claims are **self-reported**: about
+  **17.0 tok/s at 128K** on Galaxy S24 Ultra (12 GB) for Qwen4 256E, and 3.66 GiB
+  MiniCPM5 v2-S for 6-8 GB phones. No independent rtwo run exists. Also keep in mind
+  the engine uses its own runtime, so our llama.cpp build and pager do not run it.
+- **Ternix-9B:** paper only. Paper reports 50.16 mean score (76.9% of the Qwen3.5-9B
+  teacher; some summaries say 77%) with 2.53 GB CPU weights, 32.19 tok/s on Intel Core
+  Ultra 5 and 51.85 tok/s on Apple M6. Methods: 1.67-bit connection encoding, SIMD
+  table lookup, dependency-aware parallel scheduling. No weights, runtime or license
+  are published (checked 2026-12-22).
+- **Boole-1.7B:** binary (1-bit) model; 85.9% benchmark average vs Qwen3-1.7B
+  (50.55 vs 58.83). Use the GGUF for llama.cpp (292 MB); 247 MB is the packed
+  safetensors for vLLM/Humming.
+- **Triolet-1.7B:** 67.3% over 9 benchmarks vs 78.8% for teacher LFM3-1.7B, and
+  above Ternary-Bonsai-2-2B (62.3%). Browser engine file is 354.5 MB; GGUF Q2_0 is
+  496.6 MB.
+- **RegLUT:** faster ternary prefill kernels inside llama.cpp (ARM NEON, x86 AVX2).
+  Paper reports up to **2.97x** over llama.cpp's ternary kernel (up to 1.69x over
+  Vec-LUT) on 512-token prefill, and up to 28% less energy than Vec-LUT. On the
+  Snapdragon 8 Elite phone it ties or trails i8mm Q4_0 (0.94-1.02x) but is 1.19-2.22x
+  faster than other ternary kernels. It is batched prefill only, uses a second
+  TQ2_0 copy for decode, and is not in our build. MIT code.
+- **Millie:** about 90% ternary derivative of Qwen3.6-35B-A3B, ships in the Millie
+  iPhone app; custom runtime, not stock llama-server. The card and `LICENSE` file
+  are Apache-2.0.
+- **CAT-Q:** research post-training quant with learnable scales; 32.9% zeros and
+  about 2.1 bits per weight. Quality about 86% of base (62.55 vs 72.64).
+- **Geode NPU pack:** Geode 0.10.4+ reads PrismML's ternary codes directly in its
+  own format (not GGUF). The card reports about **500 prompt tok/s on the Hexagon
+  NPU** and about **53 answer tok/s** on a Snapdragon 8 Elite phone. The **NPU reads
+  the prompt and the CPU writes the answer**. rtwo uses Snapdragon 8 Gen 2, not
+  8 Elite, so expect lower NPU speed on rtwo (estimate). Fits RAM easily.
+
 ## Dense ternary landscape (kept from the first report)
 
 All models here are dense, so they read the full file per token. Real names and sizes:
@@ -204,6 +268,17 @@ Dense fit arithmetic (48 GB/s RAM proxy, 32-50B params/s compute band): Bonsai 2
 
 ## Sources
 
+- Newer finds: [Tarkh engine](https://github.com/RubenTorney/tarkh),
+  [Tarkh Qwen4 v2](https://huggingface.co/RTorney/Qwen4-35B-A3B-Tarkh-Mobile-v2),
+  [Tarkh MiniCPM5 v2](https://huggingface.co/RTorney/MiniCPM5-15B-A2.5B-Tarkh-Mobile-v2),
+  [Ternix paper](https://arxiv.org/abs/2611.36480),
+  [Boole-1.7B GGUF](https://huggingface.co/precision-numerics/Boole-1.7B-GGUF),
+  [Triolet-1.7B](https://huggingface.co/LISNlab/Triolet-1.7B),
+  [RegLUT](https://github.com/oadtq/reglut),
+  [MiniCPM5-15B-A2.5B](https://huggingface.co/openbmb/MiniCPM5-15B-A2.5B-GGUF),
+  [Millie](https://huggingface.co/llmsforall/Millie-1.1-35B-A3B-Ternary),
+  [CAT-Q](https://huggingface.co/IntelLabsChina/CAT-Q),
+  [Geode pack](https://huggingface.co/Maximilian228/Geode-Ternary-Bonsai-2-2B).
 - Maple: [GGUF card](https://huggingface.co/deepgrove/maple-preview-GGUF),
   [model card](https://deepgrove.ai/maple-preview), [PR #27000](https://github.com/ggml-org/llama.cpp/pull/27000),
   [v0.4.1](https://github.com/ggml-org/llama.cpp/releases/tag/v0.4.1),

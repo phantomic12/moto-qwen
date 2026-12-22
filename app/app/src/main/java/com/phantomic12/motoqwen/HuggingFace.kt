@@ -33,7 +33,7 @@ object HuggingFace {
         }
     }
 
-    /** List .gguf files in a repo (recursive), with size and LFS sha256 when available. */
+    /** List .gguf and .tarkh files in a repo (recursive), with size and LFS sha256 when available. */
     fun listGguf(repo: String): Pair<List<HfFile>, String> {
         val clean = repo.trim().trim('/')
         if (!clean.contains('/')) return emptyList<HfFile>() to "Repo must be owner/name"
@@ -46,7 +46,7 @@ object HuggingFace {
                 val o = arr.getJSONObject(i)
                 if (o.optString("type", "file") != "file") continue
                 val path = o.optString("path", "")
-                if (!path.endsWith(".gguf", ignoreCase = true)) continue
+                if (!path.endsWith(".gguf", ignoreCase = true) && !path.endsWith(".tarkh", ignoreCase = true)) continue
                 val lfs = o.optJSONObject("lfs")
                 val size = lfs?.optLong("size", 0L)?.takeIf { it > 0 } ?: o.optLong("size", 0L)
                 val sha = lfs?.optString("oid", "")?.takeIf { it.length == 64 }

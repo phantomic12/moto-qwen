@@ -103,9 +103,12 @@ live measurements.
 ### Library
 
 Curated list for this phone from `docs/ternary-models.md` and `docs/qwen-fit.md`
-(Maple-Preview, Millie, Qwen4 UD-IQ1_S, Qwen3.6 TQ1_0, CAT-Q, Ternary Nemotron,
+(Maple-Preview, Tarkh Qwen4-35B-A3B, Tarkh MiniCPM5-15B v2-S, MiniCPM5-15B Q4_K_M,
+Boole-1.7B, Millie, Qwen4 UD-IQ1_S, Qwen3.6 TQ1_0, CAT-Q, Ternary Nemotron,
 Qwen2.5 1.5B/Coder 1.5B/3B, Qwen3 1.7B/4B) with file name, size, expected tokens/s
-(estimates are marked), license, link, and a Download button.
+(estimates are marked), license, link, and a Download button. Tarkh `.tarkh`
+files download into the model folder, but they need the Tarkh app to run (not
+llama-server) and are not shown in the Model tab.
 
 Search box: type `owner/name` to list that Hugging Face repo's GGUF files, or
 words to search repos. Files show size and the HF LFS sha256 when available. A
@@ -169,11 +172,12 @@ numbers are faked.
 Source is the public repo `phantomic12/moto-qwen` on GitHub:
 `https://api.github.com/repos/phantomic12/moto-qwen/releases/latest`. The app
 picks the release's `*.apk` asset (preferring a name with `motoqwen` or
-`release`), compares the tag with `BuildConfig.VERSION_NAME` (0.1.1), downloads
+`release`), compares the tag with `BuildConfig.VERSION_NAME` (0.1.2), downloads
 the APK, verifies its SHA256 against the GitHub asset `digest` field when the
 API provides one (and says so plainly if it does not), then installs through
-Android's `PackageInstaller` (system confirmation dialog). Release `v0.1.1` has
-asset `motoqwen-0.1.1.apk` (the previous `v0.1.0` asset is `motoqwen-0.1.0.apk`).
+Android's `PackageInstaller` (system confirmation dialog). Release `v0.1.2` has
+asset `motoqwen-0.1.2.apk` (previous assets are `motoqwen-0.1.1.apk` and
+`motoqwen-0.1.0.apk`).
 If the repo has no release, the screen says HTTP 404.
 
 ## Phone test status (v0.1.1 on rtwo)

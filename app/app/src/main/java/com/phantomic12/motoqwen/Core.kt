@@ -98,19 +98,55 @@ object Core {
             title = "Maple-Preview 20B-A1B (TQ1_0 + Q4_K)",
             repo = "deepgrove/maple-preview-GGUF",
             files = listOf("maple-preview-TQ1_0-head-Q4_K.gguf"),
-            sizeText = "4.98 GB",
-            expectedSpeed = "8-12 tok/s at 32-64k, 6-8 at 128k (estimate, not measured on rtwo)",
+            sizeText = "4.98 GB (4,984,016,416 B)",
+            expectedSpeed = "Measured on rtwo: 55 prompt / 24 gen tok/s up to 32k (q4_0 KV); 0 kills at 98k once; output control broken",
             license = "MIT",
-            note = "Best ternary MoE candidate. Mainline llama.cpp. No pager yet; needs the pager port for best speed."
+            note = "Best ternary MoE candidate. Mainline llama.cpp. Output rambles, repeats code and emits fake tool calls."
+        ),
+        CuratedModel(
+            title = "Tarkh Qwen4-35B-A3B Tarkh v2 (.tarkh)",
+            repo = "RTorney/Qwen4-35B-A3B-Tarkh-Mobile-v2",
+            files = listOf("Qwen4-35B-A3B-Tarkh-v2.tarkh", "qwen4_ple.tarkh"),
+            sizeText = "8.79 GiB (9,438,519,104 B) + 5.07 GiB PLE sidecar",
+            expectedSpeed = "Self-reported 17 tok/s at 128k on S24 Ultra; not measured on rtwo",
+            license = "Apache-2.0 (model); AGPL-3.0 (Tarkh engine)",
+            note = "Tarkh engine format, not GGUF/llama-server; needs the Tarkh app. Hot-expert RAM pool, cold experts via pread. Too big for 6 GB weights on rtwo."
+        ),
+        CuratedModel(
+            title = "Tarkh MiniCPM5-15B-A2.5B v2-S (.tarkh)",
+            repo = "RTorney/MiniCPM5-15B-A2.5B-Tarkh-Mobile-v2",
+            files = listOf("MiniCPM5-15B-A2.5B-Tarkh-v2-S.tarkh"),
+            sizeText = "3.66 GiB (3,927,350,144 B)",
+            expectedSpeed = "Not measured on rtwo; needs Tarkh v2.1+ engine",
+            license = "Apache-2.0 (model); AGPL-3.0 (Tarkh engine)",
+            note = "Fits under 6 GB. Tarkh engine format, not GGUF/llama-server; for 6-8 GB phones."
+        ),
+        CuratedModel(
+            title = "MiniCPM5-15B-A2.5B Q4_K_M",
+            repo = "openbmb/MiniCPM5-15B-A2.5B-GGUF",
+            files = listOf("MiniCPM5-15B-A2.5B-Q4_K_M.gguf"),
+            sizeText = "9.12 GB (9,115,883,936 B)",
+            expectedSpeed = "Estimate 4-6 tok/s CPU with pager; not measured on rtwo",
+            license = "Apache-2.0",
+            note = "MoE 15B total / 2.5B active. 9.12 GB is above the 6 GB weights budget on rtwo; plain mmap is tight."
+        ),
+        CuratedModel(
+            title = "Boole-1.7B Q1_0 (1-bit binary)",
+            repo = "precision-numerics/Boole-1.7B-GGUF",
+            files = listOf("Boole-1.7B-Q1_0.gguf"),
+            sizeText = "292 MB (292,142,912 B)",
+            expectedSpeed = "Estimate 15-30 tok/s CPU; not measured on rtwo",
+            license = "Apache-2.0",
+            note = "1-bit binary dense model from Qwen3-1.7B. Packed safetensors is 247 MB; GGUF is 292 MB. Fits easy."
         ),
         CuratedModel(
             title = "Millie-1.1-35B-A3B-Ternary",
             repo = "llmsforall/Millie-1.1-35B-A3B-Ternary",
             files = listOf("Millie-1.1-35B-A3B-Ternary.gguf"),
-            sizeText = "8.31 GB",
+            sizeText = "8.31 GB (8,310,684,160 B)",
             expectedSpeed = "4-5 tok/s (estimate)",
             license = "Apache-2.0",
-            note = "Custom Millie runtime for its quant format; not for stock llama-server."
+            note = "About 90% ternary derivative of Qwen3.6-35B-A3B; ships in the Millie iPhone app. Custom Millie runtime for its quant format; not for stock llama-server."
         ),
         CuratedModel(
             title = "Qwen4-35B-A3B UD-IQ1_S (measured baseline)",
