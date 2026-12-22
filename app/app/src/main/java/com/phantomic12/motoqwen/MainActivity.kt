@@ -1,0 +1,792 @@
+package com.phantomic12.motoqwen
+
+import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.Typeface
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.text.Editable
+import android.text.InputType
+import android.text.TextWatcher
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.ArrayAdapter
+import android.widget.Button
+import android.widget.EditText
+import android.widget.LinearLayout
+import android.widget.ProgressBar
+import android.widget.ScrollView
+import android.widget.Spinner
+import android.widget.TextView
+import java.io.File
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.util.concurrent.Executors
+
+class MainActivity : Activity() {
+    private val io = Executors.newSingleThreadExecutor()
+    private val ui = Handler(Looper.getMainLooper())
+    private val prefs by lazy { getSharedPreferences("server", MODE_PRIVATE) }
+    private val tabButtons = ArrayList<Button>()
+    private val content by lazy { findViewById<LinearLayout>(R.id.content) }
+    private var currentTab = 0
+    private var statsHandler: Handler? = null
+    private var statsRunnable: Runnable? = null
+    private var statsViews: StatsViews? = null
+
+    private var models: List<ModelFile> = emptyList()
+    private var selectedModel: ModelFile? = null
+    private var rootTextView: TextView? = null
+
+    // Library state
+    private var hfRepo: String? = null
+    private var hfFiles: List<HfFile> = emptyList()
+    private var libraryStatus: TextView? = null
+    private var libraryProgress: ProgressBar? = null
+
+    // Updates state
+    private var latestRelease: ReleaseInfo? = null
+    private var downloadedApk: File? = null
+    private var updateStatus: TextView? = null
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        ensureApiKey()
+        setContentView(R.layout.activity_main)
+        val tabs = listOf("Model", "Library", "Server", "Stats", "Updates")
+        val tabRow = findViewById<LinearLayout>(R.id.tabs)
+        for ((i, name) in tabs.withIndex()) {
+            val b = Button(this)
+            b.text = name
+            b.textSize = 12f
+            b.setPadding(4, 4, 4, 4)
+            b.isAllCaps = false
+            b.setOnClickListener { showTab(i) }
+            tabRow.addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+            tabButtons.add(b)
+        }
+        rootTextView = findViewById(R.id.root_status)
+        if (Build.VERSION.SDK_INT >= 33) {
+            requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 10)
+        }
+        io.execute {
+            val ok = Root.rootOk()
+            ui.post {
+                rootTextView?.text = if (ok) "Root: ok (Magisk su)" else "Root: NOT available. Grant Shell root in Magisk (Superuser tab)."
+                rootTextView?.setTextColor(if (ok) Color.rgb(20, 120, 40) else Color.RED)
+            }
+        }
+        showTab(0)
+    }
+
+    override fun onDestroy() {
+        stopStatsRefresh()
+        io.shutdownNow()
+        super.onDestroy()
+    }
+
+    private fun ensureApiKey() {
+        if (!prefs.contains("api_key")) {
+            val key = (1..32).map { "0123456789abcdef"[ (Math.random() * 16).toInt() ] }.joinToString("")
+            prefs.edit().putString("api_key", key).apply()
+        }
+        if (!prefs.contains("port")) prefs.edit().putInt("port", Core.DEFAULT_PORT).apply()
+        if (!prefs.contains("ctx")) prefs.edit().putInt("ctx", Core.DEFAULT_CTX).apply()
+        if (!prefs.contains("threads")) prefs.edit().putInt("threads", Core.DEFAULT_THREADS).apply()
+        if (!prefs.contains("cache")) prefs.edit().putInt("cache", Core.DEFAULT_CACHE_MB).apply()
+        if (!prefs.contains("workers")) prefs.edit().putInt("workers", Core.DEFAULT_WORKERS).apply()
+    }
+
+    private fun showTab(index: Int) {
+        stopStatsRefresh()
+        currentTab = index
+        for (i in tabButtons.indices) {
+            tabButtons[i].setBackgroundColor(if (i == index) Color.rgb(33, 110, 200) else Color.rgb(225, 225, 225))
+            tabButtons[i].setTextColor(if (i == index) Color.WHITE else Color.BLACK)
+        }
+        content.removeAllViews()
+        when (index) {
+            0 -> buildModelScreen()
+            1 -> buildLibraryScreen()
+            2 -> buildServerScreen()
+            3 -> buildStatsScreen()
+            4 -> buildUpdatesScreen()
+        }
+    }
+
+    // ---------- helpers ----------
+
+    private fun container(): LinearLayout {
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setPadding(dp(12), dp(8), dp(12), dp(24))
+        val scroll = ScrollView(this)
+        scroll.addView(root)
+        content.addView(scroll, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT))
+        return root
+    }
+
+    private fun header(parent: LinearLayout, text: String) {
+        val tv = TextView(this)
+        tv.text = text
+        tv.textSize = 17f
+        tv.setTypeface(Typeface.DEFAULT_BOLD)
+        tv.setPadding(0, dp(10), 0, dp(4))
+        parent.addView(tv)
+    }
+
+    private fun label(parent: LinearLayout, text: String): TextView {
+        val tv = TextView(this)
+        tv.text = text
+        tv.textSize = 13f
+        tv.setPadding(0, dp(4), 0, dp(2))
+        parent.addView(tv)
+        return tv
+    }
+
+    private fun button(parent: LinearLayout, text: String, onClick: () -> Unit): Button {
+        val b = Button(this)
+        b.text = text
+        b.isAllCaps = false
+        b.setOnClickListener { onClick() }
+        parent.addView(b)
+        return b
+    }
+
+    private fun buttonRow(parent: LinearLayout, vararg buttons: Button) {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        for (b in buttons) {
+            (b.parent as? ViewGroup)?.removeView(b)
+            row.addView(b, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        }
+        parent.addView(row)
+    }
+
+    private fun field(parent: LinearLayout, labelText: String, value: String, numeric: Boolean = true): EditText {
+        label(parent, labelText)
+        val e = EditText(this)
+        e.setText(value)
+        if (numeric) e.inputType = InputType.TYPE_CLASS_NUMBER
+        parent.addView(e)
+        return e
+    }
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density).toInt()
+
+    private fun toast(msg: String) = android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_LONG).show()
+
+    private fun copy(text: String, what: String) {
+        val cm = getSystemService(ClipboardManager::class.java)
+        cm.setPrimaryClip(ClipData.newPlainText(what, text))
+        toast("Copied $what")
+    }
+
+    private fun lanIp(): String {
+        try {
+            val ifaces = NetworkInterface.getNetworkInterfaces()
+            for (iface in java.util.Collections.list(ifaces)) {
+                if (!iface.isUp || iface.isLoopback) continue
+                for (addr in java.util.Collections.list(iface.inetAddresses)) {
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) return addr.hostAddress ?: ""
+                }
+            }
+        } catch (_: Exception) {}
+        return "127.0.0.1"
+    }
+
+    // ---------- Model screen ----------
+
+    private fun buildModelScreen() {
+        val root = container()
+        header(root, "Model and server settings")
+        val status = label(root, "Server: checking...")
+        val listLabel = label(root, "Installed models")
+        val spinner = Spinner(this)
+        root.addView(spinner)
+        val budgetView = TextView(this)
+        budgetView.textSize = 13f
+        budgetView.setPadding(0, dp(6), 0, dp(6))
+
+        val ctxField = field(root, "Context size (-c)", prefs.getInt("ctx", Core.DEFAULT_CTX).toString())
+        val threadsField = field(root, "Compute threads (-t)", prefs.getInt("threads", Core.DEFAULT_THREADS).toString())
+        val cacheField = field(root, "Pager cache MB (Qwen4 only)", prefs.getInt("cache", Core.DEFAULT_CACHE_MB).toString())
+        val workersField = field(root, "Pager read workers", prefs.getInt("workers", Core.DEFAULT_WORKERS).toString())
+        val portField = field(root, "Server port", prefs.getInt("port", Core.DEFAULT_PORT).toString())
+        root.addView(budgetView)
+
+        val logView = TextView(this)
+        logView.textSize = 11f
+        logView.typeface = Typeface.MONOSPACE
+        logView.setPadding(0, dp(8), 0, 0)
+
+        fun refreshBudget() {
+            val ctx = ctxField.text.toString().toIntOrNull() ?: Core.DEFAULT_CTX
+            val cache = cacheField.text.toString().toIntOrNull() ?: Core.DEFAULT_CACHE_MB
+            val avail = ServerManager.readMeminfo()?.availableMb ?: 3850L
+            val b = Core.estimateBudget(selectedModel, ctx, cache, avail)
+            val sb = StringBuilder()
+            sb.append("Memory budget before apply:\n")
+            sb.append("  dense/model ${b.denseMb} MB + cache ${b.cacheMb} MB + KV ${b.kvMb} MB + runtime ${b.runtimeMb} MB = ${b.totalMb} MB\n")
+            sb.append("  MemAvailable ${b.availableMb} MB -> ${b.verdict}\n")
+            for (w in b.warnings) sb.append("  ! $w\n")
+            budgetView.text = sb.toString()
+            budgetView.setTextColor(if (b.verdict == "FITS") Color.rgb(20, 110, 40) else Color.rgb(190, 60, 0))
+        }
+
+        val watcher = object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+            override fun afterTextChanged(s: Editable?) { refreshBudget() }
+        }
+        ctxField.addTextChangedListener(watcher)
+        cacheField.addTextChangedListener(watcher)
+
+        val adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, arrayListOf("Scanning..."))
+        adapter.setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        spinner.adapter = adapter
+        spinner.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, view: View?, position: Int, id: Long) {
+                selectedModel = models.getOrNull(position)
+                selectedModel?.let { prefs.edit().putString("model_path", it.path).apply() }
+                refreshBudget()
+            }
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) {}
+        }
+
+        fun scanModels() {
+            io.execute {
+                val cmd = Core.MODEL_DIRS.joinToString("; ") { d ->
+                    "for f in \"$d\"/*.gguf \"$d\"/*/*.gguf; do [ -f \"\$f\" ] && stat -c '%s %n' \"\$f\"; done 2>/dev/null"
+                }
+                val r = Root.run(cmd, 20)
+                val list = Core.parseModelList(r.out)
+                val saved = prefs.getString("model_path", null)
+                ui.post {
+                    models = list
+                    adapter.clear()
+                    if (list.isEmpty()) {
+                        adapter.add("No .gguf files in ${Core.MODEL_DIRS.joinToString(", ")}")
+                    } else {
+                        for (m in list) adapter.add("${m.name}\n${Core.formatBytes(m.sizeBytes)} | ${m.quant}")
+                    }
+                    adapter.notifyDataSetChanged()
+                    val idx = list.indexOfFirst { it.path == saved }.takeIf { it >= 0 } ?: 0
+                    if (list.isNotEmpty()) spinner.setSelection(idx)
+                    refreshBudget()
+                }
+            }
+        }
+
+        val refreshBtn = button(root, "Rescan model folders") { scanModels() }
+        val startBtn = button(root, "Start server with these settings") {
+            val model = selectedModel
+            if (model == null) {
+                toast("Select a model first")
+                return@button
+            }
+            val ctx = ctxField.text.toString().toIntOrNull() ?: 0
+            val threads = threadsField.text.toString().toIntOrNull() ?: 0
+            val cache = cacheField.text.toString().toIntOrNull() ?: 2500
+            val workers = workersField.text.toString().toIntOrNull() ?: 8
+            val port = portField.text.toString().toIntOrNull() ?: 8080
+            if (ctx < 128 || threads !in 1..8 || port !in 1024..65535) {
+                toast("Check context, threads (1-8) and port")
+                return@button
+            }
+            val avail = ServerManager.readMeminfo()?.availableMb ?: 3850L
+            val b = Core.estimateBudget(model, ctx, cache, avail)
+            if (!b.fits) {
+                toast("Will not fit: ${b.totalMb} MB > ${b.availableMb} MB available. Lower context or cache.")
+                return@button
+            }
+            prefs.edit().putInt("ctx", ctx).putInt("threads", threads)
+                .putInt("cache", cache).putInt("workers", workers).putInt("port", port).apply()
+            status.text = "Starting server..."
+            io.execute {
+                val r = ServerManager.start(model, ctx, threads, cache, workers, port, prefs.getString("api_key", "") ?: "")
+                val summary = if (r.ok) "Started: ${r.out.trim().lines().lastOrNull()}" else "Start failed (${r.code}): ${r.err.trim().take(200)} ${r.out.trim().take(100)}"
+                val log = ServerManager.readLogTail(3).trim()
+                ui.post {
+                    status.text = summary
+                    logView.text = log
+                    if (r.ok) {
+                        startService(Intent(this@MainActivity, ServerService::class.java).setAction(ServerService.ACTION_POLL))
+                    } else {
+                        toast(summary)
+                    }
+                }
+            }
+        }
+        val stopBtn = button(root, "Stop server") {
+            status.text = "Stopping..."
+            io.execute {
+                val r = ServerManager.stop()
+                ui.post {
+                    status.text = "Stopped: ${r.out.trim().take(100)}"
+                    startService(Intent(this@MainActivity, ServerService::class.java).setAction(ServerService.ACTION_STOP))
+                }
+            }
+        }
+        buttonRow(root, startBtn, stopBtn)
+        root.addView(logView)
+
+        fun refreshStatus() {
+            io.execute {
+                val pid = ServerManager.runningPid()
+                val bin = ServerManager.serverBinary()
+                val mem = ServerManager.readMeminfo()
+                ui.post {
+                    val sb = StringBuilder()
+                    sb.append(if (pid != null) "Server: RUNNING pid $pid" else "Server: stopped")
+                    sb.append("\nBinary: $bin")
+                    if (mem != null) sb.append("\nRAM: ${mem.usedMb} MB used / ${mem.availableMb} MB available, swap ${mem.swapUsedMb} MB")
+                    status.text = sb.toString()
+                }
+            }
+        }
+        refreshStatus()
+        scanModels()
+        refreshBudget()
+
+        // When returning to this tab after start, refresh server state on a timer once.
+        val h = Handler(Looper.getMainLooper())
+        h.postDelayed({ if (currentTab == 0) refreshStatus() }, 1200)
+    }
+
+    // ---------- Library screen ----------
+
+    private fun buildLibraryScreen() {
+        val root = container()
+        header(root, "Recommended models for rtwo")
+        val status = TextView(this)
+        status.textSize = 12f
+        status.setPadding(0, dp(4), 0, dp(4))
+        libraryStatus = status
+        root.addView(status)
+        val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        progress.max = 1000
+        progress.visibility = View.GONE
+        libraryProgress = progress
+        root.addView(progress)
+
+        for (m in Core.curated) {
+            val box = LinearLayout(this)
+            box.orientation = LinearLayout.VERTICAL
+            box.setPadding(dp(8), dp(8), dp(8), dp(8))
+            box.setBackgroundColor(Color.rgb(242, 244, 248))
+            val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
+            lp.setMargins(0, 0, 0, dp(8))
+            val title = TextView(this)
+            title.text = m.title
+            title.setTypeface(Typeface.DEFAULT_BOLD)
+            box.addView(title)
+            val info = TextView(this)
+            info.textSize = 12f
+            info.text = "Repo: ${m.repo}\nFile: ${m.files.joinToString(", ")}\nSize: ${m.sizeText}\nSpeed: ${m.expectedSpeed}\nLicense: ${m.license}" +
+                (if (m.note.isNotEmpty()) "\nNote: ${m.note}" else "")
+            box.addView(info)
+            val link = TextView(this)
+            link.textSize = 11f
+            link.text = "https://huggingface.co/${m.repo}"
+            link.setTextColor(Color.rgb(20, 80, 200))
+            link.setOnClickListener { copy("https://huggingface.co/${m.repo}", "link") }
+            box.addView(link)
+            val dl = button(box, "Download into ${Core.QWEN_DIR}/models") {
+                val files = ArrayList<HfFile>()
+                status.text = "Checking repo ${m.repo}..."
+                io.execute {
+                    val (listed, err) = HuggingFace.listGguf(m.repo)
+                    if (listed.isEmpty()) {
+                        ui.post { status.text = "Repo lookup failed: $err" }
+                        return@execute
+                    }
+                    val wanted = m.files.map { it.substringAfterLast('/') }
+                    val chosen = listed.filter { f -> wanted.any { w -> f.path.endsWith(w) } }
+                    val todo = if (chosen.isNotEmpty()) chosen else listed
+                    ui.post {
+                        status.text = "Downloading ${todo.size} file(s) from ${m.repo}..."
+                        progress.visibility = View.VISIBLE
+                        progress.progress = 0
+                    }
+                    for (f in todo) {
+                        val (ok, msg) = HuggingFace.download(this, m.repo, f.path, f.sha256, Core.QWEN_DIR + "/models") { done, total, sha ->
+                            ui.post {
+                                if (total > 0) progress.progress = ((done * 1000) / total).toInt()
+                                status.text = "${f.path}: ${Core.formatBytes(done)} / ${Core.formatBytes(total)}" +
+                                    (if (sha != null) "\n$sha" else "")
+                            }
+                        }
+                        if (!ok) {
+                            ui.post { status.text = "Download failed: $msg"; progress.visibility = View.GONE }
+                            return@execute
+                        }
+                    }
+                    ui.post {
+                        status.text = "Download finished: ${todo.joinToString(", ") { it.path }}"
+                        progress.visibility = View.GONE
+                    }
+                }
+            }
+            root.addView(box, lp)
+        }
+
+        header(root, "Search Hugging Face")
+        label(root, "Repo name (owner/name) or search words")
+        val query = EditText(this)
+        query.hint = "e.g. unsloth/Qwen4-35B-A3B-GGUF or maple"
+        root.addView(query)
+        val resultsBox = LinearLayout(this)
+        resultsBox.orientation = LinearLayout.VERTICAL
+        root.addView(resultsBox)
+
+        fun showRepo(repo: String) {
+            status.text = "Loading $repo ..."
+            resultsBox.removeAllViews()
+            io.execute {
+                val (files, err) = HuggingFace.listGguf(repo)
+                ui.post {
+                    if (files.isEmpty()) {
+                        status.text = "No GGUF files: $err"
+                        return@post
+                    }
+                    hfRepo = repo
+                    hfFiles = files
+                    status.text = "${files.size} GGUF file(s) in $repo"
+                    for (f in files) {
+                        val row = LinearLayout(this@MainActivity)
+                        row.orientation = LinearLayout.VERTICAL
+                        row.setPadding(0, dp(4), 0, dp(4))
+                        val t = TextView(this@MainActivity)
+                        t.textSize = 12f
+                        t.text = "${f.path.substringAfterLast('/')}\n${Core.formatBytes(f.sizeBytes)} | " +
+                            (if (f.sha256 != null) "sha256 ${f.sha256.take(12)}..." else "no sha256 from HF")
+                        row.addView(t)
+                        val b = button(row, "Download") {
+                            status.text = "Downloading ${f.path} ..."
+                            progress.visibility = View.VISIBLE
+                            progress.progress = 0
+                            io.execute {
+                                val (ok, msg) = HuggingFace.download(this@MainActivity, repo, f.path, f.sha256, Core.QWEN_DIR + "/models") { done, total, sha ->
+                                    ui.post {
+                                        if (total > 0) progress.progress = ((done * 1000) / total).toInt()
+                                        status.text = "${f.path}: ${Core.formatBytes(done)} / ${Core.formatBytes(total)}" +
+                                            (if (sha != null) "\n$sha" else "")
+                                    }
+                                }
+                                ui.post {
+                                    status.text = msg
+                                    progress.visibility = View.GONE
+                                }
+                            }
+                        }
+                        row.addView(b)
+                        resultsBox.addView(row)
+                    }
+                }
+            }
+        }
+
+        button(root, "Search / open repo") {
+            val text = query.text.toString().trim()
+            if (text.isEmpty()) return@button
+            if (text.contains('/')) {
+                showRepo(text)
+            } else {
+                status.text = "Searching..."
+                io.execute {
+                    val (repos, err) = HuggingFace.searchRepos(text)
+                    ui.post {
+                        resultsBox.removeAllViews()
+                        if (repos.isEmpty()) {
+                            status.text = "No repos: $err"
+                        } else {
+                            status.text = "${repos.size} repo(s); tap one to list GGUF files"
+                            for (r in repos) {
+                                val b = button(resultsBox, r) { showRepo(r) }
+                                b.textSize = 12f
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        header(root, "Installed models")
+        val installedBox = LinearLayout(this)
+        installedBox.orientation = LinearLayout.VERTICAL
+        root.addView(installedBox)
+
+        fun refreshInstalled() {
+            io.execute {
+                val cmd = Core.MODEL_DIRS.joinToString("; ") { d ->
+                    "for f in \"$d\"/*.gguf \"$d\"/*/*.gguf; do [ -f \"\$f\" ] && stat -c '%s %n' \"\$f\"; done 2>/dev/null"
+                }
+                val list = Core.parseModelList(Root.run(cmd, 20).out)
+                ui.post {
+                    installedBox.removeAllViews()
+                    if (list.isEmpty()) {
+                        val t = TextView(this@MainActivity)
+                        t.text = "No models installed."
+                        installedBox.addView(t)
+                    }
+                    for (m in list) {
+                        val row = LinearLayout(this@MainActivity)
+                        row.orientation = LinearLayout.HORIZONTAL
+                        val t = TextView(this@MainActivity)
+                        t.textSize = 12f
+                        t.text = "${m.name}\n${Core.formatBytes(m.sizeBytes)} | ${m.path}"
+                        row.addView(t, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+                        val del = button(row, "Delete") {
+                            io.execute {
+                                val r = HuggingFace.deleteModel(m.path)
+                                ui.post {
+                                    toast(if (r.ok) "Deleted ${m.name}" else "Delete failed: ${r.err.take(120)}")
+                                    refreshInstalled()
+                                }
+                            }
+                        }
+                        installedBox.addView(row)
+                    }
+                }
+            }
+        }
+        refreshInstalled()
+    }
+
+    // ---------- Server screen ----------
+
+    private fun buildServerScreen() {
+        val root = container()
+        header(root, "OpenAI-compatible server")
+        val ip = lanIp()
+        val port = prefs.getInt("port", Core.DEFAULT_PORT)
+        val baseUrl = "http://$ip:$port"
+        val apiUrl = "$baseUrl/v1"
+        val info = TextView(this)
+        info.textSize = 14f
+        info.text = "API URL: $apiUrl\nLocal check URL: http://127.0.0.1:$port/v1\nBind address: 0.0.0.0 (reachable on the home LAN)\nEndpoint for clients: ${baseUrl}/v1/chat/completions"
+        root.addView(info)
+
+        val key = prefs.getString("api_key", "") ?: ""
+        val keyField = field(root, "API key (sent to llama-server as --api-key)", key, numeric = false)
+        label(root, "The server starts with this key when the field is not empty. Clients send 'Authorization: Bearer <key>'. Clear the field to serve without a key on the home network.")
+        val saveBtn = button(root, "Save key") {
+            val v = keyField.text.toString().trim()
+            val safe = v.filter { it.isLetterOrDigit() || it == '-' || it == '_' }
+            prefs.edit().putString("api_key", safe).apply()
+            keyField.setText(safe)
+            toast("Key saved. Restart the server to apply.")
+        }
+        val genBtn = button(root, "Generate new key") {
+            val k = (1..32).map { "0123456789abcdef"[(Math.random() * 16).toInt()] }.joinToString("")
+            keyField.setText(k)
+            prefs.edit().putString("api_key", k).apply()
+            toast("New key saved. Restart the server to apply.")
+        }
+        buttonRow(root, saveBtn, genBtn)
+
+        val copyUrl = button(root, "Copy API base URL") { copy(apiUrl, "API URL") }
+        val copyKey = button(root, "Copy API key") { copy(keyField.text.toString(), "API key") }
+        buttonRow(root, copyUrl, copyKey)
+
+        val result = label(root, "Quick check: not run")
+        button(root, "Check /v1/models") {
+            val k = keyField.text.toString().trim()
+            val p = prefs.getInt("port", Core.DEFAULT_PORT)
+            result.text = "Checking http://127.0.0.1:$p/v1/models ..."
+            io.execute {
+                val (ok, body) = ServerManager.checkModels(p, k)
+                ui.post { result.text = if (ok) "OK /v1/models answered:\n${body.take(300)}" else "FAILED: $body" }
+            }
+        }
+        button(root, "Show status and log") {
+            io.execute {
+                val pid = ServerManager.runningPid()
+                val log = ServerManager.readLogTail(40)
+                ui.post {
+                    result.text = (if (pid != null) "Running pid $pid" else "Not running") + "\n--- log tail ---\n" + log.takeLast(2500)
+                }
+            }
+        }
+    }
+
+    // ---------- Stats screen ----------
+
+    private class StatsViews(val body: TextView, val experts: TextView)
+
+    private fun buildStatsScreen() {
+        val root = container()
+        header(root, "Live stats (while a model runs)")
+        val body = TextView(this)
+        body.textSize = 13f
+        body.typeface = Typeface.MONOSPACE
+        root.addView(body)
+        val experts = TextView(this)
+        experts.textSize = 12f
+        experts.setPadding(0, dp(8), 0, 0)
+        root.addView(experts)
+        statsViews = StatsViews(body, experts)
+        startStatsRefresh()
+    }
+
+    private fun startStatsRefresh() {
+        stopStatsRefresh()
+        val h = Handler(Looper.getMainLooper())
+        statsHandler = h
+        val r = object : Runnable {
+            override fun run() {
+                renderStats()
+                if (currentTab == 3) h.postDelayed(this, 1200)
+            }
+        }
+        statsRunnable = r
+        h.post(r)
+    }
+
+    private fun stopStatsRefresh() {
+        statsRunnable?.let { statsHandler?.removeCallbacks(it) }
+        statsRunnable = null
+        statsHandler = null
+        statsViews = null
+    }
+
+    private fun renderStats() {
+        val views = statsViews ?: return
+        val st = ServerManager.lastStats
+        val sb = StringBuilder()
+        if (!st.alive) {
+            sb.append("Server not running (pid ${st.pid ?: "-"}).\n")
+            sb.append(st.note ?: "Start a model on the Model tab. Stats poll every 2 s while it runs.")
+            sb.append("\n")
+            val p = st.pager
+            if (p != null) {
+                sb.append("End-of-run pager totals (from the log, printed when the server stopped):\n")
+                sb.append("  cache=${p.cacheMb ?: "?"} MB slots=${p.slots ?: "?"} policy=${p.policy ?: "?"}\n")
+                sb.append("  hit rate: ${p.hitRate?.let { String.format(java.util.Locale.US, "%.3f", it) } ?: "n/a"}\n")
+                sb.append("  total pager read: ${p.readBytes?.let { Core.formatBytes(it) } ?: "n/a"}\n")
+            }
+            sb.append("Live hit rate, read MB/token and active experts need the server running.\n")
+            sb.append("The unpatched pager prints only these end-of-run totals; no live numbers are shown instead of guesses.")
+            views.body.text = sb.toString()
+        } else {
+            sb.append("Server pid: ${st.pid}\n")
+            sb.append("Generation now: ${Core.formatRate(st.genPerSecNow)} tok/s\n")
+            sb.append("Generation average since poll start: ${Core.formatRate(st.genPerSecAvg)} tok/s\n")
+            sb.append("Prompt now: ${Core.formatRate(st.promptPerSecNow)} tok/s\n")
+            sb.append("Generation tokens: ${st.genTokens} | Prompt tokens: ${st.promptTokens} | Requests: ${st.requests}\n")
+            sb.append("Context used: ${st.ctxUsed ?: "n/a"} / ${st.ctxTotal ?: "n/a"}" +
+                (if (st.kvCacheUsage != null) " (KV ${String.format(java.util.Locale.US, "%.1f", st.kvCacheUsage * 100)}%%)" else "") + "\n")
+            sb.append("Memory used: ${st.memUsedMb ?: "?"} MB | free/available: ${st.memFreeMb ?: "?"} MB | swap used: ${st.swapUsedMb ?: "?"} MB\n")
+            sb.append("Temperature: ${st.tempC?.let { String.format(java.util.Locale.US, "%.1f C", it) } ?: "n/a"}\n")
+            sb.append("Pager cache hit rate (live): ${st.pagerHitRate?.let { String.format(java.util.Locale.US, "%.3f", it) } ?: "n/a until the run ends with the current pager"}\n")
+            sb.append("Pager read MB/token (live): ${st.pagerReadMbPerToken?.let { String.format(java.util.Locale.US, "%.1f", it) } ?: "n/a until the run ends with the current pager"}\n")
+            sb.append("Pager hits: ${st.pagerHits ?: "n/a"} | misses: ${st.pagerMisses ?: "n/a"} | read bytes: ${st.pagerReadBytes?.let { Core.formatBytes(it) } ?: "n/a"}\n")
+            sb.append("Pager end-of-run totals appear in the log after the server stops. Live pager deltas need LLAMA_EXPERT_PAGER_DEBUG=1 (the app sets it for Qwen4). With the pager-ids patch off, active experts are not reported.\n")
+            st.pager?.let { p ->
+                sb.append("Pager: cache=${p.cacheMb ?: "?"} MB slots=${p.slots ?: "?"} policy=${p.policy ?: "?"} workers=${p.workers ?: "?"} tensors=${p.tensors ?: "?"}\n")
+            }
+            st.note?.let { sb.append("Note: $it\n") }
+            views.body.text = sb.toString()
+        }
+        val ex = StringBuilder()
+        ex.append("Active experts per layer\n")
+        if (st.activeExperts.isNotEmpty()) {
+            ex.append(st.activeExperts.joinToString("\n"))
+        } else {
+            ex.append("Not reported by the current pager binary.\n")
+            ex.append("Without the patch the pager logs only an end-of-run summary ([expert-pager] cache=... hit_rate=... read_bytes=...), printed after the server stops, plus periodic [pager-dbg] totals with debug on. LLAMA_EXPERT_PAGER_TRACE=file logs every routing call to a file, not live per-layer stats.\n")
+            ex.append("Patch in the repo: patches/qwen4-pager-ids.patch adds env LLAMA_PAGER_IDS=1 in ggml/src/ggml-cpu/expert-pager.c. It prints one stderr line per layer per generated token:\n")
+            ex.append("[pager-ids] layer=%d n=%d ids=%d,%d,...\n when LLAMA_PAGER_IDS=1 (off by default). Rebuild with the existing cmake command, then start the server with that env set. This app shows any [pager-ids] line it finds in the server log.")
+        }
+        views.experts.text = ex.toString()
+    }
+
+    // ---------- Updates screen ----------
+
+    private fun buildUpdatesScreen() {
+        val root = container()
+        header(root, "App updates")
+        val info = TextView(this)
+        info.textSize = 13f
+        info.text = "Source: GitHub repo ${Updater.REPO}\nRelease API: ${Updater.API_LATEST}\nAsset: the latest release APK (*.apk) asset.\nCurrent version: ${BuildConfig.VERSION_NAME} (code ${BuildConfig.VERSION_CODE})\nFlow: check release -> download APK -> check SHA256 against the GitHub asset digest when present -> Android package installer."
+        root.addView(info)
+        val status = TextView(this)
+        status.textSize = 12f
+        status.setPadding(0, dp(8), 0, dp(8))
+        updateStatus = status
+        val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
+        progress.max = 1000
+        progress.visibility = View.GONE
+        root.addView(progress)
+
+        button(root, "Check GitHub releases") {
+            status.text = "Checking ${Updater.API_LATEST} ..."
+            io.execute {
+                val (infoRel, err) = Updater.latest()
+                ui.post {
+                    if (infoRel == null) {
+                        status.text = err
+                        latestRelease = null
+                        return@post
+                    }
+                    latestRelease = infoRel
+                    val newer = Updater.isNewer(infoRel.tag, BuildConfig.VERSION_NAME)
+                    val sb = StringBuilder()
+                    sb.append("Latest release: ${infoRel.tag}\n")
+                    sb.append(if (newer) "Newer than installed ${BuildConfig.VERSION_NAME}.\n" else "Same or older than installed ${BuildConfig.VERSION_NAME}.\n")
+                    sb.append("APK asset: ${infoRel.apkName ?: "NONE (release has no .apk asset)"}\n")
+                    if (infoRel.apkSize > 0) sb.append("Size: ${Core.formatBytes(infoRel.apkSize)}\n")
+                    sb.append("Tag digest: ${infoRel.apkDigest ?: "GitHub gave no digest"}\n")
+                    if (infoRel.notes.isNotEmpty()) sb.append("Notes: ${infoRel.notes.take(400)}\n")
+                    status.text = sb.toString()
+                }
+            }
+        }
+        button(root, "Download and verify APK") {
+            val rel = latestRelease
+            if (rel == null) {
+                toast("Check releases first")
+                return@button
+            }
+            if (rel.apkUrl == null) {
+                toast("This release has no APK asset")
+                return@button
+            }
+            status.text = "Downloading ${rel.apkName} ..."
+            progress.visibility = View.VISIBLE
+            progress.progress = 0
+            io.execute {
+                val (file, msg) = Updater.download(this, rel) { done, total ->
+                    ui.post {
+                        if (total > 0) progress.progress = ((done * 1000) / total).toInt()
+                        status.text = "Downloading: ${Core.formatBytes(done)} / ${Core.formatBytes(total)}"
+                    }
+                }
+                ui.post {
+                    progress.visibility = View.GONE
+                    status.text = msg
+                    downloadedApk = file
+                }
+            }
+        }
+        button(root, "Install downloaded APK") {
+            val f = downloadedApk
+            if (f == null || !f.exists()) {
+                toast("Download an APK first")
+                return@button
+            }
+            val (ok, msg) = Updater.install(this, f)
+            status.text = msg
+            toast(msg)
+        }
+    }
+}
+

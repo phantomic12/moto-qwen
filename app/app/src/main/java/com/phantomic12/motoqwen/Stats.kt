@@ -1,0 +1,341 @@
+package com.phantomic12.motoqwen
+
+import java.net.HttpURLConnection
+import java.net.URL
+import java.util.Locale
+
+data class Stats(
+    val alive: Boolean = false,
+    val pid: Int? = null,
+    val genPerSecNow: Double? = null,
+    val genPerSecAvg: Double? = null,
+    val promptPerSecNow: Double? = null,
+    val promptTokens: Long = 0,
+    val genTokens: Long = 0,
+    val requests: Long = 0,
+    val ctxTotal: Int? = null,
+    val ctxUsed: Int? = null,
+    val kvCacheUsage: Double? = null,
+    val memUsedMb: Long? = null,
+    val memFreeMb: Long? = null,
+    val swapUsedMb: Long? = null,
+    val tempC: Double? = null,
+    val pager: ServerSummary? = null,
+    val pagerHitRate: Double? = null,
+    val pagerReadMbPerToken: Double? = null,
+    val pagerHits: Long? = null,
+    val pagerMisses: Long? = null,
+    val pagerReadBytes: Long? = null,
+    val activeExperts: List<String> = emptyList(),
+    val note: String? = null
+)
+
+object ServerManager {
+    @Volatile var lastStats: Stats = Stats()
+    @Volatile var lastError: String? = null
+
+    // Previous sample for rate calculation, kept by the poller.
+    private var prevGen: Long? = null
+    private var prevPrompt: Long? = null
+    private var prevTime: Long? = null
+    private var firstGen: Long? = null
+    private var firstTime: Long? = null
+    private var firstPrompt: Long? = null
+    private var baseGen: Long = 0
+    private var basePrompt: Long = 0
+    private var lastGenNow: Double? = null
+    private var lastPromptNow: Double? = null
+
+    fun resetRates() {
+        prevGen = null; prevPrompt = null; prevTime = null
+        firstGen = null; firstTime = null; firstPrompt = null
+        baseGen = 0; basePrompt = 0
+        lastGenNow = null; lastPromptNow = null
+    }
+
+    /** Pick server binary on the phone. */
+    fun serverBinary(): String {
+        val r = Root.run("if [ -x ${Core.SERVER_PAGER} ]; then echo ${Core.SERVER_PAGER}; " +
+            "elif [ -x ${Core.SERVER_PLAIN} ]; then echo ${Core.SERVER_PLAIN}; else echo MISSING; fi")
+        val b = r.out.trim().lines().lastOrNull()?.trim() ?: "MISSING"
+        return b
+    }
+
+    fun runningPid(): Int? {
+        val r = Root.run("if [ -f ${Core.PID_FILE} ]; then P=\$(cat ${Core.PID_FILE}); " +
+            "if [ -n \"\$P\" ] && kill -0 \$P 2>/dev/null; then echo \$P; fi; fi")
+        return r.out.trim().split(Regex("\\s+")).firstOrNull()?.toIntOrNull()
+    }
+
+    fun start(model: ModelFile, ctx: Int, threads: Int, cacheMb: Int, workers: Int, port: Int, apiKey: String): ShellResult {
+        val bin = serverBinary()
+        if (bin == "MISSING") {
+            return ShellResult(2, "", "No server binary at ${Core.SERVER_PAGER} or ${Core.SERVER_PLAIN}")
+        }
+        val q: (String) -> String = { Core.shellQuote(it) }
+        val env = StringBuilder()
+        env.append("LLAMA_MMAP_ADVICE=random ")
+        if (model.isQwen4) {
+            env.append("LLAMA_EXPERT_PAGER_MB=$cacheMb ")
+            env.append("LLAMA_EXPERT_PAGER_POLICY=lru ")
+            env.append("LLAMA_EXPERT_PAGER_WORKERS=$workers ")
+            env.append("LLAMA_EXPERT_PAGER_DEBUG=1 ")
+        }
+        val args = StringBuilder()
+        args.append("-m ${q(model.path)} ")
+        if (model.isQwen4) {
+            args.append("--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU ")
+        }
+        args.append("--perf --metrics ")
+        args.append("-c $ctx -t $threads -ngl 0 --fit off --no-mmproj --no-warmup --reasoning off ")
+        args.append("--host 0.0.0.0 --port $port -np 1 --no-webui --seed 1 --temp 0 ")
+        args.append("--cache-ram 0 --no-cache-idle-slots ")
+        val safeKey = apiKey.trim().filter { it.isLetterOrDigit() || it == '-' || it == '_' }
+        if (safeKey.isNotEmpty()) args.append("--api-key ${q(safeKey)} ")
+        val logQ = q(Core.LOG_FILE)
+        val pidQ = q(Core.PID_FILE)
+        val cmd = "mkdir -p ${q(Core.QWEN_DIR)}; cd ${q(Core.QWEN_DIR)} || exit 1; " +
+            "if [ -f $pidQ ]; then OLD=\$(cat $pidQ); if [ -n \"\$OLD\" ] && kill -0 \$OLD 2>/dev/null; then echo \"already running pid \$OLD\"; exit 9; fi; fi; " +
+            "env $env${q(bin)} $args> $logQ 2>&1 < /dev/null & " +
+            "LPID=\$!; echo \$LPID > $pidQ; echo -1000 > /proc/\$LPID/oom_score_adj 2>/dev/null; echo \"PID \$LPID\""
+        val r = Root.run(cmd, 15)
+        if (r.ok) resetRates()
+        return r
+    }
+
+    fun stop(): ShellResult {
+        val pidQ: (String) -> String = { Core.shellQuote(it) }
+        val cmd = "if [ -f ${Core.PID_FILE} ]; then P=\$(cat ${Core.PID_FILE}); " +
+            "kill -INT \$P 2>/dev/null; i=0; while kill -0 \$P 2>/dev/null && [ \$i -lt 15 ]; do sleep 1; i=\$((i+1)); done; " +
+            "kill -TERM \$P 2>/dev/null; sleep 1; kill -9 \$P 2>/dev/null; rm -f ${Core.PID_FILE}; echo \"stopped \$P\"; " +
+            "else echo \"not running\"; fi"
+        return Root.run(cmd, 30)
+    }
+
+    fun readLogTail(lines: Int = 300): String {
+        val q: (String) -> String = { Core.shellQuote(it) }
+        val r = Root.run("if [ -f ${q(Core.LOG_FILE)} ]; then tail -n $lines ${q(Core.LOG_FILE)}; fi")
+        return r.out
+    }
+
+    fun httpGet(url: String, apiKey: String = "", timeoutMs: Int = 2500): Pair<Int, String> {
+        return try {
+            val c = URL(url).openConnection() as HttpURLConnection
+            c.connectTimeout = timeoutMs
+            c.readTimeout = timeoutMs
+            c.requestMethod = "GET"
+            if (apiKey.isNotEmpty()) c.setRequestProperty("Authorization", "Bearer $apiKey")
+            val code = c.responseCode
+            val stream = if (code in 200..299) c.inputStream else c.errorStream
+            val body = stream?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
+            c.disconnect()
+            code to body
+        } catch (e: Exception) {
+            -1 to (e.javaClass.simpleName + ": " + (e.message ?: ""))
+        }
+    }
+
+    fun checkModels(port: Int, apiKey: String): Pair<Boolean, String> {
+        val (code, body) = httpGet("http://127.0.0.1:$port/v1/models", apiKey)
+        if (code == 200) return true to body.take(400)
+        if (code == 401) return false to "HTTP 401: API key missing or wrong"
+        return false to "HTTP $code: ${body.take(300)}"
+    }
+
+    /** Read /proc/meminfo (readable without root on Android). */
+    fun readMeminfo(): MemInfo? {
+        return try {
+            val text = java.io.File("/proc/meminfo").readText()
+            Core.parseMeminfo(text)
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    fun readTemperatures(): Double? {
+        val r = Root.run("for z in /sys/class/thermal/thermal_zone*; do " +
+            "T=\$(cat \$z/type 2>/dev/null); V=\$(cat \$z/temp 2>/dev/null); [ -n \"\$T\" ] && [ -n \"\$V\" ] && echo \"\$T \$V\"; done", 5)
+        if (!r.ok) return null
+        return Core.pickTemperature(r.out)
+    }
+
+    fun readContext(port: Int, apiKey: String): Pair<Int?, Int?> {
+        var ctxTotal: Int? = null
+        var ctxUsed: Int? = null
+        val (pc, pbody) = httpGet("http://127.0.0.1:$port/props", apiKey)
+        if (pc == 200) {
+            try {
+                val o = org.json.JSONObject(pbody)
+                val dg = o.optJSONObject("default_generation_settings")
+                if (dg != null) {
+                    val n = dg.optInt("n_ctx", -1)
+                    if (n > 0) ctxTotal = n
+                }
+            } catch (_: Exception) {}
+        }
+        val (sc, sbody) = httpGet("http://127.0.0.1:$port/slots", apiKey)
+        if (sc == 200) {
+            try {
+                val arr = org.json.JSONArray(sbody)
+                for (i in 0 until arr.length()) {
+                    val slot = arr.getJSONObject(i)
+                    if (ctxTotal == null) {
+                        val n = slot.optInt("n_ctx", -1)
+                        if (n > 0) ctxTotal = n
+                    }
+                    val nt = slot.optJSONObject("next_token")
+                    if (nt != null) {
+                        if (ctxTotal == null) {
+                            val n = nt.optInt("n_ctx", -1)
+                            if (n > 0) ctxTotal = n
+                        }
+                        val np = nt.optInt("n_past", -1)
+                        if (np >= 0) ctxUsed = maxOf(ctxUsed ?: 0, np)
+                    }
+                }
+            } catch (_: Exception) {}
+        }
+        return ctxTotal to ctxUsed
+    }
+
+    /** One poll of everything. Called from the foreground service every ~2 s. */
+    fun poll(port: Int, apiKey: String): Stats {
+        val pid = runningPid()
+        if (pid == null) {
+            resetRates()
+            var summary: ServerSummary? = null
+            val log = readLogTail(250)
+            for (line in log.lines()) {
+                val s = Core.parsePagerSummary(line)
+                if (s != null) summary = s
+            }
+            val note = if (summary != null) {
+                "Server is not running. Showing the last end-of-run pager summary from the log."
+            } else {
+                "Server is not running. No end-of-run pager summary in the log."
+            }
+            lastStats = Stats(
+                alive = false,
+                pager = summary,
+                pagerHitRate = summary?.hitRate,
+                pagerReadBytes = summary?.readBytes,
+                pagerHits = null,
+                pagerMisses = null,
+                note = note
+            )
+            return lastStats
+        }
+        val now = System.currentTimeMillis()
+        val notes = ArrayList<String>()
+        val mem = readMeminfo()
+
+        var promptTokens = 0L
+        var genTokens = 0L
+        var requests = 0L
+        var kvUsage: Double? = null
+        var promptTps: Double? = null
+        var genTps: Double? = null
+        val (mc, mbody) = httpGet("http://127.0.0.1:$port/metrics", apiKey)
+        if (mc == 200) {
+            val m = Core.parseMetrics(mbody)
+            promptTokens = m.promptTokens
+            genTokens = m.genTokens
+            requests = m.requests
+            kvUsage = m.kvCacheUsage
+            promptTps = m.promptTokensPerSec
+            genTps = m.predictedTokensPerSec
+        } else {
+            notes.add("metrics HTTP $mc")
+        }
+
+        // Rates from counter deltas.
+        if (firstGen == null) {
+            firstGen = genTokens; firstTime = now
+            firstPrompt = promptTokens
+            baseGen = genTokens; basePrompt = promptTokens
+        }
+        val pg = prevGen
+        val pp = prevPrompt
+        val pt = prevTime
+        if (pg != null && pp != null && pt != null && now > pt) {
+            val dt = (now - pt) / 1000.0
+            val dg = genTokens - pg
+            val dp = promptTokens - pp
+            if (dg >= 0) lastGenNow = dg / dt
+            if (dp >= 0) lastPromptNow = dp / dt
+        }
+        prevGen = genTokens; prevPrompt = promptTokens; prevTime = now
+        val elapsed = (now - (firstTime ?: now)) / 1000.0
+        val avgGen = if (elapsed > 0.5) (genTokens - baseGen) / elapsed else null
+        val avgPrompt = if (elapsed > 0.5) (promptTokens - basePrompt) / elapsed else null
+
+        val (ctxTotal, ctxUsed) = readContext(port, apiKey)
+        val temp = readTemperatures()
+
+        val log = readLogTail(250)
+        var pager: ServerSummary? = null
+        var pagerHit: Double? = null
+        var pagerReadMbPerTok: Double? = null
+        var pagerHits: Long? = null
+        var pagerMisses: Long? = null
+        var pagerReadBytes: Long? = null
+        val active = ArrayList<String>()
+        for (line in log.lines()) {
+            val en = Core.parsePagerEnabled(line)
+            if (en != null) pager = en
+            val dbg = Core.parsePagerDbgLine(line)
+            if (dbg != null) {
+                dbg.hits?.let { pagerHits = it }
+                dbg.misses?.let { pagerMisses = it }
+                dbg.readBytes?.let { pagerReadBytes = it }
+            }
+            Core.parsePagerSummary(line)?.let { s ->
+                s.hitRate?.let { pagerHit = it }
+                s.readBytes?.let { pagerReadBytes = it }
+            }
+            if (line.contains("[pager-ids]")) active.add(line.substringAfter("[pager-ids]").trim())
+        }
+        if (pagerHits != null && pagerMisses != null) {
+            val h = pagerHits!!; val mi = pagerMisses!!
+            val total = h + mi
+            if (total > 0) pagerHit = h.toDouble() / total.toDouble()
+        }
+        if (pagerReadBytes != null && genTokens > 0) {
+            // Debug lines count read_bytes over generation only (after the prompt).
+            val dbg = Core.parsePagerDbgLine(log.lines().lastOrNull { it.contains("read_bytes_delta=") } ?: "")
+            if (dbg != null) {
+                // delta line spans 120 gen ops; read MB per token = delta bytes / 120
+                pagerReadMbPerTok = (dbg.readBytes ?: 0L) / 120.0 / 1_000_000.0
+            }
+        }
+        if (genTps == null) genTps = null
+
+        val st = Stats(
+            alive = true,
+            pid = pid,
+            genPerSecNow = lastGenNow,
+            genPerSecAvg = avgGen,
+            promptPerSecNow = lastPromptNow,
+            promptTokens = promptTokens,
+            genTokens = genTokens,
+            requests = requests,
+            ctxTotal = ctxTotal,
+            ctxUsed = ctxUsed,
+            kvCacheUsage = kvUsage,
+            memUsedMb = mem?.usedMb,
+            memFreeMb = mem?.availableMb,
+            swapUsedMb = mem?.swapUsedMb,
+            tempC = temp,
+            pager = pager,
+            pagerHitRate = pagerHit,
+            pagerReadMbPerToken = pagerReadMbPerTok,
+            pagerHits = pagerHits,
+            pagerMisses = pagerMisses,
+            pagerReadBytes = pagerReadBytes,
+            activeExperts = active.takeLast(8),
+            note = if (notes.isEmpty()) null else notes.joinToString(", ")
+        )
+        lastStats = st
+        return st
+    }
+}
