@@ -24,6 +24,12 @@ rescue/debloat/tune-final-20261221/
 # Agent runtime and experiment output
 .freebuff/
 
+# Android app build output
+app/.gradle/
+app/build/
+app/app/build/
+app/local.properties
+
 # Big assets that stay local: firmware, model files, backups
 fw-1-5/
 models/
