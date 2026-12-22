@@ -1,0 +1,66 @@
+#!/bin/sh
+# tests/bin/fastboot - stub fastboot. Records every call, never touches a device.
+# State lives in $MQ_T, set by tests/lib.sh.
+T=${MQ_T:?tests/lib.sh must set MQ_T}
+echo "fastboot $*" >> "$T/fb.calls"
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -s) shift 2 ;;
+    *) break ;;
+  esac
+done
+case "${1:-}" in
+  --version) echo "fastboot version 36.0.2-14143358-stub"; exit 0 ;;
+  devices)
+    if [ -f "$T/fb.booting" ]; then
+      printf 'PHONE_SERIAL\tfastboot\n'
+    elif [ -n "${FB_SERIAL-}" ]; then
+      printf '%s\t%s\n' "$FB_SERIAL" "${FB_DEV_MODE:-fastboot}"
+    fi
+    exit 0 ;;
+  getvar)
+    # FB_TRANSIENT simulates one dropped read: the first getvar after
+    # reset_stubs answers nothing, the way a re-enumerating phone does.
+    if [ -n "${FB_TRANSIENT:-}" ] && [ ! -f "$T/fb.transient.done" ]; then
+      : > "$T/fb.transient.done"
+      echo "Finished. Total time: 0.001s"
+      exit 0
+    fi
+    case "${2:-}" in
+      product)      echo "product: ${FB_PRODUCT:-rtwo}" ;;
+      current-slot) echo "current-slot: ${FB_SLOT:-b}" ;;
+      is-userspace) if [ -f "$T/fb.state" ]; then echo "is-userspace: yes"; else echo "is-userspace: no"; fi ;;
+      partition-size:*) echo "partition-size:${2#partition-size:}: ${FB_PART_SIZE:-0x800000}" ;;
+      slot-count)     echo "slot-count: ${FB_SLOT_COUNT:-2}" ;;
+      max-download-size) echo "max-download-size: ${FB_MAXDL:-0x30000000}" ;;
+      all)
+        echo "product: rtwo"
+        echo "serialno: PHONE_SERIAL"
+        echo "slot-count: 2"
+        echo "current-slot: b"
+        echo "max-download-size: 805306368"
+        echo "partition-type:init_boot_b: raw"
+        echo "partition-size:init_boot_b: 0x800000"
+        echo "unlocked: yes"
+        echo "secure: no"
+        echo "is-userspace: no"
+        ;;
+      *) echo "${2:-}: value" ;;
+    esac
+    echo "Finished. Total time: 0.002s"; exit 0 ;;
+  reboot)
+    if [ "${2:-}" = "fastboot" ]; then
+      : > "$T/fb.state"
+      echo "Rebooting into fastbootd"
+      exit "${FB_REBOOT_RC:-0}"
+    else
+      echo "Rebooting"
+    fi
+    exit 0 ;;
+  flash)
+    echo "Sending '${3:-}' (1 KB)  OKAY"
+    echo "Writing '${2:-}'  OKAY"
+    echo "Finished. Total time: 0.500s"
+    exit 0 ;;
+esac
+exit 0
