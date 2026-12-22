@@ -13,11 +13,13 @@ index 24f11e8fb..44d292d8c 100644
          ggml-cpu/hbm.cpp
 diff --git a/ggml/src/ggml-cpu/expert-pager.c b/ggml/src/ggml-cpu/expert-pager.c
 new file mode 100644
-index 000000000..83840962a
+index 000000000..263c42ded
 --- /dev/null
 +++ b/ggml/src/ggml-cpu/expert-pager.c
-@@ -0,0 +1,936 @@
+@@ -0,0 +1,1635 @@
++#ifndef _GNU_SOURCE
 +#define _GNU_SOURCE
++#endif
 +
 +#include "expert-pager.h"
 +
@@ -54,13 +56,64 @@ index 000000000..83840962a
 +    int *        slot_of;    // [n_expert]
 +    int *        pins;       // [n_expert]
 +    unsigned char * hot;     // [n_expert], pinned policy from trace
++    int          kind;       // pager_kind for whole-expert LFU pool
++    int          group;      // lfu_groups index, or -1
++    size_t       slice_off;  // byte offset of this tensor slice inside a whole-expert slot
 +} pager_tensor;
++
++typedef enum {
++    PAGER_KIND_OTHER = 0,
++    PAGER_KIND_GATE,
++    PAGER_KIND_UP,
++    PAGER_KIND_DOWN,
++    PAGER_KIND_GATE_UP,
++} pager_kind;
++
++typedef struct {
++    int      expert;
++    int      hot_slot;    // >= 0 when the expert is in a hot slot
++    int      scratch_idx; // >= 0 when the expert is in the scratch pool
++    int      state;       // 0 idle, 1 loading from disk, 2 ready
++} lfu_work_item;
++
++typedef struct {
++    int          layer;
++    int          n_expert;
++    int          n_mats;
++    int          tensor_idx[3];
++    int          kind[3];
++    size_t       slice_off[3];
++    size_t       slice_bytes[3];
++    size_t       whole_stride;
++    size_t       load_bytes;
++    size_t       used_bytes;
++    int          contiguous;  // file layout packs gate/up/down together per expert
++    uint64_t     file_start;  // first byte of expert 0 when contiguous
++    size_t       file_span;   // bytes per expert in the file when contiguous
++    int          final_ti;    // tensor index whose release finishes the layer step
++    int          step_ti;     // tensor index that counts one decode step
++    int          k_hot;       // fixed hot slots for this layer
++    unsigned char * pool_base;
++    int *        slot_expert; // [k_hot], -1 when empty
++    uint32_t *   slot_heat;   // [k_hot]
++    int *        expert_slot; // [n_expert], -1 when cold
++    uint32_t *   expert_heat; // [n_expert]
++    uint64_t     decode_steps;
++    int          work_active;
++    int          work_n;
++    int *        work_of_expert; // [n_expert] -> work index or -1
++    lfu_work_item * work;        // [n_expert]
++} lfu_group;
 +
 +typedef struct {
 +    int      tensor;
 +    int      expert;
 +    int      slot;
 +    uint64_t gen;
++    int      lfu;         // 1 = whole-expert load into scratch
++    int      group;
++    int      wi;
++    int      scratch_idx;
 +} pager_job;
 +
 +typedef struct worker_arg {
@@ -129,6 +182,20 @@ index 000000000..83840962a
 +    unsigned long long dbg_prepare_cnt;
 +    unsigned long long dbg_prev_calls;
 +    unsigned long long dbg_prev_miss;
++
++    // Tarkh-style whole-expert hot pool (LLAMA_PAGER_LFU=1).
++    int          lfu_mode;
++    int          fadv;          // buffered reads drop page cache with FADV_DONTNEED
++    lfu_group    lfu_groups[PAGER_MAX_TENSORS];
++    int          lfu_n_groups;
++    int          lfu_k_hot;
++    int          lfu_max_stride;
++    int          lfu_n_scratch;
++    unsigned char * lfu_pool;
++    unsigned char * lfu_scratch;
++    size_t       lfu_pool_bytes;
++    uint64_t     lfu_promotions;
++    uint64_t     lfu_dropped;
 +} g;
 +
 +static double pager_now_ms(void) {
@@ -138,9 +205,15 @@ index 000000000..83840962a
 +}
 +
 +static void pager_init_locked(void);
++static void lfu_init_locked(void);
 +static void pager_enqueue_locked(int tensor, int expert, int slot, uint64_t gen);
++static int lfu_read_group(lfu_group * grp, int expert, unsigned char * dst, int widx, size_t * out_bytes);
++static void lfu_finalize_locked(lfu_group * grp);
++static void lfu_prepare_locked(int ti, const int32_t * active, int n_active, int64_t n_tokens);
++static void * pager_worker(void * arg);
 +
 +static const char * pager_policy_name(void) {
++    if (g.lfu_mode && !g.noread) return "lfu-pool";
 +    if (g.policy == 1) return "lfu";
 +    if (g.policy == 2) return "pinned";
 +    return "lru";
@@ -157,6 +230,14 @@ index 000000000..83840962a
 +            " hit_rate=%.3f evictions=%" PRIu64 " read_bytes=%" PRIu64 "\n",
 +            g.cache_mb, g.n_slots, pager_policy_name(),
 +            g.hits, g.misses, rate, g.evictions, g.read_bytes);
++    if (g.lfu_mode && !g.noread) {
++        const double lfu_rate = total > 0 ? (double) g.hits / (double) total : 0.0;
++        fprintf(stderr,
++                "[pager-lfu] hits=%" PRIu64 " misses=%" PRIu64 " promotions=%" PRIu64
++                " dropped=%" PRIu64 " hit_rate=%.3f slots_per_layer=%d layers=%d pool_mib=%.1f\n",
++                g.hits, g.misses, g.lfu_promotions, g.lfu_dropped, lfu_rate,
++                g.lfu_k_hot, g.lfu_n_groups, (double) g.lfu_pool_bytes / (1024.0 * 1024.0));
++    }
 +    if (g.debug) {
 +        fprintf(stderr, "[pager-dbg] pread count=%llu avg_ms=%.3f prepare count=%llu avg_ms=%.3f getwait_total_ms=%.1f\n",
 +                g.dbg_pread_cnt,
@@ -190,6 +271,8 @@ index 000000000..83840962a
 +            }
 +            const char * nr = getenv("LLAMA_EXPERT_PAGER_NOREAD");
 +            g.noread = (nr != NULL && atoi(nr) != 0) ? 1 : 0;
++            const char * lfu = getenv("LLAMA_PAGER_LFU");
++            g.lfu_mode = (lfu != NULL && atoi(lfu) != 0) ? 1 : 0;
 +            const char * pf = getenv("LLAMA_EXPERT_PAGER_PREFETCH");
 +            g.prefetch = (pf == NULL || atoi(pf) != 0) ? 1 : 0;
 +            const char * pp = getenv("LLAMA_EXPERT_PAGER_PREFETCH_PREV");
@@ -199,7 +282,14 @@ index 000000000..83840962a
 +            if (g.n_workers < 1) g.n_workers = 1;
 +            if (g.n_workers > PAGER_MAX_WORKERS) g.n_workers = PAGER_MAX_WORKERS;
 +            const char * di = getenv("LLAMA_EXPERT_PAGER_DIRECT");
-+            g.use_direct = (di == NULL || atoi(di) != 0) ? 1 : 0;
++            if (di != NULL) {
++                g.use_direct = atoi(di) != 0 ? 1 : 0;
++            } else {
++                // New LFU pool defaults to buffered whole-expert reads plus FADV_DONTNEED.
++                g.use_direct = g.lfu_mode ? 0 : 1;
++            }
++            const char * fa = getenv("LLAMA_PAGER_FADV");
++            g.fadv = (fa == NULL || atoi(fa) != 0) ? 1 : 0;
 +            const char * dbg = getenv("LLAMA_EXPERT_PAGER_DEBUG");
 +            g.debug = (dbg != NULL && atoi(dbg) != 0) ? 1 : 0;
 +            const char * tr = getenv("LLAMA_EXPERT_PAGER_TRACE");
@@ -243,6 +333,14 @@ index 000000000..83840962a
 +    return fd;
 +}
 +
++static int pager_kind_of(const char * name) {
++    if (strstr(name, "ffn_gate_up_exps") != NULL) return PAGER_KIND_GATE_UP;
++    if (strstr(name, "ffn_gate_exps") != NULL) return PAGER_KIND_GATE;
++    if (strstr(name, "ffn_up_exps") != NULL) return PAGER_KIND_UP;
++    if (strstr(name, "ffn_down_exps") != NULL) return PAGER_KIND_DOWN;
++    return PAGER_KIND_OTHER;
++}
++
 +void ggml_expert_pager_register(const void * tensor, const char * name, const char * path,
 +                                uint64_t file_offs, size_t slice_bytes, int64_t n_expert) {
 +    if (!ggml_expert_pager_enabled()) {
@@ -265,6 +363,9 @@ index 000000000..83840962a
 +    t->n_expert = (int) n_expert;
 +    t->layer = -1;
 +    sscanf(name, "blk.%d.", &t->layer);
++    t->kind = pager_kind_of(name);
++    t->group = -1;
++    t->slice_off = 0;
 +    t->fd = pager_open_file(path, g.use_direct);
 +    t->fd_buf = -1;
 +    t->direct = g.use_direct;
@@ -413,9 +514,16 @@ index 000000000..83840962a
 +    const double dbg_t0 = g.debug ? pager_now_ms() : 0.0;
 +    pthread_mutex_lock(&g.mu);
 +    if (!g.init) {
-+        pager_init_locked();
++        if (g.lfu_mode && !g.noread) {
++            lfu_init_locked();
++        } else {
++            pager_init_locked();
++        }
 +    }
 +
++    if (g.lfu_mode && !g.noread) {
++        lfu_prepare_locked(ti, active, n_active, n_tokens);
++    } else {
 +    if (!g.noread) {
 +        for (int i = 0; i < n_active; i++) {
 +            const int e = active[i];
@@ -528,6 +636,7 @@ index 000000000..83840962a
 +            free(ids);
 +        }
 +    }
++    }
 +
 +    if (g.trace != NULL) {
 +        const pager_tensor * t = &g.tensors[ti];
@@ -593,6 +702,32 @@ index 000000000..83840962a
 +        const unsigned slot = ((unsigned) ti * 65536u + (unsigned) expert) % (unsigned) g.n_slots;
 +        return g.arena + (size_t) slot * g.slot_stride;
 +    }
++    if (g.lfu_mode) {
++        lfu_group * grp = &g.lfu_groups[t->group];
++        const int wi = grp->work_of_expert[expert];
++        if (wi < 0 || wi >= grp->work_n) {
++            return NULL;
++        }
++        lfu_work_item * w = &grp->work[wi];
++        if (__atomic_load_n(&w->state, __ATOMIC_ACQUIRE) != 2) {
++            const double dbg_t0 = g.debug ? pager_now_ms() : 0.0;
++            pthread_mutex_lock(&g.mu);
++            while (w->state != 2) {
++                pthread_cond_wait(&g.cv, &g.mu);
++            }
++            if (g.debug) {
++                __sync_fetch_and_add(&g.dbg_getwait_ns, (unsigned long long) ((pager_now_ms() - dbg_t0) * 1e6));
++            }
++            pthread_mutex_unlock(&g.mu);
++        }
++        unsigned char * base;
++        if (w->hot_slot >= 0) {
++            base = grp->pool_base + (size_t) w->hot_slot * grp->whole_stride;
++        } else {
++            base = g.lfu_scratch + (size_t) w->scratch_idx * (size_t) g.lfu_max_stride;
++        }
++        return base + t->slice_off;
++    }
 +    int slot = t->slot_of[expert];
 +    if (slot >= 0 && __atomic_load_n(&g.slot_state[slot], __ATOMIC_ACQUIRE) == 2) {
 +        const void * ptr = g.arena + (size_t) slot * g.slot_stride;
@@ -618,6 +753,24 @@ index 000000000..83840962a
 +
 +void ggml_expert_pager_release(const void * tensor) {
 +    if (!g.enabled || tensor == NULL) {
++        return;
++    }
++    if (g.lfu_mode && !g.noread) {
++        pthread_mutex_lock(&g.mu);
++        int ti = -1;
++        for (int i = 0; i < g.n_tensors; i++) {
++            if (g.tensors[i].tensor == tensor) {
++                ti = i;
++                break;
++            }
++        }
++        if (ti >= 0) {
++            lfu_group * grp = &g.lfu_groups[g.tensors[ti].group];
++            if (ti == grp->final_ti) {
++                lfu_finalize_locked(grp);
++            }
++        }
++        pthread_mutex_unlock(&g.mu);
 +        return;
 +    }
 +    pthread_mutex_lock(&g.mu);
@@ -657,6 +810,10 @@ index 000000000..83840962a
 +    j->expert = expert;
 +    j->slot = slot;
 +    j->gen = gen;
++    j->lfu = 0;
++    j->group = -1;
++    j->wi = -1;
++    j->scratch_idx = -1;
 +    g.q_tail = (g.q_tail + 1) % PAGER_QUEUE_SIZE;
 +    g.q_count++;
 +    pthread_cond_broadcast(&g.cv);
@@ -701,6 +858,511 @@ index 000000000..83840962a
 +    return (ssize_t) len;
 +}
 +
++static size_t lfu_align_up(size_t v, size_t a) {
++    return (v + a - 1) & ~(a - 1);
++}
++
++static ssize_t lfu_pread_full(int fd, void * dst, size_t len, uint64_t offs) {
++    unsigned char * p = (unsigned char *) dst;
++    size_t done = 0;
++    while (done < len) {
++        const ssize_t r = pread(fd, p + done, len - done, (off_t) (offs + done));
++        if (r < 0) {
++            if (errno == EINTR) continue;
++            return -1;
++        }
++        if (r == 0) break;
++        done += (size_t) r;
++    }
++    return (ssize_t) done;
++}
++
++static void lfu_fadv_drop(int fd, uint64_t offs, size_t len) {
++    if (!g.fadv) return;
++    long ps = sysconf(_SC_PAGESIZE);
++    if (ps <= 0) ps = 4096;
++    const uint64_t a = offs & ~((uint64_t) ps - 1);
++    const uint64_t b = (offs + len + (uint64_t) ps - 1) & ~((uint64_t) ps - 1);
++    if (b > a) {
++        posix_fadvise(fd, (off_t) a, (off_t) (b - a), POSIX_FADV_DONTNEED);
++    }
++}
++
++static int lfu_read_group(lfu_group * grp, int expert, unsigned char * dst, int widx, size_t * out_bytes) {
++    *out_bytes = 0;
++    if (expert < 0 || expert >= grp->n_expert) {
++        return -1;
++    }
++    if (grp->contiguous && !g.use_direct) {
++        pager_tensor * t0 = &g.tensors[grp->tensor_idx[0]];
++        const uint64_t offs = grp->file_start + (uint64_t) expert * (uint64_t) grp->file_span;
++        const ssize_t r = lfu_pread_full(t0->fd, dst, grp->file_span, offs);
++        if (r != (ssize_t) grp->file_span) {
++            return -1;
++        }
++        lfu_fadv_drop(t0->fd, offs, grp->file_span);
++        *out_bytes = grp->file_span;
++        return 0;
++    }
++    for (int m = 0; m < grp->n_mats; m++) {
++        pager_tensor * t = &g.tensors[grp->tensor_idx[m]];
++        unsigned char * d = dst + grp->slice_off[m];
++        const size_t len = grp->slice_bytes[m];
++        if (t->direct) {
++            const ssize_t r = pager_read_slice(t, expert, widx, d);
++            if (r != (ssize_t) len) {
++                return -1;
++            }
++        } else {
++            const uint64_t offs = t->offs + (uint64_t) expert * (uint64_t) len;
++            const ssize_t r = lfu_pread_full(t->fd, d, len, offs);
++            if (r != (ssize_t) len) {
++                return -1;
++            }
++            lfu_fadv_drop(t->fd, offs, len);
++        }
++        *out_bytes += len;
++    }
++    return 0;
++}
++
++static void lfu_finalize_locked(lfu_group * grp) {
++    if (!grp->work_active) {
++        return;
++    }
++    for (int i = 0; i < grp->work_n; i++) {
++        while (grp->work[i].state == 1) {
++            pthread_cond_wait(&g.cv, &g.mu);
++        }
++    }
++    for (int i = 0; i < grp->work_n; i++) {
++        lfu_work_item * w = &grp->work[i];
++        if (w->hot_slot >= 0) {
++            continue;
++        }
++        const int e = w->expert;
++        const uint32_t h = grp->expert_heat[e];
++        int victim = -1;
++        uint32_t min_heat = UINT32_MAX;
++        for (int s = 0; s < grp->k_hot; s++) {
++            if (grp->slot_expert[s] < 0) {
++                victim = s;
++                min_heat = 0;
++                break;
++            }
++            if (grp->slot_heat[s] < min_heat) {
++                min_heat = grp->slot_heat[s];
++                victim = s;
++            }
++        }
++        if (victim >= 0 && h > min_heat) {
++            unsigned char * src = g.lfu_scratch + (size_t) w->scratch_idx * (size_t) g.lfu_max_stride;
++            unsigned char * slot_ptr = grp->pool_base + (size_t) victim * grp->whole_stride;
++            memcpy(slot_ptr, src, grp->used_bytes);
++            const int old = grp->slot_expert[victim];
++            if (old >= 0) {
++                grp->expert_slot[old] = -1;
++            }
++            grp->slot_expert[victim] = e;
++            grp->slot_heat[victim] = h;
++            grp->expert_slot[e] = victim;
++            g.lfu_promotions++;
++        } else {
++            g.lfu_dropped++;
++        }
++    }
++    for (int i = 0; i < grp->work_n; i++) {
++        grp->work_of_expert[grp->work[i].expert] = -1;
++        grp->work[i].state = 0;
++        grp->work[i].hot_slot = -1;
++        grp->work[i].scratch_idx = -1;
++    }
++    grp->work_n = 0;
++    grp->work_active = 0;
++}
++
++static int lfu_work_matches(lfu_group * grp, const int32_t * active, int n_active) {
++    if (!grp->work_active || grp->work_n != n_active) {
++        return 0;
++    }
++    for (int i = 0; i < n_active; i++) {
++        const int e = active[i];
++        if (e < 0 || e >= grp->n_expert || grp->work_of_expert[e] < 0) {
++            return 0;
++        }
++    }
++    return 1;
++}
++
++static void lfu_prepare_locked(int ti, const int32_t * active, int n_active, int64_t n_tokens) {
++    pager_tensor * t = &g.tensors[ti];
++    const int gi = t->group;
++    lfu_group * grp = &g.lfu_groups[gi];
++    if (grp->work_active) {
++        if (lfu_work_matches(grp, active, n_active)) {
++            return;
++        }
++        lfu_finalize_locked(grp);
++    }
++    // One decode step per token per layer, counted when the first matmul of the layer
++    // arrives with a single token. Prefill batches do not advance the aging clock.
++    if (n_tokens == 1) {
++        grp->decode_steps++;
++        if (grp->decode_steps % 64 == 0) {
++            for (int s = 0; s < grp->k_hot; s++) {
++                uint32_t v = grp->slot_heat[s] >> 1;
++                if (grp->slot_expert[s] >= 0 && v == 0) {
++                    v = 1; // an occupied hot slot keeps a floor of 1 so a one-off miss cannot evict it
++                }
++                grp->slot_heat[s] = v;
++            }
++            for (int e = 0; e < grp->n_expert; e++) {
++                grp->expert_heat[e] >>= 1;
++            }
++        }
++    }
++    int n_cold = 0;
++    int wi = 0;
++    for (int i = 0; i < n_active; i++) {
++        const int e = active[i];
++        if (e < 0 || e >= grp->n_expert) {
++            continue;
++        }
++        if (grp->work_of_expert[e] >= 0) {
++            continue;
++        }
++        uint32_t h = grp->expert_heat[e];
++        if (h < 0x00FFFFFFu) {
++            h++;
++        }
++        grp->expert_heat[e] = h;
++        lfu_work_item * w = &grp->work[wi];
++        w->expert = e;
++        w->hot_slot = -1;
++        w->scratch_idx = -1;
++        w->state = 2;
++        const int slot = grp->expert_slot[e];
++        if (slot >= 0) {
++            w->hot_slot = slot;
++            grp->slot_heat[slot] = h;
++            g.hits++;
++        } else {
++            g.misses++;
++            w->scratch_idx = n_cold++;
++            if (g.prefetch) {
++                if (g.q_count >= PAGER_QUEUE_SIZE) {
++                    fprintf(stderr, "[pager-lfu] job queue full\n");
++                    exit(1);
++                }
++                w->state = 1;
++                pager_job * j = &g.queue[g.q_tail];
++                j->tensor = ti;
++                j->expert = e;
++                j->slot = -1;
++                j->gen = 0;
++                j->lfu = 1;
++                j->group = gi;
++                j->wi = wi;
++                j->scratch_idx = w->scratch_idx;
++                g.q_tail = (g.q_tail + 1) % PAGER_QUEUE_SIZE;
++                g.q_count++;
++                pthread_cond_broadcast(&g.cv);
++            } else {
++                unsigned char * dst = g.lfu_scratch + (size_t) w->scratch_idx * (size_t) g.lfu_max_stride;
++                size_t bytes = 0;
++                if (lfu_read_group(grp, e, dst, 0, &bytes) != 0) {
++                    fprintf(stderr, "[pager-lfu] read failed layer %d expert %d: errno=%d (%s)\n",
++                            grp->layer, e, errno, strerror(errno));
++                    exit(1);
++                }
++                g.read_bytes += bytes;
++            }
++        }
++        grp->work_of_expert[e] = wi;
++        wi++;
++    }
++    grp->work_n = wi;
++    grp->work_active = 1;
++}
++
++static void lfu_init_locked(void) {
++    g.init = 1;
++    g.lfu_n_groups = 0;
++    g.max_slice = 0;
++    g.n_layers = 0;
++    for (int i = 0; i < g.n_tensors; i++) {
++        pager_tensor * t = &g.tensors[i];
++        if (t->slice_bytes > g.max_slice) {
++            g.max_slice = t->slice_bytes;
++        }
++        if (t->layer >= 0 && t->layer + 1 > g.n_layers) {
++            g.n_layers = t->layer + 1;
++        }
++        if (t->layer < 0) {
++            t->group = -1;
++            continue;
++        }
++        int gi = -1;
++        for (int k = 0; k < g.lfu_n_groups; k++) {
++            if (g.lfu_groups[k].layer == t->layer) {
++                gi = k;
++                break;
++            }
++        }
++        if (gi < 0) {
++            if (g.lfu_n_groups >= PAGER_MAX_TENSORS) {
++                fprintf(stderr, "[pager-lfu] too many MoE layers\n");
++                exit(1);
++            }
++            gi = g.lfu_n_groups++;
++            lfu_group * ng = &g.lfu_groups[gi];
++            memset(ng, 0, sizeof(*ng));
++            ng->layer = t->layer;
++            ng->n_expert = t->n_expert;
++            ng->final_ti = -1;
++            ng->step_ti = -1;
++        }
++        lfu_group * grp = &g.lfu_groups[gi];
++        if (t->n_expert != grp->n_expert) {
++            fprintf(stderr, "[pager-lfu] expert count mismatch in layer %d (%d vs %d)\n",
++                    t->layer, t->n_expert, grp->n_expert);
++            exit(1);
++        }
++        if (grp->n_mats >= 3) {
++            fprintf(stderr, "[pager-lfu] more than 3 expert tensors in layer %d\n", t->layer);
++            exit(1);
++        }
++        t->group = gi;
++        grp->tensor_idx[grp->n_mats] = i;
++        grp->kind[grp->n_mats] = t->kind;
++        grp->slice_bytes[grp->n_mats] = t->slice_bytes;
++        grp->n_mats++;
++    }
++    if (g.lfu_n_groups == 0) {
++        fprintf(stderr, "[pager-lfu] no routed expert tensors registered\n");
++        exit(1);
++    }
++
++    size_t sum_stride = 0;
++    size_t max_stride = 0;
++    int max_expert = 0;
++    int min_expert = PAGER_MAX_EXPERTS;
++    for (int gi = 0; gi < g.lfu_n_groups; gi++) {
++        lfu_group * grp = &g.lfu_groups[gi];
++        // Order mats gate, gate_up, up, down.
++        for (int a = 1; a < grp->n_mats; a++) {
++            const int ti = grp->tensor_idx[a];
++            const int kd = grp->kind[a];
++            const size_t sb = grp->slice_bytes[a];
++            int rk = 4;
++            if (kd == PAGER_KIND_GATE) rk = 0;
++            else if (kd == PAGER_KIND_GATE_UP) rk = 1;
++            else if (kd == PAGER_KIND_UP) rk = 2;
++            else if (kd == PAGER_KIND_DOWN) rk = 3;
++            int b = a;
++            while (b > 0) {
++                const int kp = grp->kind[b - 1];
++                int rkp = 4;
++                if (kp == PAGER_KIND_GATE) rkp = 0;
++                else if (kp == PAGER_KIND_GATE_UP) rkp = 1;
++                else if (kp == PAGER_KIND_UP) rkp = 2;
++                else if (kp == PAGER_KIND_DOWN) rkp = 3;
++                if (rkp <= rk) break;
++                grp->tensor_idx[b] = grp->tensor_idx[b - 1];
++                grp->kind[b] = grp->kind[b - 1];
++                grp->slice_bytes[b] = grp->slice_bytes[b - 1];
++                b--;
++            }
++            grp->tensor_idx[b] = ti;
++            grp->kind[b] = kd;
++            grp->slice_bytes[b] = sb;
++        }
++        for (int m = 0; m < grp->n_mats; m++) {
++            if (grp->kind[m] == PAGER_KIND_GATE) {
++                grp->step_ti = grp->tensor_idx[m];
++            }
++            if (grp->kind[m] == PAGER_KIND_GATE_UP && grp->step_ti < 0) {
++                grp->step_ti = grp->tensor_idx[m];
++            }
++        }
++        if (grp->step_ti < 0) {
++            grp->step_ti = grp->tensor_idx[0];
++        }
++        for (int m = 0; m < grp->n_mats; m++) {
++            if (grp->kind[m] == PAGER_KIND_DOWN) {
++                grp->final_ti = grp->tensor_idx[m];
++            }
++        }
++        if (grp->final_ti < 0) {
++            grp->final_ti = grp->tensor_idx[grp->n_mats - 1];
++        }
++
++        // One contiguous file read per expert is possible only when all slices of an
++        // expert are packed next to each other in the file for every expert.
++        int contig = 1;
++        for (int m = 1; m < grp->n_mats; m++) {
++            if (strcmp(g.tensors[grp->tensor_idx[0]].path,
++                       g.tensors[grp->tensor_idx[m]].path) != 0) {
++                contig = 0;
++            }
++        }
++        if (contig) {
++            int ord[3] = {0, 1, 2};
++            for (int a = 0; a < grp->n_mats; a++) {
++                for (int b = a + 1; b < grp->n_mats; b++) {
++                    const uint64_t oa = g.tensors[grp->tensor_idx[ord[a]]].offs;
++                    const uint64_t ob = g.tensors[grp->tensor_idx[ord[b]]].offs;
++                    if (ob < oa) {
++                        const int tmp = ord[a];
++                        ord[a] = ord[b];
++                        ord[b] = tmp;
++                    }
++                }
++            }
++            const uint64_t start0 = g.tensors[grp->tensor_idx[ord[0]]].offs;
++            uint64_t end0 = start0;
++            for (int a = 0; a < grp->n_mats; a++) {
++                const int m = ord[a];
++                const pager_tensor * t = &g.tensors[grp->tensor_idx[m]];
++                if (t->offs != end0) {
++                    contig = 0;
++                    break;
++                }
++                end0 += grp->slice_bytes[m];
++            }
++            if (contig) {
++                const uint64_t span = end0 - start0;
++                for (int m = 0; m < grp->n_mats; m++) {
++                    const pager_tensor * t = &g.tensors[grp->tensor_idx[m]];
++                    if (t->offs + grp->slice_bytes[m] != t->offs + span) {
++                        contig = 0;
++                    }
++                    if (grp->n_expert > 1 &&
++                        t->offs + (uint64_t) (grp->n_expert - 1) * grp->slice_bytes[m] !=
++                        t->offs + (uint64_t) (grp->n_expert - 1) * span) {
++                        contig = 0;
++                    }
++                    if ((t->offs - start0) % 16 != 0) {
++                        contig = 0;
++                    }
++                }
++            }
++            if (contig) {
++                const uint64_t span = end0 - start0;
++                grp->contiguous = 1;
++                grp->file_start = start0;
++                grp->file_span = (size_t) span;
++                for (int m = 0; m < grp->n_mats; m++) {
++                    const pager_tensor * t = &g.tensors[grp->tensor_idx[m]];
++                    grp->slice_off[m] = (size_t) (t->offs - start0);
++                }
++                grp->used_bytes = (size_t) span;
++                grp->load_bytes = (size_t) span;
++                grp->whole_stride = lfu_align_up((size_t) span, 64);
++            }
++        }
++        if (!grp->contiguous) {
++            size_t off = 0;
++            size_t total = 0;
++            for (int m = 0; m < grp->n_mats; m++) {
++                off = lfu_align_up(off, 64);
++                grp->slice_off[m] = off;
++                off += grp->slice_bytes[m];
++                total += grp->slice_bytes[m];
++            }
++            grp->used_bytes = off;
++            grp->load_bytes = total;
++            grp->whole_stride = lfu_align_up(off, 64);
++        }
++        for (int m = 0; m < grp->n_mats; m++) {
++            g.tensors[grp->tensor_idx[m]].slice_off = grp->slice_off[m];
++        }
++        sum_stride += grp->whole_stride;
++        if (grp->whole_stride > max_stride) max_stride = grp->whole_stride;
++        if (grp->n_expert > max_expert) max_expert = grp->n_expert;
++        if (grp->n_expert < min_expert) min_expert = grp->n_expert;
++    }
++
++    const size_t budget = g.cache_mb * 1024 * 1024;
++    int k_hot = (int) (budget / sum_stride);
++    if (k_hot > min_expert) k_hot = min_expert;
++    if (k_hot < 1) {
++        fprintf(stderr, "[pager-lfu] cache too small: %zu MiB, need at least %.1f MiB for one whole expert per layer\n",
++                g.cache_mb, (double) sum_stride / (1024.0 * 1024.0));
++        exit(1);
++    }
++    g.lfu_k_hot = k_hot;
++    g.lfu_max_stride = (int) max_stride;
++    g.lfu_n_scratch = max_expert;
++    g.lfu_pool_bytes = (size_t) k_hot * sum_stride;
++    if (posix_memalign((void **) &g.lfu_pool, 64, g.lfu_pool_bytes) != 0) {
++        fprintf(stderr, "[pager-lfu] out of memory allocating pool %zu bytes\n", g.lfu_pool_bytes);
++        exit(1);
++    }
++    const size_t scratch_bytes = (size_t) max_expert * max_stride;
++    if (posix_memalign((void **) &g.lfu_scratch, 64, scratch_bytes) != 0) {
++        fprintf(stderr, "[pager-lfu] out of memory allocating scratch %zu bytes\n", scratch_bytes);
++        exit(1);
++    }
++    size_t running = 0;
++    for (int gi = 0; gi < g.lfu_n_groups; gi++) {
++        lfu_group * grp = &g.lfu_groups[gi];
++        grp->k_hot = k_hot;
++        grp->pool_base = g.lfu_pool + running;
++        running += (size_t) k_hot * grp->whole_stride;
++        grp->slot_expert = (int *) malloc((size_t) k_hot * sizeof(int));
++        grp->slot_heat = (uint32_t *) calloc((size_t) k_hot, sizeof(uint32_t));
++        grp->expert_slot = (int *) malloc((size_t) grp->n_expert * sizeof(int));
++        grp->expert_heat = (uint32_t *) calloc((size_t) grp->n_expert, sizeof(uint32_t));
++        grp->work_of_expert = (int *) malloc((size_t) grp->n_expert * sizeof(int));
++        grp->work = (lfu_work_item *) calloc((size_t) grp->n_expert, sizeof(lfu_work_item));
++        if (!grp->slot_expert || !grp->slot_heat || !grp->expert_slot ||
++            !grp->expert_heat || !grp->work_of_expert || !grp->work) {
++            fprintf(stderr, "[pager-lfu] out of memory allocating layer metadata\n");
++            exit(1);
++        }
++        for (int s = 0; s < k_hot; s++) {
++            grp->slot_expert[s] = -1;
++        }
++        for (int e = 0; e < grp->n_expert; e++) {
++            grp->expert_slot[e] = -1;
++            grp->work_of_expert[e] = -1;
++        }
++    }
++
++    g.n_slots = k_hot * g.lfu_n_groups;
++    g.slot_stride = max_stride;
++    const size_t stage_len = g.max_slice + 2 * PAGER_ALIGN;
++    for (int i = 0; i < g.n_workers; i++) {
++        if (posix_memalign((void **) &g.stage[i], PAGER_ALIGN, stage_len) != 0) {
++            g.stage[i] = NULL;
++            fprintf(stderr, "[expert-pager] out of memory allocating stage\n");
++            exit(1);
++        }
++        g.worker_args[i].idx = i;
++    }
++    for (int i = 0; i < g.n_workers; i++) {
++        if (pthread_create(&g.workers[i], NULL, pager_worker, &g.worker_args[i]) != 0) {
++            fprintf(stderr, "[expert-pager] pthread_create failed\n");
++            exit(1);
++        }
++    }
++    if (g.trace_path[0] != '\0') {
++        g.trace = fopen(g.trace_path, "w");
++        if (g.trace == NULL) {
++            fprintf(stderr, "[expert-pager] cannot open trace %s: %s\n",
++                    g.trace_path, strerror(errno));
++        }
++    }
++    fprintf(stderr,
++            "[pager-lfu] enabled cache=%zuMiB slots_per_layer=%d layers=%d whole_stride_max=%zu "
++            "scratch_slots=%d workers=%d direct=%d fadv=%d prefetch=%d pool_mib=%.1f tensors=%d\n",
++            g.cache_mb, k_hot, g.lfu_n_groups, max_stride,
++            max_expert, g.n_workers, g.use_direct, g.fadv, g.prefetch,
++            (double) g.lfu_pool_bytes / (1024.0 * 1024.0), g.n_tensors);
++    atexit(pager_atexit);
++}
++
 +static void * pager_worker(void * arg) {
 +    const int widx = ((worker_arg *) arg)->idx;
 +    for (;;) {
@@ -712,6 +1374,32 @@ index 000000000..83840962a
 +        g.q_head = (g.q_head + 1) % PAGER_QUEUE_SIZE;
 +        g.q_count--;
 +        pthread_mutex_unlock(&g.mu);
++
++        if (j.lfu) {
++            lfu_group * grp = &g.lfu_groups[j.group];
++            unsigned char * dst = g.lfu_scratch + (size_t) j.scratch_idx * (size_t) g.lfu_max_stride;
++            const double dbg_t0 = g.debug ? pager_now_ms() : 0.0;
++            size_t bytes = 0;
++            const int r = lfu_read_group(grp, j.expert, dst, widx, &bytes);
++            if (g.debug) {
++                __sync_fetch_and_add(&g.dbg_pread_ns, (unsigned long long) ((pager_now_ms() - dbg_t0) * 1e6));
++                __sync_fetch_and_add(&g.dbg_pread_cnt, 1);
++            }
++            pthread_mutex_lock(&g.mu);
++            if (r != 0) {
++                fprintf(stderr, "[pager-lfu] read failed layer %d expert %d: errno=%d (%s)\n",
++                        grp->layer, j.expert, errno, strerror(errno));
++                exit(1);
++            }
++            if (grp->work_active && j.wi >= 0 && j.wi < grp->work_n &&
++                grp->work[j.wi].expert == j.expert) {
++                __atomic_store_n(&grp->work[j.wi].state, 2, __ATOMIC_RELEASE);
++                g.read_bytes += bytes;
++            }
++            pthread_cond_broadcast(&g.cv);
++            pthread_mutex_unlock(&g.mu);
++            continue;
++        }
 +
 +        pager_tensor * t = &g.tensors[j.tensor];
 +        void * dst = g.arena + (size_t) j.slot * g.slot_stride;
@@ -937,7 +1625,11 @@ index 000000000..83840962a
 +    }
 +    pthread_mutex_lock(&g.mu);
 +    if (!g.init) {
-+        pager_init_locked();
++        if (g.lfu_mode && !g.noread) {
++            lfu_init_locked();
++        } else {
++            pager_init_locked();
++        }
 +    }
 +    pthread_mutex_unlock(&g.mu);
 +}
@@ -953,12 +1645,19 @@ index 000000000..83840962a
 +    }
 +    return 0;
 +}
++
++int ggml_expert_pager_use_tiled(const void * tensor) {
++    (void) tensor;
++    // Only the LFU pool path uses the tiled expert kernel with a paged slice;
++    // old pager modes keep their existing path.
++    return (g.enabled && g.lfu_mode && !g.noread) ? 1 : 0;
++}
 diff --git a/ggml/src/ggml-cpu/expert-pager.h b/ggml/src/ggml-cpu/expert-pager.h
 new file mode 100644
-index 000000000..397f33239
+index 000000000..1403786cb
 --- /dev/null
 +++ b/ggml/src/ggml-cpu/expert-pager.h
-@@ -0,0 +1,33 @@
+@@ -0,0 +1,34 @@
 +#pragma once
 +
 +#include <stddef.h>
@@ -978,6 +1677,7 @@ index 000000000..397f33239
 +                                uint64_t file_offs, size_t slice_bytes, int64_t n_expert);
 +
 +int  ggml_expert_pager_is_paged(const void * tensor);
++int  ggml_expert_pager_use_tiled(const void * tensor);
 +void ggml_expert_pager_prefault(void);
 +
 +void ggml_expert_pager_prepare(const void * tensor,
@@ -993,7 +1693,7 @@ index 000000000..397f33239
 +}
 +#endif
 diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
-index dc1a34978..114be05f7 100644
+index dc1a34978..77084bd7f 100644
 --- a/ggml/src/ggml-cpu/ggml-cpu.c
 +++ b/ggml/src/ggml-cpu/ggml-cpu.c
 @@ -15,6 +15,7 @@
@@ -1067,23 +1767,35 @@ index dc1a34978..114be05f7 100644
      for (int cur_a = 0; cur_a < n_as; ++cur_a) {
          const int64_t cne1 = matrix_row_counts[cur_a];
  
-@@ -1868,11 +1918,13 @@ static void ggml_compute_forward_mul_mat_id(
-         }
- 
-         // tiled takes over if profitable for this expert (see tiled.h)
--        if (ggml_compute_forward_mul_mat_id_tiled(params, dst, cur_a, cne1, (const int32_t *) &MMID_MATRIX_ROW(cur_a, 0), tiled_scratch)) {
-+        if (!is_paged && ggml_compute_forward_mul_mat_id_tiled(params, dst, cur_a, cne1, (const int32_t *) &MMID_MATRIX_ROW(cur_a, 0), tiled_scratch)) {
+@@ -1867,12 +1917,23 @@ static void ggml_compute_forward_mul_mat_id(
              continue;
          }
  
+-        // tiled takes over if profitable for this expert (see tiled.h)
+-        if (ggml_compute_forward_mul_mat_id_tiled(params, dst, cur_a, cne1, (const int32_t *) &MMID_MATRIX_ROW(cur_a, 0), tiled_scratch)) {
++        // tiled takes over if profitable for this expert (see tiled.h).
++        // LFU pager mode passes the paged expert slice so prefill uses the same
++        // kernel as plain llama-cli; old pager modes keep tiled off.
++        const char * src0_cur = NULL;
++        if (is_paged && ggml_expert_pager_use_tiled(src0)) {
++            src0_cur = (const char *) ggml_expert_pager_get(src0, (int) cur_a);
++            if (ggml_compute_forward_mul_mat_id_tiled(params, dst, cur_a, cne1, (const int32_t *) &MMID_MATRIX_ROW(cur_a, 0), tiled_scratch, src0_cur)) {
++                continue;
++            }
++        } else if (!is_paged && ggml_compute_forward_mul_mat_id_tiled(params, dst, cur_a, cne1, (const int32_t *) &MMID_MATRIX_ROW(cur_a, 0), tiled_scratch, NULL)) {
+             continue;
+         }
+-
 -        const char * src0_cur = (const char *) src0->data + cur_a * nb02;
-+        const char * src0_cur = is_paged
-+            ? (const char *) ggml_expert_pager_get(src0, (int) cur_a)
-+            : (const char *) src0->data + cur_a * nb02;
++        if (src0_cur == NULL) {
++            src0_cur = is_paged
++                ? (const char *) ggml_expert_pager_get(src0, (int) cur_a)
++                : (const char *) src0->data + cur_a * nb02;
++        }
          const void * wdata = (src1->type == vec_dot_type) ? src1->data : params->wdata;
          const size_t row_size = ggml_row_size(vec_dot_type, ne10);
  
-@@ -1926,6 +1978,13 @@ static void ggml_compute_forward_mul_mat_id(
+@@ -1926,6 +1987,13 @@ static void ggml_compute_forward_mul_mat_id(
          }
      }
  
@@ -1097,6 +1809,127 @@ index dc1a34978..114be05f7 100644
      ggml_compute_forward_mul_mat_id_scale(params, dst);
  }
  
+diff --git a/ggml/src/ggml-cpu/tiled/tiled.cpp b/ggml/src/ggml-cpu/tiled/tiled.cpp
+index 16465ac66..11703ad88 100644
+--- a/ggml/src/ggml-cpu/tiled/tiled.cpp
++++ b/ggml/src/ggml-cpu/tiled/tiled.cpp
+@@ -845,7 +845,8 @@ static void ggml_compute_forward_mul_mat_id_tiled_one_expert(
+         int64_t                            cur_a,
+         int64_t                            cne1,
+         const int32_t *                    expert_rows,
+-        char *                             scratch) {
++        char *                             scratch,
++        const char *                       src0_cur_override) {
+ 
+     const struct ggml_tensor * src0 = dst->src[0];
+     const struct ggml_tensor * src1 = dst->src[1];
+@@ -860,7 +861,9 @@ static void ggml_compute_forward_mul_mat_id_tiled_one_expert(
+     const size_t nbw1 = (src1->type == vec_dot_type) ? nb11 : ggml_row_size(vec_dot_type, ne10);
+     const void * wdata = (src1->type == vec_dot_type) ? src1->data : params->wdata;
+ 
+-    const char * src0_cur = (const char *) src0->data + cur_a * nb02;
++    const char * src0_cur = src0_cur_override != NULL
++        ? src0_cur_override
++        : (const char *) src0->data + cur_a * nb02;
+ 
+     // this thread's workspace
+     tiled_ws * ws = (tiled_ws *) (scratch + (size_t) ith * ggml_tiled_ws_size());
+@@ -1155,11 +1158,12 @@ static bool tiled_matmul_dispatch(const struct ggml_compute_params * params,
+                                   const int32_t * expert_rows,
+                                   int64_t cur_a,
+                                   int64_t cne1,
+-                                  char * scratch) {
++                                  char * scratch,
++                                  const char * src0_cur_override) {
+     if (expert_rows == NULL) {
+         ggml_compute_forward_mul_mat_tiled_driver<B, SUBBLK, HAS_MIN, BIAS, ACTBIAS>(params, dst);
+     } else {
+-        ggml_compute_forward_mul_mat_id_tiled_one_expert<B, SUBBLK, HAS_MIN, BIAS, ACTBIAS>(params, dst, cur_a, cne1, expert_rows, scratch);
++        ggml_compute_forward_mul_mat_id_tiled_one_expert<B, SUBBLK, HAS_MIN, BIAS, ACTBIAS>(params, dst, cur_a, cne1, expert_rows, scratch, src0_cur_override);
+     }
+     return true;
+ }
+@@ -1170,34 +1174,35 @@ static bool ggml_tiled_matmul_type_dispatch(const struct ggml_compute_params * p
+                                             const int32_t * expert_rows = NULL,
+                                             int64_t cur_a = 0,
+                                             int64_t cne1 = 0,
+-                                            char * scratch = NULL) {
++                                            char * scratch = NULL,
++                                            const char * src0_cur_override = NULL) {
+     switch (dst->src[0]->type) {
+         case GGML_TYPE_Q6_K:
+-            return tiled_matmul_dispatch<block_q6_K, 16, false, 32, true>(params, dst, expert_rows, cur_a, cne1, scratch);
++            return tiled_matmul_dispatch<block_q6_K, 16, false, 32, true>(params, dst, expert_rows, cur_a, cne1, scratch, src0_cur_override);
+         case GGML_TYPE_Q5_K:
+-            return tiled_matmul_dispatch<block_q5_K, 32, true,  0, false>(params, dst, expert_rows, cur_a, cne1, scratch);
++            return tiled_matmul_dispatch<block_q5_K, 32, true,  0, false>(params, dst, expert_rows, cur_a, cne1, scratch, src0_cur_override);
+         case GGML_TYPE_Q4_K:
+-            return tiled_matmul_dispatch<block_q4_K, 32, true,  0, false>(params, dst, expert_rows, cur_a, cne1, scratch);
++            return tiled_matmul_dispatch<block_q4_K, 32, true,  0, false>(params, dst, expert_rows, cur_a, cne1, scratch, src0_cur_override);
+         case GGML_TYPE_Q3_K:
+-            return tiled_matmul_dispatch<block_q3_K, 16, false,  4, true>(params, dst, expert_rows, cur_a, cne1, scratch);
++            return tiled_matmul_dispatch<block_q3_K, 16, false,  4, true>(params, dst, expert_rows, cur_a, cne1, scratch, src0_cur_override);
+         case GGML_TYPE_Q2_K:
+-            return tiled_matmul_dispatch<block_q2_K, 16, true,  0, false>(params, dst, expert_rows, cur_a, cne1, scratch);
++            return tiled_matmul_dispatch<block_q2_K, 16, true,  0, false>(params, dst, expert_rows, cur_a, cne1, scratch, src0_cur_override);
+         case GGML_TYPE_IQ4_XS:
+-            return tiled_matmul_dispatch<block_iq4_xs, 32, false, 128, false>(params, dst, expert_rows, cur_a, cne1, scratch);
++            return tiled_matmul_dispatch<block_iq4_xs, 32, false, 128, false>(params, dst, expert_rows, cur_a, cne1, scratch, src0_cur_override);
+         case GGML_TYPE_IQ2_XXS:
+-            return tiled_matmul_dispatch<block_iq2_xxs, 32, false, 128, true>(params, dst, expert_rows, cur_a, cne1, scratch);
++            return tiled_matmul_dispatch<block_iq2_xxs, 32, false, 128, true>(params, dst, expert_rows, cur_a, cne1, scratch, src0_cur_override);
+         case GGML_TYPE_IQ2_XS:
+-            return tiled_matmul_dispatch<block_iq2_xs, 16, false, 128, true>(params, dst, expert_rows, cur_a, cne1, scratch);
++            return tiled_matmul_dispatch<block_iq2_xs, 16, false, 128, true>(params, dst, expert_rows, cur_a, cne1, scratch, src0_cur_override);
+         case GGML_TYPE_IQ2_S:
+-            return tiled_matmul_dispatch<block_iq2_s, 16, false, 128, true>(params, dst, expert_rows, cur_a, cne1, scratch);
++            return tiled_matmul_dispatch<block_iq2_s, 16, false, 128, true>(params, dst, expert_rows, cur_a, cne1, scratch, src0_cur_override);
+         case GGML_TYPE_IQ3_XXS:
+-            return tiled_matmul_dispatch<block_iq3_xxs, 32, false, 128, true>(params, dst, expert_rows, cur_a, cne1, scratch);
++            return tiled_matmul_dispatch<block_iq3_xxs, 32, false, 128, true>(params, dst, expert_rows, cur_a, cne1, scratch, src0_cur_override);
+         case GGML_TYPE_IQ3_S:
+-            return tiled_matmul_dispatch<block_iq3_s, 32, false, 128, true>(params, dst, expert_rows, cur_a, cne1, scratch);
++            return tiled_matmul_dispatch<block_iq3_s, 32, false, 128, true>(params, dst, expert_rows, cur_a, cne1, scratch, src0_cur_override);
+         case GGML_TYPE_IQ1_S:
+-            return tiled_matmul_dispatch<block_iq1_s, 32, false, 128, true>(params, dst, expert_rows, cur_a, cne1, scratch);
++            return tiled_matmul_dispatch<block_iq1_s, 32, false, 128, true>(params, dst, expert_rows, cur_a, cne1, scratch, src0_cur_override);
+         case GGML_TYPE_IQ1_M:
+-            return tiled_matmul_dispatch<block_iq1_m, 16, false, 128, true>(params, dst, expert_rows, cur_a, cne1, scratch);
++            return tiled_matmul_dispatch<block_iq1_m, 16, false, 128, true>(params, dst, expert_rows, cur_a, cne1, scratch, src0_cur_override);
+         default:
+             return false;
+     }
+@@ -1234,7 +1239,8 @@ bool ggml_compute_forward_mul_mat_id_tiled(
+         int64_t                            cur_a,
+         int64_t                            cne1,
+         const int32_t *                    expert_rows,
+-        char *                             scratch) {
++        char *                             scratch,
++        const char *                       src0_cur) {
+     if (params->use_ref) {
+         return false;
+     }
+@@ -1245,5 +1251,5 @@ bool ggml_compute_forward_mul_mat_id_tiled(
+     if (!ggml_tiled_min_batch(cne1)) {
+         return false;
+     }
+-    return ggml_tiled_matmul_type_dispatch(params, dst, expert_rows, cur_a, cne1, scratch);
++    return ggml_tiled_matmul_type_dispatch(params, dst, expert_rows, cur_a, cne1, scratch, src0_cur);
+ }
+diff --git a/ggml/src/ggml-cpu/tiled/tiled.h b/ggml/src/ggml-cpu/tiled/tiled.h
+index 6f3e8dc13..65ae6d280 100644
+--- a/ggml/src/ggml-cpu/tiled/tiled.h
++++ b/ggml/src/ggml-cpu/tiled/tiled.h
+@@ -24,7 +24,8 @@ bool ggml_compute_forward_mul_mat_id_tiled(const struct ggml_compute_params * pa
+                                            int64_t                            cur_a,
+                                            int64_t                            cne1,
+                                            const int32_t *                    expert_rows,
+-                                           char *                             scratch);
++                                           char *                             scratch,
++                                           const char *                       src0_cur);
+ 
+ #ifdef __cplusplus
+ }
 diff --git a/src/llama-mmap.cpp b/src/llama-mmap.cpp
 index 5f158b6af..df9cdc7e8 100644
 --- a/src/llama-mmap.cpp

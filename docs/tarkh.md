@@ -259,5 +259,101 @@ gain because our 37 MB/token misses are bandwidth-limited.
 4. For KV: test Qwen4 with K/V q8_0/q4_0 and `--kv-sparse-k`/BinKV on a short
    context first, then port a 16-token 4 KiB-block LRU spill store; only then
    attempt 128k.
-5. Do not port Tarkh's TVQ format or engine code: our runtime is llama.cpp
-   GGUF, MIT, and Tarkh is AGPL. Keep changes as independent MIT code.
+5. Do not port Tarkh's TVQ format or engine code: our runtime is llama.cpp GGUF, MIT, and Tarkh is AGPL. Keep changes as independent MIT code.
+
+## 7. Built: whole-expert hot pool in our pager (2026-12-22)
+
+I built the first idea in our own MIT code, in `expert-pager.c` plus a small
+hook in `ggml-cpu.c` and the tiled expert kernel. The old pager stays the
+default and its code path is unchanged when the new switch is off. New switch:
+`LLAMA_PAGER_LFU=1`. It is implemented only in `patches/qwen4-expert-pager-cache.patch`
+and was not sent to the phone.
+
+Design as implemented:
+
+- **Per-layer fixed hot pool.** One anonymous buffer is allocated once with
+  `posix_memalign(..., 64, bytes)`. It is split into `k_hot` whole-expert slots
+  for every MoE layer. A slot holds the layer's gate, up and down slices (or
+  gate_up and down), each slice 64-byte aligned inside the slot, with a
+  64-byte aligned slot stride.
+- **Pool size and `LLAMA_EXPERT_RAM_LAYERS`.** The pool budget is read from
+  `LLAMA_EXPERT_PAGER_MB`. `k_hot = budget / sum(whole-expert stride of each
+  paged layer)`, capped at the layer's expert count. Layers below
+  `LLAMA_EXPERT_RAM_LAYERS` still stay fully in RAM through the loader and are
+  not registered with the pager, so the paged-layer sum shrinks and `k_hot`
+  grows automatically. Example on Granite at 128 MiB: 32 layers gives 4 slots
+  per layer; with `LLAMA_EXPERT_RAM_LAYERS=2`, 30 layers gives 5 slots per
+  layer.
+- **Heat score and aging.** Every layer has a heat score per expert and per
+  hot slot. A used expert gets +1 when the layer's work set is created. The
+  pager counts one decode step per layer when a single-token batch first
+  reaches the layer; every 64 decode steps all slot and expert scores are
+  halved. An occupied hot slot keeps a floor of 1, so a one-off miss (score 1)
+  can never evict a hot expert. Prefill batches do not advance the decode
+  clock.
+- **Cold miss uses scratch, not eviction.** If a routed expert is not hot, a
+  worker loads the whole expert once into a 64-byte aligned scratch-pool slot
+  (or thread 0 loads it when `LLAMA_EXPERT_PAGER_PREFETCH=0`). Gate, up and
+  down matmuls all compute from that scratch copy. On the release of the
+  layer's down matmul, the expert is promoted with one `memcpy` only if its
+  score is strictly greater than the coldest hot slot (empty slots count as
+  score 0); otherwise the scratch copy is dropped after compute. A promoted
+  expert needs no second disk read.
+- **Whole-expert read.** At init the pager checks whether all slices of one
+  expert are adjacent in the file for every expert. If yes, it reads the
+  whole expert with one `pread`; if not, it falls back to one `pread` per
+  slice. The Granite and Qwen4 GGUF files keep gate, up and down as separate
+  tensors, so they use the per-slice fallback. Buffered `pread` plus
+  `posix_fadvise(POSIX_FADV_DONTNEED)` on the read range is the LFU default;
+  `LLAMA_EXPERT_PAGER_DIRECT=1` forces the old O_DIRECT path, and
+  `LLAMA_PAGER_FADV=0` turns off the advice.
+- **Existing switches.** The old pager modes, env names and paths still work
+  when `LLAMA_PAGER_LFU` is unset. `LLAMA_EXPERT_PAGER_MB`, `_WORKERS`,
+  `_DIRECT`, `_PREFETCH`, `_DEBUG`, `_TRACE`, `_NOREAD` and
+  `LLAMA_EXPERT_RAM_LAYERS` are used by the new mode too; policy/pin switches
+  remain on the old path.
+- **Exit log.** At exit the new mode prints:
+  `[pager-lfu] hits=... misses=... promotions=... dropped=... hit_rate=...
+  slots_per_layer=... layers=... pool_mib=...` (the old `[expert-pager]`
+  summary line is still printed).
+- **Provenance fix.** The old pager skipped the tiled expert kernel for paged
+  tensors. On Q2_K prefill this made greedy tokens differ from plain
+  `llama-cli`. LFU mode now passes the paged expert slice pointer into
+  `ggml_compute_forward_mul_mat_id_tiled`, so prefill and decode pick the same
+  kernel as plain `llama-cli`. Old pager modes keep tiled off, so their path is
+  unchanged.
+
+### Host measurements
+
+Host: Fedora 45, Intel i5-10210U (4 cores, 8 threads, AVX2), 15 GiB RAM.
+Built inside Podman image `d4f828389f8a` with clang++ 21; arm64 `llama-cli`
+built with NDK r29. Model: `granite-3.1-3b-a800m-instruct-Q2_K.gguf`
+(1,241,368,128 B; 32 MoE layers, 40 experts, top-8; 1.04 GiB routed experts).
+Command: 4 threads, ctx 512, prompt "Name three planets.", `-n 64
+--ignore-eos --temp 0 --seed 42`, `--no-warmup`. Single run per row; host
+model file was on local disk.
+
+| Mode | Cache | Prompt t/s | Gen t/s | Hit rate | Hits / misses | Promotions / dropped |
+|---|---:|---:|---:|---:|---:|---:|
+| LFU on (default buffered+FADV) | 128 MiB | 74.9 | 20.2 | 0.228 | 4000 / 13561 | 514 / 13047 |
+| LFU off (old LRU, default O_DIRECT) | 128 MiB | 8.9 | 1.0 | 0.263 | 18775 / 52680 | evictions 52286 |
+| LFU on (default buffered+FADV) | 512 MiB | 64.3 | 25.2 | 0.689 | 12105 / 5456 | 1354 / 4102 |
+| LFU off (old LRU, default O_DIRECT) | 512 MiB | 9.5 | 1.9 | 0.567 | 36011 / 27458 | evictions 25879 |
+| LFU on, `LLAMA_EXPERT_PAGER_DIRECT=1` | 128 MiB | 8.7 | 1.2 | 0.228 | 4000 / 13561 | 514 / 13047 |
+| LFU on, `LLAMA_PAGER_FADV=0` | 128 MiB | 69.1 | 20.9 | 0.228 | 4000 / 13561 | 514 / 13047 |
+
+The hit-rate counters mean different things in the two modes: LFU counts one
+whole-expert access per layer per token (gate+up+down together), while the old
+pager counts per-tensor slices and includes prefetch allocations. The large
+generation gap is mostly buffered reads versus O_DIRECT per-slice reads on
+this host: switching LFU to `O_DIRECT=1` at 128 MiB drops 20.2 to 1.2 t/s with
+the same hit/miss counts. `FADV_DONTNEED` made no measurable difference here
+because the 1.24 GiB file fits in the host page cache (20.2 vs 20.9 t/s is
+noise); it is kept as the default to avoid polluting page cache, as on the
+phone. These are host numbers only, not a phone claim.
+
+Provenance: plain `llama-cli` and LFU mode with 128 MiB, 512 MiB, 128 MiB +
+`DIRECT=1`, and 128 MiB + `FADV=0` produced byte-identical generated text for
+the 64-token run (md5 `a953d0c7989c4c42de30f3e8e269376e`). The old LRU pager
+mode keeps its previous non-tiled paged path and was not changed.
+
