@@ -1,0 +1,179 @@
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+index dc1a34978..f024e48b5 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -38,6 +38,13 @@
+ #if defined(__gnu_linux__)
+ #include <syscall.h>
+ #endif
++#if defined(__linux__) || defined(__ANDROID__)
++#include <sys/mman.h>
++#include <unistd.h>
++#ifndef MADV_POPULATE_READ
++#define MADV_POPULATE_READ 22
++#endif
++#endif
+ 
+ #ifdef GGML_USE_OPENMP
+ #include <omp.h>
+@@ -1860,6 +1867,29 @@ static void ggml_compute_forward_mul_mat_id(
+ 
+     ggml_barrier(params->threadpool);
+ 
++#if defined(__linux__) || defined(__ANDROID__)
++    // env LLAMA_EXPERT_POPULATE=1: read each routed expert slice in one bulk call instead of
++    // faulting its pages one by one (the slice is contiguous along dim 2)
++    {
++        const char * pop_env = getenv("LLAMA_EXPERT_POPULATE");
++        const bool populate_experts = pop_env != NULL && atoi(pop_env) != 0;
++        if (populate_experts) {
++            if (ith == 0) {
++                const size_t page = (size_t) sysconf(_SC_PAGESIZE);
++                for (int cur_a = 0; cur_a < n_as; ++cur_a) {
++                    if (matrix_row_counts[cur_a] > 0) {
++                        const uintptr_t addr = (uintptr_t) src0->data + (uintptr_t) cur_a * nb02;
++                        const uintptr_t beg  = addr & ~(page - 1);
++                        const uintptr_t end  = (addr + nb02 + page - 1) & ~(page - 1);
++                        madvise((void *) beg, end - beg, MADV_POPULATE_READ);
++                    }
++                }
++            }
++            ggml_barrier(params->threadpool);
++        }
++    }
++#endif
++
+     for (int cur_a = 0; cur_a < n_as; ++cur_a) {
+         const int64_t cne1 = matrix_row_counts[cur_a];
+ 
+diff --git a/src/llama-mmap.cpp b/src/llama-mmap.cpp
+index 5f158b6af..df9cdc7e8 100644
+--- a/src/llama-mmap.cpp
++++ b/src/llama-mmap.cpp
+@@ -712,8 +712,18 @@ struct llama_mmap::impl {
+         int fd = file->file_id();
+         int flags = MAP_SHARED;
+         if (numa) { prefetch = 0; }
++        const char * mmap_advice = getenv("LLAMA_MMAP_ADVICE");
++        const bool mmap_advice_set = mmap_advice != nullptr && mmap_advice[0] != 0;
+ #ifdef __linux__
+-        if (posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL)) {
++        if (mmap_advice_set) {
++            // selective mode: do not preload the file; read only pages that are actually touched
++            prefetch = 0;
++            const int advice = strcmp(mmap_advice, "random") == 0 ? POSIX_FADV_RANDOM : POSIX_FADV_NORMAL;
++            if (posix_fadvise(fd, 0, 0, advice)) {
++                LLAMA_LOG_WARN("warning: posix_fadvise(.., LLAMA_MMAP_ADVICE) failed: %s\n",
++                        strerror(errno));
++            }
++        } else if (posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL)) {
+             LLAMA_LOG_WARN("warning: posix_fadvise(.., POSIX_FADV_SEQUENTIAL) failed: %s\n",
+                     strerror(errno));
+         }
+@@ -752,6 +762,14 @@ struct llama_mmap::impl {
+                         strerror(errno));
+             }
+         }
++#ifdef __linux__
++        if (mmap_advice_set && strcmp(mmap_advice, "random") == 0) {
++            if (posix_madvise(addr, file->size(), POSIX_MADV_RANDOM)) {
++                LLAMA_LOG_WARN("warning: posix_madvise(.., POSIX_MADV_RANDOM env) failed: %s\n",
++                        strerror(errno));
++            }
++        }
++#endif
+ 
+         mapped_fragments.emplace_back(0, file->size());
+     }
+diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
+index 43d001b4d..2c946428c 100644
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -1217,14 +1217,33 @@ bool llama_model_loader::lazy_read::add(const std::string & name, const ggml_ten
+     return true;
+ }
+ 
++// env LLAMA_EXPERT_RAM_LAYERS=N: keep the expert weights of the first N layers in RAM (not mmap'd)
++static int llama_expert_ram_layers() {
++    const char * s = getenv("LLAMA_EXPERT_RAM_LAYERS");
++    return s != nullptr ? atoi(s) : 0;
++}
++
++static bool llama_tensor_is_ram_expert(const std::string & name) {
++    static const int n_layers = llama_expert_ram_layers();
++    if (n_layers <= 0) {
++        return false;
++    }
++    int il = -1;
++    if (sscanf(name.c_str(), "blk.%d.", &il) != 1 || il < 0 || il >= n_layers) {
++        return false;
++    }
++    return name.find("_exps.weight") != std::string::npos && name.find("shexp") == std::string::npos;
++}
++
+ struct ggml_tensor * llama_model_loader::create_tensor(
+         const llama_hparams & hparams, const buft_list_t * buft_list_cpu, const buft_list_t * buft_list_input, const buft_list_t * buft_list_output,
+         const buft_list_t * buft_list_layer, const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, int flags) {
+     // set below, before buft_for_tensor() runs
+     bool is_lazy = false;
++    bool is_ram  = false;
+ 
+     auto ctx_for_buft = [&](ggml_backend_buffer_type_t buft) -> ggml_context * {
+-        const ctx_key key { buft, is_lazy };
++        const ctx_key key { buft, is_lazy, is_ram };
+ 
+         auto it = ctx_map.find(key);
+         if (it == ctx_map.end()) {
+@@ -1509,6 +1528,8 @@ struct ggml_tensor * llama_model_loader::create_tensor(
+         is_lazy = lazy.add(tn.str(), cur, no_alloc ? nullptr : &require_weight(tn.str().c_str()));
+     }
+ 
++    is_ram = !no_alloc && llama_tensor_is_ram_expert(tn.str());
++
+     ggml_tensor t_meta = *cur;
+     if (flags & TENSOR_ALLOW_RESHAPE) {
+         for (size_t dim = 0; dim < GGML_MAX_DIMS; dim++) {
+@@ -1886,7 +1907,7 @@ bool llama_model_loader::load_all_data(
+ 
+         size_t n_size = ggml_nbytes(cur);
+ 
+-        const bool from_mapping = use_mmap || lazy.has(cur);
++        const bool from_mapping = (use_mmap && cur->data == nullptr) || lazy.has(cur);
+ 
+         if (from_mapping) {
+             const auto & mapping = mappings.at(weight->idx);
+diff --git a/src/llama-model-loader.h b/src/llama-model-loader.h
+index 4fce1ea67..43e06d2ec 100644
+--- a/src/llama-model-loader.h
++++ b/src/llama-model-loader.h
+@@ -160,6 +160,7 @@ struct llama_model_loader {
+     struct ctx_key {
+         ggml_backend_buffer_type_t buft;
+         bool lazy;
++        bool ram;
+     };
+ 
+     struct ctx_key_comparator {
+@@ -167,6 +168,9 @@ struct llama_model_loader {
+             if (lhs.lazy != rhs.lazy) {
+                 return lhs.lazy < rhs.lazy;
+             }
++            if (lhs.ram != rhs.ram) {
++                return lhs.ram < rhs.ram;
++            }
+             return strcmp(ggml_backend_buft_name(lhs.buft), ggml_backend_buft_name(rhs.buft)) < 0;
+         }
+     };
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index ceeb7f200..b104cc4ca 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -2099,7 +2099,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+         // a lazy context is mapped whatever the load mode, but the memory-fit pass maps nothing
+         const bool is_lazy_mapped = ctx_key.lazy && !ml.no_alloc;
+ 
+-        if ((ml.use_mmap || is_lazy_mapped) && use_mmap_buffer && buffer_from_host_ptr_supported && is_default_buft) {
++        if ((ml.use_mmap || is_lazy_mapped) && use_mmap_buffer && buffer_from_host_ptr_supported && is_default_buft && !ctx_key.ram) {
+             GGML_ASSERT(!ml.no_alloc);
+             const size_t max_size = ggml_get_max_tensor_size(ctx);
+ 

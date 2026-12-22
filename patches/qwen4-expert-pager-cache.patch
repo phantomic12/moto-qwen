@@ -1,0 +1,1340 @@
+diff --git a/ggml/src/ggml-cpu/CMakeLists.txt b/ggml/src/ggml-cpu/CMakeLists.txt
+index 24f11e8fb..44d292d8c 100644
+--- a/ggml/src/ggml-cpu/CMakeLists.txt
++++ b/ggml/src/ggml-cpu/CMakeLists.txt
+@@ -29,6 +29,8 @@ function(ggml_add_cpu_backend_variant_impl tag_name)
+     list (APPEND GGML_CPU_SOURCES
+         ggml-cpu/ggml-cpu.c
+         ggml-cpu/ggml-cpu.cpp
++        ggml-cpu/expert-pager.c
++        ggml-cpu/expert-pager.h
+         ggml-cpu/repack.cpp
+         ggml-cpu/repack.h
+         ggml-cpu/hbm.cpp
+diff --git a/ggml/src/ggml-cpu/expert-pager.c b/ggml/src/ggml-cpu/expert-pager.c
+new file mode 100644
+index 000000000..83840962a
+--- /dev/null
++++ b/ggml/src/ggml-cpu/expert-pager.c
+@@ -0,0 +1,936 @@
++#define _GNU_SOURCE
++
++#include "expert-pager.h"
++
++#include <errno.h>
++#include <fcntl.h>
++#include <inttypes.h>
++#include <pthread.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++#include <sys/mman.h>
++#include <sys/stat.h>
++#include <time.h>
++#include <unistd.h>
++
++#define PAGER_MAX_TENSORS 512
++#define PAGER_MAX_EXPERTS 4096
++#define PAGER_MAX_WORKERS 16
++#define PAGER_QUEUE_SIZE 16384
++#define PAGER_ALIGN 4096
++#define PAGER_PREV_IDS_MAX 32
++
++typedef struct {
++    const void * tensor;
++    char         name[160];
++    char         path[1024];
++    int          fd;
++    int          fd_buf;
++    int          direct;
++    uint64_t     offs;
++    size_t       slice_bytes;
++    int          n_expert;
++    int          layer;
++    int *        slot_of;    // [n_expert]
++    int *        pins;       // [n_expert]
++    unsigned char * hot;     // [n_expert], pinned policy from trace
++} pager_tensor;
++
++typedef struct {
++    int      tensor;
++    int      expert;
++    int      slot;
++    uint64_t gen;
++} pager_job;
++
++typedef struct worker_arg {
++    int idx;
++} worker_arg;
++
++static struct {
++    int          enabled;
++    int          registered;
++    size_t       cache_mb;
++    int          policy;       // 0 = lru, 1 = lfu
++    int          prefetch;
++    int          prefetch_prev; // prefetch prev-token routed ids of next layer
++    int          n_layers;
++    int          prev_ids[PAGER_MAX_TENSORS][PAGER_PREV_IDS_MAX];
++    int          prev_n_ids[PAGER_MAX_TENSORS];
++    int          n_workers;
++    int          use_direct;
++    char         trace_path[1024];
++    FILE *       trace;
++
++    int          n_tensors;
++    pager_tensor tensors[PAGER_MAX_TENSORS];
++
++    int          init;
++    size_t       slot_stride;
++    size_t       max_slice;
++    int          n_slots;
++    unsigned char * arena;
++    int *        slot_tensor;
++    int *        slot_expert;
++    int *        slot_state;   // 0 free, 1 loading, 2 ready
++    int *        slot_pins;
++    uint32_t *   slot_freq;
++    uint64_t *   slot_gen;
++    uint64_t *   slot_last;
++    uint64_t     clock;
++
++    pthread_mutex_t mu;
++    pthread_cond_t  cv;
++
++    pager_job    queue[PAGER_QUEUE_SIZE];
++    int          q_head;
++    int          q_tail;
++    int          q_count;
++
++    pthread_t    workers[PAGER_MAX_WORKERS];
++    worker_arg   worker_args[PAGER_MAX_WORKERS];
++    unsigned char * stage[PAGER_MAX_WORKERS];
++
++    uint64_t     hits;
++    uint64_t     misses;
++    uint64_t     evictions;
++    uint64_t     read_bytes;
++    int          debug;
++    int          noread;
++    char         pin_trace_path[1024];
++    int          dbg_last_ntok;
++    int          dbg_gen_ops;
++    uint64_t     dbg_last_rb;
++    uint64_t     dbg_last_miss;
++    unsigned long long dbg_pread_ns;
++    unsigned long long dbg_pread_cnt;
++    unsigned long long dbg_getwait_ns;
++    unsigned long long dbg_prepare_ns;
++    unsigned long long dbg_prepare_cnt;
++    unsigned long long dbg_prev_calls;
++    unsigned long long dbg_prev_miss;
++} g;
++
++static double pager_now_ms(void) {
++    struct timespec ts;
++    clock_gettime(CLOCK_MONOTONIC, &ts);
++    return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
++}
++
++static void pager_init_locked(void);
++static void pager_enqueue_locked(int tensor, int expert, int slot, uint64_t gen);
++
++static const char * pager_policy_name(void) {
++    if (g.policy == 1) return "lfu";
++    if (g.policy == 2) return "pinned";
++    return "lru";
++}
++
++static void pager_atexit(void) {
++    if (!g.init) {
++        return;
++    }
++    const uint64_t total = g.hits + g.misses;
++    const double rate = total > 0 ? (double) g.hits / (double) total : 0.0;
++    fprintf(stderr,
++            "[expert-pager] cache=%zuMiB slots=%d policy=%s hits=%" PRIu64 " misses=%" PRIu64
++            " hit_rate=%.3f evictions=%" PRIu64 " read_bytes=%" PRIu64 "\n",
++            g.cache_mb, g.n_slots, pager_policy_name(),
++            g.hits, g.misses, rate, g.evictions, g.read_bytes);
++    if (g.debug) {
++        fprintf(stderr, "[pager-dbg] pread count=%llu avg_ms=%.3f prepare count=%llu avg_ms=%.3f getwait_total_ms=%.1f\n",
++                g.dbg_pread_cnt,
++                g.dbg_pread_cnt ? (double) g.dbg_pread_ns / 1e6 / (double) g.dbg_pread_cnt : 0.0,
++                g.dbg_prepare_cnt,
++                g.dbg_prepare_cnt ? (double) g.dbg_prepare_ns / 1e6 / (double) g.dbg_prepare_cnt : 0.0,
++                (double) g.dbg_getwait_ns / 1e6);
++        if (g.prefetch_prev) {
++            fprintf(stderr, "[pager-dbg] prev_prefetch calls=%llu misses=%llu\n",
++                    g.dbg_prev_calls, g.dbg_prev_miss);
++        }
++    }
++}
++
++int ggml_expert_pager_enabled(void) {
++    if (!g.registered) {
++        g.registered = 1;
++        const char * mb = getenv("LLAMA_EXPERT_PAGER_MB");
++        if (mb != NULL && atoi(mb) > 0) {
++            g.enabled = 1;
++            g.cache_mb = (size_t) atoi(mb);
++            const char * pol = getenv("LLAMA_EXPERT_PAGER_POLICY");
++            if (pol != NULL && strcmp(pol, "lfu") == 0) {
++                g.policy = 1;
++            } else if (pol != NULL && strcmp(pol, "pinned") == 0) {
++                g.policy = 2;
++            }
++            const char * pt = getenv("LLAMA_EXPERT_PAGER_PIN_TRACE");
++            if (pt != NULL && pt[0] != '\0') {
++                strncpy(g.pin_trace_path, pt, sizeof(g.pin_trace_path) - 1);
++            }
++            const char * nr = getenv("LLAMA_EXPERT_PAGER_NOREAD");
++            g.noread = (nr != NULL && atoi(nr) != 0) ? 1 : 0;
++            const char * pf = getenv("LLAMA_EXPERT_PAGER_PREFETCH");
++            g.prefetch = (pf == NULL || atoi(pf) != 0) ? 1 : 0;
++            const char * pp = getenv("LLAMA_EXPERT_PAGER_PREFETCH_PREV");
++            g.prefetch_prev = (pp != NULL && atoi(pp) != 0) ? 1 : 0;
++            const char * wk = getenv("LLAMA_EXPERT_PAGER_WORKERS");
++            g.n_workers = wk != NULL ? atoi(wk) : 8;
++            if (g.n_workers < 1) g.n_workers = 1;
++            if (g.n_workers > PAGER_MAX_WORKERS) g.n_workers = PAGER_MAX_WORKERS;
++            const char * di = getenv("LLAMA_EXPERT_PAGER_DIRECT");
++            g.use_direct = (di == NULL || atoi(di) != 0) ? 1 : 0;
++            const char * dbg = getenv("LLAMA_EXPERT_PAGER_DEBUG");
++            g.debug = (dbg != NULL && atoi(dbg) != 0) ? 1 : 0;
++            const char * tr = getenv("LLAMA_EXPERT_PAGER_TRACE");
++            if (tr != NULL && tr[0] != '\0') {
++                strncpy(g.trace_path, tr, sizeof(g.trace_path) - 1);
++            }
++            pthread_mutex_init(&g.mu, NULL);
++            pthread_cond_init(&g.cv, NULL);
++        }
++    }
++    return g.enabled;
++}
++
++static int pager_open_file(const char * path, int use_direct) {
++    int fd = -1;
++    if (use_direct) {
++#ifdef O_DIRECT
++        fd = open(path, O_RDONLY | O_DIRECT);
++        if (fd >= 0) {
++            void * buf = NULL;
++            if (posix_memalign(&buf, PAGER_ALIGN, PAGER_ALIGN) == 0) {
++                const ssize_t r = pread(fd, buf, PAGER_ALIGN, 0);
++                free(buf);
++                if (r < 0) {
++                    close(fd);
++                    fd = -1;
++                }
++            } else {
++                close(fd);
++                fd = -1;
++            }
++        }
++#endif
++    }
++    if (fd < 0) {
++        fd = open(path, O_RDONLY);
++        if (fd < 0) {
++            fprintf(stderr, "[expert-pager] open %s failed: %s\n", path, strerror(errno));
++        }
++    }
++    return fd;
++}
++
++void ggml_expert_pager_register(const void * tensor, const char * name, const char * path,
++                                uint64_t file_offs, size_t slice_bytes, int64_t n_expert) {
++    if (!ggml_expert_pager_enabled()) {
++        return;
++    }
++    if (g.n_tensors >= PAGER_MAX_TENSORS) {
++        fprintf(stderr, "[expert-pager] too many tensors, ignoring %s\n", name);
++        return;
++    }
++    if (n_expert <= 0 || n_expert > PAGER_MAX_EXPERTS || slice_bytes == 0) {
++        return;
++    }
++    pager_tensor * t = &g.tensors[g.n_tensors];
++    memset(t, 0, sizeof(*t));
++    t->tensor = tensor;
++    strncpy(t->name, name, sizeof(t->name) - 1);
++    strncpy(t->path, path, sizeof(t->path) - 1);
++    t->offs = file_offs;
++    t->slice_bytes = slice_bytes;
++    t->n_expert = (int) n_expert;
++    t->layer = -1;
++    sscanf(name, "blk.%d.", &t->layer);
++    t->fd = pager_open_file(path, g.use_direct);
++    t->fd_buf = -1;
++    t->direct = g.use_direct;
++#ifdef O_DIRECT
++    if (t->fd >= 0 && g.use_direct) {
++        int flags = fcntl(t->fd, F_GETFL);
++        if (flags < 0 || !(flags & O_DIRECT)) {
++            t->direct = 0;
++        }
++    }
++#else
++    t->direct = 0;
++#endif
++    t->slot_of = (int *) malloc((size_t) t->n_expert * sizeof(int));
++    t->pins    = (int *) calloc((size_t) t->n_expert, sizeof(int));
++    t->hot     = (unsigned char *) calloc((size_t) t->n_expert, 1);
++    if (!t->slot_of || !t->pins || !t->hot) {
++        free(t->slot_of);
++        free(t->pins);
++        free(t->hot);
++        fprintf(stderr, "[expert-pager] out of memory registering %s\n", name);
++        return;
++    }
++    for (int i = 0; i < t->n_expert; i++) {
++        t->slot_of[i] = -1;
++    }
++    g.n_tensors++;
++}
++
++static void pager_allocate_slot_locked(int slot, int ti, int e, int pin) {
++    const int old_t = g.slot_tensor[slot];
++    if (old_t >= 0) {
++        const int old_e = g.slot_expert[slot];
++        g.tensors[old_t].slot_of[old_e] = -1;
++        g.evictions++;
++    }
++    g.slot_tensor[slot] = ti;
++    g.slot_expert[slot] = e;
++    __atomic_store_n(&g.slot_state[slot], 1, __ATOMIC_RELEASE);
++    g.slot_gen[slot]++;
++    g.slot_pins[slot] = pin;
++    g.slot_freq[slot] = 0;
++    g.slot_last[slot] = ++g.clock;
++    g.tensors[ti].slot_of[e] = slot;
++    pager_enqueue_locked(ti, e, slot, g.slot_gen[slot]);
++}
++
++static int pager_acquire_slot_locked(void) {
++    for (;;) {
++        for (int i = 0; i < g.n_slots; i++) {
++            if (g.slot_state[i] == 0) {
++                return i;
++            }
++        }
++        int victim = -1;
++        for (int i = 0; i < g.n_slots; i++) {
++            if (g.slot_state[i] != 2 || g.slot_pins[i] > 0) {
++                continue;
++            }
++            if (victim < 0) {
++                victim = i;
++                continue;
++            }
++            if (g.policy == 1) {
++                if (g.slot_freq[i] < g.slot_freq[victim] ||
++                    (g.slot_freq[i] == g.slot_freq[victim] && g.slot_last[i] < g.slot_last[victim])) {
++                    victim = i;
++                }
++            } else {
++                if (g.slot_last[i] < g.slot_last[victim]) {
++                    victim = i;
++                }
++            }
++        }
++        if (victim >= 0) {
++            return victim;
++        }
++        // all slots are pinned or loading: wait for a loading slot to complete
++        pthread_cond_wait(&g.cv, &g.mu);
++    }
++}
++
++static void pager_ensure_locked(int ti, int e, int pin) {
++    pager_tensor * t = &g.tensors[ti];
++    if (e < 0 || e >= t->n_expert) {
++        return;
++    }
++    const int slot = t->slot_of[e];
++    if (slot >= 0) {
++        if (pin) {
++            g.tensors[ti].pins[e]++;
++            g.slot_pins[slot]++;
++            if (g.slot_state[slot] == 2) {
++                g.slot_freq[slot]++;
++                g.slot_last[slot] = ++g.clock;
++                g.hits++;
++            }
++        }
++        return;
++    }
++    if (pin) {
++        g.tensors[ti].pins[e]++;
++    }
++    const int newslot = pager_acquire_slot_locked();
++    g.misses++;
++    pager_allocate_slot_locked(newslot, ti, e, pin ? 1 : 0);
++}
++
++// Hot experts from the routing trace are pinned for the whole run (slot_pins = 1, never released).
++static void pager_ensure_hot_locked(int ti, int e, int count_hit) {
++    pager_tensor * t = &g.tensors[ti];
++    if (e < 0 || e >= t->n_expert) {
++        return;
++    }
++    const int slot = t->slot_of[e];
++    if (slot >= 0) {
++        if (count_hit && g.slot_state[slot] == 2) {
++            g.slot_freq[slot]++;
++            g.slot_last[slot] = ++g.clock;
++            g.hits++;
++        }
++        return;
++    }
++    const int newslot = pager_acquire_slot_locked();
++    g.misses++;
++    pager_allocate_slot_locked(newslot, ti, e, 1);
++}
++
++void ggml_expert_pager_prepare(const void * tensor,
++                               const int32_t * active, int n_active,
++                               const void * ids_data, int64_t ids_nb0, int64_t ids_nb1,
++                               int64_t n_tokens, int64_t n_ids, int64_t n_as) {
++    if (!g.enabled || tensor == NULL) {
++        return;
++    }
++    int ti = -1;
++    for (int i = 0; i < g.n_tensors; i++) {
++        if (g.tensors[i].tensor == tensor) {
++            ti = i;
++            break;
++        }
++    }
++    if (ti < 0) {
++        return;
++    }
++    const double dbg_t0 = g.debug ? pager_now_ms() : 0.0;
++    pthread_mutex_lock(&g.mu);
++    if (!g.init) {
++        pager_init_locked();
++    }
++
++    if (!g.noread) {
++        for (int i = 0; i < n_active; i++) {
++            const int e = active[i];
++            if (g.policy == 2 && g.tensors[ti].hot && g.tensors[ti].hot[e]) {
++                pager_ensure_hot_locked(ti, e, 1);
++            } else {
++                pager_ensure_locked(ti, e, 1);
++            }
++        }
++    }
++
++    // Prefetch routed experts only:
++    // 1. siblings gate/up/down of this layer with the current routing ids;
++    // 2. next layer's routed ids from the previous token (trace reuse), queued
++    //    after the current layer so workers load them while this layer computes
++    //    and while the next layer's dense/router ops run.
++    if (!g.noread && ids_data != NULL && g.n_tensors > 1 && (g.prefetch || g.prefetch_prev)) {
++        const int layer = g.tensors[ti].layer;
++        int * ids = NULL;
++        int n_unique = 0;
++        if (n_as > 0 && n_as <= PAGER_MAX_EXPERTS) {
++            ids = (int *) malloc((size_t) n_as * sizeof(int));
++            if (ids != NULL) {
++                unsigned char * seen = (unsigned char *) calloc((size_t) n_as, 1);
++                if (seen != NULL) {
++                    for (int64_t tok = 0; tok < n_tokens; tok++) {
++                        const char * base = (const char *) ids_data + tok * ids_nb1;
++                        for (int64_t k = 0; k < n_ids; k++) {
++                            const int32_t id = *(const int32_t *) (base + k * ids_nb0);
++                            if (id >= 0 && id < n_as && !seen[id]) {
++                                seen[id] = 1;
++                                ids[n_unique++] = id;
++                            }
++                        }
++                    }
++                    free(seen);
++                }
++                if (n_unique == 0) {
++                    free(ids);
++                    ids = NULL;
++                }
++            }
++        }
++        if (ids != NULL) {
++            if (g.prefetch) {
++                for (int si = 0; si < g.n_tensors; si++) {
++                    if (si == ti) {
++                        continue;
++                    }
++                    pager_tensor * s = &g.tensors[si];
++                    if (s->layer != layer || s->n_expert < n_as) {
++                        continue;
++                    }
++                    for (int k = 0; k < n_unique; k++) {
++                        const int id = ids[k];
++                        if (g.policy == 2 && s->hot && s->hot[id]) {
++                            if (s->slot_of[id] < 0) {
++                                pager_ensure_hot_locked(si, id, 0);
++                            }
++                        } else if (s->slot_of[id] < 0) {
++                            pager_ensure_locked(si, id, 0);
++                        }
++                    }
++                }
++            }
++            if (g.prefetch_prev) {
++                if (n_tokens == 1 && layer >= 0) {
++                    // Store this token's real routed ids for this layer's tensors.
++                    const int ncopy = n_unique < PAGER_PREV_IDS_MAX ? n_unique : PAGER_PREV_IDS_MAX;
++                    for (int si = 0; si < g.n_tensors; si++) {
++                        pager_tensor * s = &g.tensors[si];
++                        if (s->layer == layer && s->n_expert >= n_as) {
++                            for (int k = 0; k < ncopy; k++) {
++                                g.prev_ids[si][k] = ids[k];
++                            }
++                            g.prev_n_ids[si] = ncopy;
++                        }
++                    }
++                }
++                if (g.n_layers > 0 && layer >= 0) {
++                    int next_layer = layer + 1;
++                    if (next_layer >= g.n_layers) {
++                        next_layer = 0;
++                    }
++                    // Prefetch next layer's previous-token routed ids only.
++                    for (int si = 0; si < g.n_tensors; si++) {
++                        pager_tensor * s = &g.tensors[si];
++                        if (s->layer != next_layer || g.prev_n_ids[si] <= 0) {
++                            continue;
++                        }
++                        for (int k = 0; k < g.prev_n_ids[si]; k++) {
++                            const int id = g.prev_ids[si][k];
++                            if (id < 0 || id >= s->n_expert) {
++                                continue;
++                            }
++                            if (g.policy == 2 && s->hot && s->hot[id]) {
++                                if (s->slot_of[id] < 0) {
++                                    g.dbg_prev_miss++;
++                                    pager_ensure_hot_locked(si, id, 0);
++                                }
++                            } else if (s->slot_of[id] < 0) {
++                                g.dbg_prev_miss++;
++                                pager_ensure_locked(si, id, 0);
++                            }
++                        }
++                    }
++                    g.dbg_prev_calls++;
++                }
++            }
++            free(ids);
++        }
++    }
++
++    if (g.trace != NULL) {
++        const pager_tensor * t = &g.tensors[ti];
++        fprintf(g.trace, "%s %" PRId64 " %" PRId64, t->name, n_tokens, n_ids);
++        for (int64_t tok = 0; tok < n_tokens; tok++) {
++            const char * base = (const char *) ids_data + tok * ids_nb1;
++            for (int64_t k = 0; k < n_ids; k++) {
++                const int32_t id = *(const int32_t *) (base + k * ids_nb0);
++                fprintf(g.trace, " %d", id);
++            }
++        }
++        fprintf(g.trace, "\n");
++        fflush(g.trace);
++    }
++
++    if (g.debug) {
++        if (n_tokens != g.dbg_last_ntok) {
++            fprintf(stderr, "[pager-dbg] t=%.0f n_tokens=%lld read_bytes=%" PRIu64 " misses=%" PRIu64 " hits=%" PRIu64 "\n",
++                    pager_now_ms(), (long long) n_tokens, g.read_bytes, g.misses, g.hits);
++            g.dbg_last_ntok = (int) n_tokens;
++            g.dbg_gen_ops = 0;
++            g.dbg_last_rb = g.read_bytes;
++            g.dbg_last_miss = g.misses;
++        } else if (n_tokens == 1) {
++            g.dbg_gen_ops++;
++            if (g.dbg_gen_ops % 120 == 0) {
++                fprintf(stderr, "[pager-dbg] t=%.0f gen_token ops=%d read_bytes_delta=%" PRIu64 " misses_delta=%" PRIu64 " hits=%" PRIu64 "\n",
++                        pager_now_ms(), g.dbg_gen_ops, g.read_bytes - g.dbg_last_rb, g.misses - g.dbg_last_miss, g.hits);
++                g.dbg_last_rb = g.read_bytes;
++                g.dbg_last_miss = g.misses;
++            }
++        }
++    }
++
++    if (g.debug) {
++        const double dbg_t1 = pager_now_ms();
++        __sync_fetch_and_add(&g.dbg_prepare_ns, (unsigned long long) ((dbg_t1 - dbg_t0) * 1e6));
++        __sync_fetch_and_add(&g.dbg_prepare_cnt, 1);
++    }
++    pthread_mutex_unlock(&g.mu);
++}
++
++const void * ggml_expert_pager_get(const void * tensor, int expert) {
++    if (!g.enabled || tensor == NULL) {
++        return NULL;
++    }
++    int ti = -1;
++    for (int i = 0; i < g.n_tensors; i++) {
++        if (g.tensors[i].tensor == tensor) {
++            ti = i;
++            break;
++        }
++    }
++    if (ti < 0) {
++        return NULL;
++    }
++    const pager_tensor * t = &g.tensors[ti];
++    if (expert < 0 || expert >= t->n_expert) {
++        return NULL;
++    }
++    if (g.noread) {
++        // CPU-only ceiling test: serve any mapped arena slot with no I/O and no wait.
++        const unsigned slot = ((unsigned) ti * 65536u + (unsigned) expert) % (unsigned) g.n_slots;
++        return g.arena + (size_t) slot * g.slot_stride;
++    }
++    int slot = t->slot_of[expert];
++    if (slot >= 0 && __atomic_load_n(&g.slot_state[slot], __ATOMIC_ACQUIRE) == 2) {
++        const void * ptr = g.arena + (size_t) slot * g.slot_stride;
++        return ptr;
++    }
++    const double dbg_t0 = g.debug ? pager_now_ms() : 0.0;
++    pthread_mutex_lock(&g.mu);
++    slot = t->slot_of[expert];
++    if (slot < 0) {
++        pthread_mutex_unlock(&g.mu);
++        return NULL;
++    }
++    while (g.slot_state[slot] == 1) {
++        pthread_cond_wait(&g.cv, &g.mu);
++    }
++    const void * ptr = g.arena + (size_t) slot * g.slot_stride;
++    if (g.debug) {
++        __sync_fetch_and_add(&g.dbg_getwait_ns, (unsigned long long) ((pager_now_ms() - dbg_t0) * 1e6));
++    }
++    pthread_mutex_unlock(&g.mu);
++    return ptr;
++}
++
++void ggml_expert_pager_release(const void * tensor) {
++    if (!g.enabled || tensor == NULL) {
++        return;
++    }
++    pthread_mutex_lock(&g.mu);
++    int ti = -1;
++    for (int i = 0; i < g.n_tensors; i++) {
++        if (g.tensors[i].tensor == tensor) {
++            ti = i;
++            break;
++        }
++    }
++    if (ti >= 0) {
++        pager_tensor * t = &g.tensors[ti];
++        for (int e = 0; e < t->n_expert; e++) {
++            if (t->hot && t->hot[e]) {
++                continue;
++            }
++            while (t->pins[e] > 0) {
++                t->pins[e]--;
++                const int slot = t->slot_of[e];
++                if (slot >= 0 && g.slot_pins[slot] > 0) {
++                    g.slot_pins[slot]--;
++                }
++            }
++        }
++    }
++    pthread_mutex_unlock(&g.mu);
++    pthread_cond_broadcast(&g.cv);
++}
++
++static void pager_enqueue_locked(int tensor, int expert, int slot, uint64_t gen) {
++    if (g.q_count >= PAGER_QUEUE_SIZE) {
++        fprintf(stderr, "[expert-pager] job queue full\n");
++        return;
++    }
++    pager_job * j = &g.queue[g.q_tail];
++    j->tensor = tensor;
++    j->expert = expert;
++    j->slot = slot;
++    j->gen = gen;
++    g.q_tail = (g.q_tail + 1) % PAGER_QUEUE_SIZE;
++    g.q_count++;
++    pthread_cond_broadcast(&g.cv);
++}
++
++static ssize_t pager_read_slice(pager_tensor * t, int expert, int widx, void * dst) {
++    const uint64_t offs = t->offs + (uint64_t) expert * (uint64_t) t->slice_bytes;
++    const size_t len = t->slice_bytes;
++    if (t->fd < 0) {
++        return -1;
++    }
++    if (!t->direct) {
++        return pread(t->fd, dst, len, (off_t) offs);
++    }
++    const uint64_t a_offs = offs & ~(uint64_t) (PAGER_ALIGN - 1);
++    const size_t delta = (size_t) (offs - a_offs);
++    const size_t a_len = (delta + len + PAGER_ALIGN - 1) & ~(size_t) (PAGER_ALIGN - 1);
++    unsigned char * stage = g.stage[widx];
++    if (a_len > g.max_slice + 2 * PAGER_ALIGN) {
++        return -1;
++    }
++    ssize_t r = pread(t->fd, stage, a_len, (off_t) a_offs);
++    if (r < 0) {
++        if (t->fd_buf < 0) {
++            t->fd_buf = open(t->path, O_RDONLY);
++        }
++        if (t->fd_buf >= 0) {
++            return pread(t->fd_buf, dst, len, (off_t) offs);
++        }
++        return r;
++    }
++    if ((size_t) r < delta + len) {
++        if (t->fd_buf < 0) {
++            t->fd_buf = open(t->path, O_RDONLY);
++        }
++        if (t->fd_buf >= 0) {
++            return pread(t->fd_buf, dst, len, (off_t) offs);
++        }
++        return -1;
++    }
++    memcpy(dst, stage + delta, len);
++    return (ssize_t) len;
++}
++
++static void * pager_worker(void * arg) {
++    const int widx = ((worker_arg *) arg)->idx;
++    for (;;) {
++        pthread_mutex_lock(&g.mu);
++        while (g.q_count == 0) {
++            pthread_cond_wait(&g.cv, &g.mu);
++        }
++        pager_job j = g.queue[g.q_head];
++        g.q_head = (g.q_head + 1) % PAGER_QUEUE_SIZE;
++        g.q_count--;
++        pthread_mutex_unlock(&g.mu);
++
++        pager_tensor * t = &g.tensors[j.tensor];
++        void * dst = g.arena + (size_t) j.slot * g.slot_stride;
++        const double dbg_t0 = g.debug ? pager_now_ms() : 0.0;
++        const ssize_t r = pager_read_slice(t, j.expert, widx, dst);
++        if (g.debug) {
++            __sync_fetch_and_add(&g.dbg_pread_ns, (unsigned long long) ((pager_now_ms() - dbg_t0) * 1e6));
++            __sync_fetch_and_add(&g.dbg_pread_cnt, 1);
++        }
++
++        pthread_mutex_lock(&g.mu);
++        if (r != (ssize_t) t->slice_bytes) {
++            fprintf(stderr, "[expert-pager] read failed %s expert %d: r=%zd errno=%d (%s)\n",
++                    t->name, j.expert, r, errno, strerror(errno));
++            exit(1);
++        }
++        if (g.slot_gen[j.slot] == j.gen && g.slot_state[j.slot] == 1) {
++            __atomic_store_n(&g.slot_state[j.slot], 2, __ATOMIC_RELEASE);
++            g.slot_last[j.slot] = ++g.clock;
++            g.read_bytes += t->slice_bytes;
++        }
++        pthread_cond_broadcast(&g.cv);
++        pthread_mutex_unlock(&g.mu);
++    }
++    return NULL;
++}
++
++static void pager_load_pin_trace_locked(void) {
++    if (g.pin_trace_path[0] == '\0') {
++        fprintf(stderr, "[expert-pager] pinned policy needs LLAMA_EXPERT_PAGER_PIN_TRACE; using lru\n");
++        g.policy = 0;
++        return;
++    }
++    FILE * f = fopen(g.pin_trace_path, "r");
++    if (f == NULL) {
++        fprintf(stderr, "[expert-pager] open pin trace %s failed: %s; using lru\n",
++                g.pin_trace_path, strerror(errno));
++        g.policy = 0;
++        return;
++    }
++    uint32_t ** counts = (uint32_t **) calloc((size_t) g.n_tensors, sizeof(uint32_t *));
++    if (counts == NULL) {
++        fclose(f);
++        g.policy = 0;
++        return;
++    }
++    for (int i = 0; i < g.n_tensors; i++) {
++        counts[i] = (uint32_t *) calloc((size_t) g.tensors[i].n_expert, sizeof(uint32_t));
++    }
++    char * line = NULL;
++    size_t cap = 0;
++    ssize_t len;
++    while ((len = getline(&line, &cap, f)) > 0) {
++        char * save = NULL;
++        char * tok = strtok_r(line, " \t\r\n", &save);
++        if (tok == NULL) {
++            continue;
++        }
++        int ti = -1;
++        for (int i = 0; i < g.n_tensors; i++) {
++            if (strcmp(g.tensors[i].name, tok) == 0) {
++                ti = i;
++                break;
++            }
++        }
++        char * t_nt = strtok_r(NULL, " \t\r\n", &save);
++        char * t_ni = strtok_r(NULL, " \t\r\n", &save);
++        if (t_nt == NULL || t_ni == NULL) {
++            continue;
++        }
++        const long long nt = atoll(t_nt);
++        const long long ni = atoll(t_ni);
++        const long long total = nt * ni;
++        for (long long k = 0; k < total; k++) {
++            char * t_id = strtok_r(NULL, " \t\r\n", &save);
++            if (t_id == NULL) {
++                break;
++            }
++            if (ti >= 0 && counts[ti] != NULL) {
++                const int id = atoi(t_id);
++                if (id >= 0 && id < g.tensors[ti].n_expert) {
++                    counts[ti][id]++;
++                }
++            }
++        }
++    }
++    free(line);
++    fclose(f);
++
++    int reserve = 128;
++    const char * prv = getenv("LLAMA_EXPERT_PAGER_PIN_RESERVE");
++    if (prv != NULL) {
++        const int v = atoi(prv);
++        if (v >= 0) reserve = v;
++    }
++    if (reserve > g.n_slots - g.n_tensors) reserve = g.n_slots - g.n_tensors;
++    if (reserve < 1) reserve = 1;
++    int K = (g.n_slots - reserve) / g.n_tensors;
++    if (K < 1) K = 1;
++    int total_hot = 0;
++    for (int i = 0; i < g.n_tensors; i++) {
++        pager_tensor * t = &g.tensors[i];
++        int kk = K;
++        if (kk > t->n_expert) kk = t->n_expert;
++        for (int k = 0; k < kk; k++) {
++            int best = -1;
++            uint32_t best_c = 0;
++            for (int e = 0; e < t->n_expert; e++) {
++                if (t->hot[e] || counts[i] == NULL) continue;
++                if (counts[i][e] > best_c) {
++                    best_c = counts[i][e];
++                    best = e;
++                }
++            }
++            if (best < 0 || best_c == 0) {
++                break;
++            }
++            t->hot[best] = 1;
++            total_hot++;
++        }
++        free(counts[i]);
++    }
++    free(counts);
++    fprintf(stderr, "[expert-pager] pinned policy: %d hot experts per tensor, %d pinned slots, %d reserve lru slots\n",
++            K, total_hot, g.n_slots - total_hot);
++}
++
++static void pager_init_locked(void) {
++    g.init = 1;
++    g.max_slice = 0;
++    g.n_layers = 0;
++    for (int i = 0; i < g.n_tensors; i++) {
++        if (g.tensors[i].slice_bytes > g.max_slice) {
++            g.max_slice = g.tensors[i].slice_bytes;
++        }
++        if (g.tensors[i].layer >= 0 && g.tensors[i].layer + 1 > g.n_layers) {
++            g.n_layers = g.tensors[i].layer + 1;
++        }
++    }
++    g.slot_stride = (g.max_slice + PAGER_ALIGN - 1) & ~(size_t) (PAGER_ALIGN - 1);
++    if (g.slot_stride == 0) {
++        g.slot_stride = PAGER_ALIGN;
++    }
++    const size_t total = g.cache_mb * 1024 * 1024;
++    g.n_slots = (int) (total / g.slot_stride);
++    if (g.n_slots < 16) {
++        fprintf(stderr, "[expert-pager] cache too small: %zu MiB, need at least %d slots\n",
++                g.cache_mb, 16);
++        exit(1);
++    }
++    const size_t arena_bytes = (size_t) g.n_slots * g.slot_stride;
++    g.arena = (unsigned char *) mmap(NULL, arena_bytes, PROT_READ | PROT_WRITE,
++                                     MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
++    if (g.arena == MAP_FAILED) {
++        fprintf(stderr, "[expert-pager] mmap cache %zu bytes failed: %s\n",
++                arena_bytes, strerror(errno));
++        exit(1);
++    }
++    g.slot_tensor = (int *) malloc((size_t) g.n_slots * sizeof(int));
++    g.slot_expert = (int *) malloc((size_t) g.n_slots * sizeof(int));
++    g.slot_state  = (int *) calloc((size_t) g.n_slots, sizeof(int));
++    g.slot_pins   = (int *) calloc((size_t) g.n_slots, sizeof(int));
++    g.slot_freq   = (uint32_t *) calloc((size_t) g.n_slots, sizeof(uint32_t));
++    g.slot_gen    = (uint64_t *) calloc((size_t) g.n_slots, sizeof(uint64_t));
++    g.slot_last   = (uint64_t *) calloc((size_t) g.n_slots, sizeof(uint64_t));
++    if (!g.slot_tensor || !g.slot_expert || !g.slot_state || !g.slot_pins ||
++        !g.slot_freq || !g.slot_gen || !g.slot_last) {
++        fprintf(stderr, "[expert-pager] out of memory allocating metadata\n");
++        exit(1);
++    }
++    for (int i = 0; i < g.n_slots; i++) {
++        g.slot_tensor[i] = -1;
++        g.slot_expert[i] = -1;
++    }
++
++    if (g.noread) {
++        // NOREAD ceiling mode: prefault the whole arena (done before dense prefetch).
++        memset(g.arena, 0, arena_bytes);
++    }
++
++    const size_t stage_len = g.max_slice + 2 * PAGER_ALIGN;
++    for (int i = 0; i < g.n_workers; i++) {
++        if (posix_memalign((void **) &g.stage[i], PAGER_ALIGN, stage_len) != 0) {
++            g.stage[i] = NULL;
++            fprintf(stderr, "[expert-pager] out of memory allocating stage\n");
++            exit(1);
++        }
++        g.worker_args[i].idx = i;
++    }
++    if (!g.noread) {
++        for (int i = 0; i < g.n_workers; i++) {
++            if (pthread_create(&g.workers[i], NULL, pager_worker, &g.worker_args[i]) != 0) {
++                fprintf(stderr, "[expert-pager] pthread_create failed\n");
++                exit(1);
++            }
++        }
++    }
++
++    if (g.policy == 2) {
++        pager_load_pin_trace_locked();
++    }
++
++    if (g.trace_path[0] != '\0') {
++        g.trace = fopen(g.trace_path, "w");
++        if (g.trace == NULL) {
++            fprintf(stderr, "[expert-pager] cannot open trace %s: %s\n",
++                    g.trace_path, strerror(errno));
++        }
++    }
++
++    fprintf(stderr,
++            "[expert-pager] enabled cache=%zuMiB slots=%d stride=%zu max_slice=%zu "
++            "policy=%s workers=%d direct=%d prefetch=%d prev_prefetch=%d tensors=%d\n",
++            g.cache_mb, g.n_slots, g.slot_stride, g.max_slice,
++            pager_policy_name(), g.n_workers, g.use_direct, g.prefetch,
++            g.prefetch_prev, g.n_tensors);
++    atexit(pager_atexit);
++}
++
++void ggml_expert_pager_prefault(void) {
++    if (!ggml_expert_pager_enabled()) {
++        return;
++    }
++    pthread_mutex_lock(&g.mu);
++    if (!g.init) {
++        pager_init_locked();
++    }
++    pthread_mutex_unlock(&g.mu);
++}
++
++int ggml_expert_pager_is_paged(const void * tensor) {
++    if (!g.enabled || tensor == NULL) {
++        return 0;
++    }
++    for (int i = 0; i < g.n_tensors; i++) {
++        if (g.tensors[i].tensor == tensor) {
++            return 1;
++        }
++    }
++    return 0;
++}
+diff --git a/ggml/src/ggml-cpu/expert-pager.h b/ggml/src/ggml-cpu/expert-pager.h
+new file mode 100644
+index 000000000..397f33239
+--- /dev/null
++++ b/ggml/src/ggml-cpu/expert-pager.h
+@@ -0,0 +1,33 @@
++#pragma once
++
++#include <stddef.h>
++#include <stdint.h>
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++// Host expert pager for routed MoE experts that live in an mmap'd GGUF file.
++// Enabled by env LLAMA_EXPERT_PAGER_MB > 0. Slices are read with pread into a
++// bounded anonymous RAM cache and served to ggml_compute_forward_mul_mat_id.
++
++int  ggml_expert_pager_enabled(void);
++
++void ggml_expert_pager_register(const void * tensor, const char * name, const char * path,
++                                uint64_t file_offs, size_t slice_bytes, int64_t n_expert);
++
++int  ggml_expert_pager_is_paged(const void * tensor);
++void ggml_expert_pager_prefault(void);
++
++void ggml_expert_pager_prepare(const void * tensor,
++                               const int32_t * active, int n_active,
++                               const void * ids_data, int64_t ids_nb0, int64_t ids_nb1,
++                               int64_t n_tokens, int64_t n_ids, int64_t n_as);
++
++const void * ggml_expert_pager_get(const void * tensor, int expert);
++
++void ggml_expert_pager_release(const void * tensor);
++
++#ifdef __cplusplus
++}
++#endif
+diff --git a/ggml/src/ggml-cpu/ggml-cpu.c b/ggml/src/ggml-cpu/ggml-cpu.c
+index dc1a34978..114be05f7 100644
+--- a/ggml/src/ggml-cpu/ggml-cpu.c
++++ b/ggml/src/ggml-cpu/ggml-cpu.c
+@@ -15,6 +15,7 @@
+ #include "ggml.h"
+ #include "common.h"
+ #include "tiled/tiled.h"
++#include "expert-pager.h"
+ 
+ #if defined(_MSC_VER) || defined(__MINGW32__)
+ #include <malloc.h> // using malloc.h with MSC/MINGW
+@@ -38,6 +39,13 @@
+ #if defined(__gnu_linux__)
+ #include <syscall.h>
+ #endif
++#if defined(__linux__) || defined(__ANDROID__)
++#include <sys/mman.h>
++#include <unistd.h>
++#ifndef MADV_POPULATE_READ
++#define MADV_POPULATE_READ 22
++#endif
++#endif
+ 
+ #ifdef GGML_USE_OPENMP
+ #include <omp.h>
+@@ -1860,6 +1868,48 @@ static void ggml_compute_forward_mul_mat_id(
+ 
+     ggml_barrier(params->threadpool);
+ 
++#if defined(__linux__) || defined(__ANDROID__)
++    // env LLAMA_EXPERT_POPULATE=1: read each routed expert slice in one bulk call instead of
++    // faulting its pages one by one (the slice is contiguous along dim 2)
++    {
++        const char * pop_env = getenv("LLAMA_EXPERT_POPULATE");
++        const bool populate_experts = pop_env != NULL && atoi(pop_env) != 0;
++        if (populate_experts) {
++            if (ith == 0) {
++                const size_t page = (size_t) sysconf(_SC_PAGESIZE);
++                for (int cur_a = 0; cur_a < n_as; ++cur_a) {
++                    if (matrix_row_counts[cur_a] > 0) {
++                        const uintptr_t addr = (uintptr_t) src0->data + (uintptr_t) cur_a * nb02;
++                        const uintptr_t beg  = addr & ~(page - 1);
++                        const uintptr_t end  = (addr + nb02 + page - 1) & ~(page - 1);
++                        madvise((void *) beg, end - beg, MADV_POPULATE_READ);
++                    }
++                }
++            }
++            ggml_barrier(params->threadpool);
++        }
++    }
++#endif
++
++    bool is_paged = false;
++    is_paged = ggml_expert_pager_is_paged(src0) != 0;
++    if (is_paged) {
++        if (ith == 0) {
++            GGML_ASSERT(n_as <= 4096);
++            int32_t active_ids[4096];
++            int n_active = 0;
++            for (int cur_a = 0; cur_a < n_as; ++cur_a) {
++                if (matrix_row_counts[cur_a] > 0) {
++                    active_ids[n_active++] = cur_a;
++                }
++            }
++            ggml_expert_pager_prepare(src0, active_ids, n_active,
++                (const void *) ids->data, ids->nb[0], ids->nb[1],
++                ids->ne[1], ids->ne[0], n_as);
++        }
++        ggml_barrier(params->threadpool);
++    }
++
+     for (int cur_a = 0; cur_a < n_as; ++cur_a) {
+         const int64_t cne1 = matrix_row_counts[cur_a];
+ 
+@@ -1868,11 +1918,13 @@ static void ggml_compute_forward_mul_mat_id(
+         }
+ 
+         // tiled takes over if profitable for this expert (see tiled.h)
+-        if (ggml_compute_forward_mul_mat_id_tiled(params, dst, cur_a, cne1, (const int32_t *) &MMID_MATRIX_ROW(cur_a, 0), tiled_scratch)) {
++        if (!is_paged && ggml_compute_forward_mul_mat_id_tiled(params, dst, cur_a, cne1, (const int32_t *) &MMID_MATRIX_ROW(cur_a, 0), tiled_scratch)) {
+             continue;
+         }
+ 
+-        const char * src0_cur = (const char *) src0->data + cur_a * nb02;
++        const char * src0_cur = is_paged
++            ? (const char *) ggml_expert_pager_get(src0, (int) cur_a)
++            : (const char *) src0->data + cur_a * nb02;
+         const void * wdata = (src1->type == vec_dot_type) ? src1->data : params->wdata;
+         const size_t row_size = ggml_row_size(vec_dot_type, ne10);
+ 
+@@ -1926,6 +1978,13 @@ static void ggml_compute_forward_mul_mat_id(
+         }
+     }
+ 
++    if (is_paged) {
++        ggml_barrier(params->threadpool);
++        if (ith == 0) {
++            ggml_expert_pager_release(src0);
++        }
++    }
++
+     ggml_compute_forward_mul_mat_id_scale(params, dst);
+ }
+ 
+diff --git a/src/llama-mmap.cpp b/src/llama-mmap.cpp
+index 5f158b6af..df9cdc7e8 100644
+--- a/src/llama-mmap.cpp
++++ b/src/llama-mmap.cpp
+@@ -712,8 +712,18 @@ struct llama_mmap::impl {
+         int fd = file->file_id();
+         int flags = MAP_SHARED;
+         if (numa) { prefetch = 0; }
++        const char * mmap_advice = getenv("LLAMA_MMAP_ADVICE");
++        const bool mmap_advice_set = mmap_advice != nullptr && mmap_advice[0] != 0;
+ #ifdef __linux__
+-        if (posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL)) {
++        if (mmap_advice_set) {
++            // selective mode: do not preload the file; read only pages that are actually touched
++            prefetch = 0;
++            const int advice = strcmp(mmap_advice, "random") == 0 ? POSIX_FADV_RANDOM : POSIX_FADV_NORMAL;
++            if (posix_fadvise(fd, 0, 0, advice)) {
++                LLAMA_LOG_WARN("warning: posix_fadvise(.., LLAMA_MMAP_ADVICE) failed: %s\n",
++                        strerror(errno));
++            }
++        } else if (posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL)) {
+             LLAMA_LOG_WARN("warning: posix_fadvise(.., POSIX_FADV_SEQUENTIAL) failed: %s\n",
+                     strerror(errno));
+         }
+@@ -752,6 +762,14 @@ struct llama_mmap::impl {
+                         strerror(errno));
+             }
+         }
++#ifdef __linux__
++        if (mmap_advice_set && strcmp(mmap_advice, "random") == 0) {
++            if (posix_madvise(addr, file->size(), POSIX_MADV_RANDOM)) {
++                LLAMA_LOG_WARN("warning: posix_madvise(.., POSIX_MADV_RANDOM env) failed: %s\n",
++                        strerror(errno));
++            }
++        }
++#endif
+ 
+         mapped_fragments.emplace_back(0, file->size());
+     }
+diff --git a/src/llama-model-loader.cpp b/src/llama-model-loader.cpp
+index 43d001b4d..d94207a19 100644
+--- a/src/llama-model-loader.cpp
++++ b/src/llama-model-loader.cpp
+@@ -5,6 +5,7 @@
+ #include "gguf.h"
+ #include "llama-hparams.h"
+ #include "llama.h"
++#include "../ggml/src/ggml-cpu/expert-pager.h"
+ 
+ #include <algorithm>
+ #include <array>
+@@ -15,6 +16,11 @@
+ #include <regex>
+ #include <unordered_set>
+ 
++#if defined(__linux__) || defined(__ANDROID__)
++#include <fcntl.h>
++#include <unistd.h>
++#endif
++
+ static const size_t kiB = 1024;
+ static const size_t MiB = 1024*kiB;
+ static const size_t GiB = 1024*MiB;
+@@ -1217,14 +1223,33 @@ bool llama_model_loader::lazy_read::add(const std::string & name, const ggml_ten
+     return true;
+ }
+ 
++// env LLAMA_EXPERT_RAM_LAYERS=N: keep the expert weights of the first N layers in RAM (not mmap'd)
++static int llama_expert_ram_layers() {
++    const char * s = getenv("LLAMA_EXPERT_RAM_LAYERS");
++    return s != nullptr ? atoi(s) : 0;
++}
++
++static bool llama_tensor_is_ram_expert(const std::string & name) {
++    static const int n_layers = llama_expert_ram_layers();
++    if (n_layers <= 0) {
++        return false;
++    }
++    int il = -1;
++    if (sscanf(name.c_str(), "blk.%d.", &il) != 1 || il < 0 || il >= n_layers) {
++        return false;
++    }
++    return name.find("_exps.weight") != std::string::npos && name.find("shexp") == std::string::npos;
++}
++
+ struct ggml_tensor * llama_model_loader::create_tensor(
+         const llama_hparams & hparams, const buft_list_t * buft_list_cpu, const buft_list_t * buft_list_input, const buft_list_t * buft_list_output,
+         const buft_list_t * buft_list_layer, const LLM_TN_IMPL & tn, const std::initializer_list<int64_t> & ne, int flags) {
+     // set below, before buft_for_tensor() runs
+     bool is_lazy = false;
++    bool is_ram  = false;
+ 
+     auto ctx_for_buft = [&](ggml_backend_buffer_type_t buft) -> ggml_context * {
+-        const ctx_key key { buft, is_lazy };
++        const ctx_key key { buft, is_lazy, is_ram };
+ 
+         auto it = ctx_map.find(key);
+         if (it == ctx_map.end()) {
+@@ -1509,6 +1534,8 @@ struct ggml_tensor * llama_model_loader::create_tensor(
+         is_lazy = lazy.add(tn.str(), cur, no_alloc ? nullptr : &require_weight(tn.str().c_str()));
+     }
+ 
++    is_ram = !no_alloc && llama_tensor_is_ram_expert(tn.str());
++
+     ggml_tensor t_meta = *cur;
+     if (flags & TENSOR_ALLOW_RESHAPE) {
+         for (size_t dim = 0; dim < GGML_MAX_DIMS; dim++) {
+@@ -1871,6 +1898,18 @@ bool llama_model_loader::load_all_data(
+     // staging buffer for non-host buffers without async uploads, reused because a fresh allocation per tensor page faults on every load
+     // allocated from the CPU buffer type, which uses vm_allocate on Apple platforms, so freeing it returns its pages to the OS right away
+     ggml_backend_buffer_ptr read_buf;
++#if defined(__linux__) || defined(__ANDROID__)
++    std::vector<char> dense_prefetch_buf;
++    const char * dense_pf_env = getenv("LLAMA_DENSE_PREFETCH");
++    const char * noread_env = getenv("LLAMA_EXPERT_PAGER_NOREAD");
++    const bool noread_mode = ggml_expert_pager_enabled() && noread_env != nullptr && atoi(noread_env) != 0;
++    const bool dense_prefetch_any = ggml_expert_pager_enabled() &&
++        (dense_pf_env == nullptr || atoi(dense_pf_env) != 0);
++    const bool dense_prefetch_on = dense_prefetch_any && !noread_mode;
++    if (dense_prefetch_any) {
++        dense_prefetch_buf.resize(1024 * 1024);
++    }
++#endif
+     for (struct ggml_tensor * cur : tensors) {
+         const auto * weight = get_weight(ggml_get_name(cur));
+         if (weight == nullptr) {
+@@ -1886,7 +1925,39 @@ bool llama_model_loader::load_all_data(
+ 
+         size_t n_size = ggml_nbytes(cur);
+ 
+-        const bool from_mapping = use_mmap || lazy.has(cur);
++#if defined(__linux__) || defined(__ANDROID__)
++        if (ggml_expert_pager_enabled()) {
++            const char * nm = ggml_get_name(cur);
++            int il = -1;
++            if (sscanf(nm, "blk.%d.", &il) == 1 && il >= 0 &&
++                strstr(nm, "_exps.weight") != nullptr && strstr(nm, "shexp") == nullptr &&
++                !llama_tensor_is_ram_expert(nm) && cur->ne[2] > 1 &&
++                (size_t) weight->idx < files.size()) {
++                ggml_expert_pager_register(cur, nm, files[weight->idx]->path(),
++                    (uint64_t) weight->offs, (size_t) cur->nb[2], cur->ne[2]);
++            }
++        }
++        // sequential warm of dense mmap tensors into page cache: avoids slow 4 KiB
++        // random faults on a cold cache, does not touch lazy PLE or paged experts
++        if (dense_prefetch_on && use_mmap && !lazy.has(cur) && !ggml_expert_pager_is_paged(cur) &&
++            (size_t) weight->idx < files.size() && n_size > 0) {
++            int pfd = open(files[weight->idx]->path(), O_RDONLY);
++            if (pfd >= 0) {
++                size_t left = n_size;
++                uint64_t off = (uint64_t) weight->offs;
++                while (left > 0) {
++                    const size_t chunk = left < dense_prefetch_buf.size() ? left : dense_prefetch_buf.size();
++                    const ssize_t r = pread(pfd, dense_prefetch_buf.data(), chunk, (off_t) off);
++                    if (r <= 0) break;
++                    off += (uint64_t) r;
++                    left -= (size_t) r;
++                }
++                close(pfd);
++            }
++        }
++#endif
++
++        const bool from_mapping = (use_mmap && cur->data == nullptr) || lazy.has(cur);
+ 
+         if (from_mapping) {
+             const auto & mapping = mappings.at(weight->idx);
+@@ -2023,6 +2094,38 @@ bool llama_model_loader::load_all_data(
+         size_done += n_size;
+     }
+ 
++#if defined(__linux__) || defined(__ANDROID__)
++    // NOREAD ceiling mode: prefault the pager arena first, then warm dense tensors
++    // into page cache after it, so the arena does not evict the dense pages.
++    if (dense_prefetch_any && noread_mode && use_mmap) {
++        ggml_expert_pager_prefault();
++        for (struct ggml_tensor * cur : tensors) {
++            const auto * weight = get_weight(ggml_get_name(cur));
++            if (weight == nullptr || lazy.has(cur) || ggml_expert_pager_is_paged(cur)) {
++                continue;
++            }
++            if ((size_t) weight->idx >= files.size()) {
++                continue;
++            }
++            const size_t n_size = ggml_nbytes(cur);
++            int pfd = open(files[weight->idx]->path(), O_RDONLY);
++            if (pfd < 0) {
++                continue;
++            }
++            size_t left = n_size;
++            uint64_t off = (uint64_t) weight->offs;
++            while (left > 0) {
++                const size_t chunk = left < dense_prefetch_buf.size() ? left : dense_prefetch_buf.size();
++                const ssize_t r = pread(pfd, dense_prefetch_buf.data(), chunk, (off_t) off);
++                if (r <= 0) break;
++                off += (uint64_t) r;
++                left -= (size_t) r;
++            }
++            close(pfd);
++        }
++    }
++#endif
++
+     // free temporary resources used for async uploads
+     for (auto * event : events) {
+         ggml_backend_event_synchronize(event);
+diff --git a/src/llama-model-loader.h b/src/llama-model-loader.h
+index 4fce1ea67..43e06d2ec 100644
+--- a/src/llama-model-loader.h
++++ b/src/llama-model-loader.h
+@@ -160,6 +160,7 @@ struct llama_model_loader {
+     struct ctx_key {
+         ggml_backend_buffer_type_t buft;
+         bool lazy;
++        bool ram;
+     };
+ 
+     struct ctx_key_comparator {
+@@ -167,6 +168,9 @@ struct llama_model_loader {
+             if (lhs.lazy != rhs.lazy) {
+                 return lhs.lazy < rhs.lazy;
+             }
++            if (lhs.ram != rhs.ram) {
++                return lhs.ram < rhs.ram;
++            }
+             return strcmp(ggml_backend_buft_name(lhs.buft), ggml_backend_buft_name(rhs.buft)) < 0;
+         }
+     };
+diff --git a/src/llama-model.cpp b/src/llama-model.cpp
+index ceeb7f200..b104cc4ca 100644
+--- a/src/llama-model.cpp
++++ b/src/llama-model.cpp
+@@ -2099,7 +2099,7 @@ bool llama_model_base::load_tensors(llama_model_loader & ml) {
+         // a lazy context is mapped whatever the load mode, but the memory-fit pass maps nothing
+         const bool is_lazy_mapped = ctx_key.lazy && !ml.no_alloc;
+ 
+-        if ((ml.use_mmap || is_lazy_mapped) && use_mmap_buffer && buffer_from_host_ptr_supported && is_default_buft) {
++        if ((ml.use_mmap || is_lazy_mapped) && use_mmap_buffer && buffer_from_host_ptr_supported && is_default_buft && !ctx_key.ram) {
+             GGML_ASSERT(!ml.no_alloc);
+             const size_t max_size = ggml_get_max_tensor_size(ctx);
+ 

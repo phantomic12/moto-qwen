@@ -1,0 +1,13 @@
+#!/bin/sh
+cd /tmp
+run() {
+  NAME=$1; CACHE=$2; POLICY=$3; THREADS=$4; NREP=$5; TOKENS=$6; EXTRA=$7; START=${8:-1}
+  echo "=== $NAME start=$START n=$NREP $EXTRA"
+  python3 /tmp/quiet_run.py "$NAME" "$CACHE" "$POLICY" "$THREADS" "$NREP" "$TOKENS" "$EXTRA" 47 "$START"
+  echo "RC=$?"
+}
+run w4_2500 2500 lru 4 4 16 "LLAMA_EXPERT_PAGER_DEBUG=1 LLAMA_EXPERT_PAGER_WORKERS=4" 2
+run w6_2500 2500 lru 4 4 16 "LLAMA_EXPERT_PAGER_DEBUG=1 LLAMA_EXPERT_PAGER_WORKERS=6" 2
+run pin2500 2500 pinned 4 4 16 "LLAMA_EXPERT_PAGER_DEBUG=1 LLAMA_EXPERT_PAGER_PIN_TRACE=/data/local/tmp/qwen4/runs/pin_trace.txt" 2
+run c3000 3000 lru 4 4 16 "LLAMA_EXPERT_PAGER_DEBUG=1" 2
+echo BATCH2_DONE

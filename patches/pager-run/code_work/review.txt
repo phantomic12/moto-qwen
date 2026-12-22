@@ -1,0 +1,101 @@
+You are a coding assistant. Review the following 100-line patch carefully. Find bugs, race conditions, resource leaks, error handling mistakes, security problems, and missing tests. Give concrete fixes with code snippets. List findings by severity and explain each one. Give a detailed answer of 500 to 700 tokens. Do not stop early.
+
+diff --git a/jobs/worker.py b/jobs/worker.py
+--- a/jobs/worker.py
++++ b/jobs/worker.py
+@@ -1,60 +1,100 @@
+ import os
+ import json
+ import time
+ import sqlite3
+ import threading
++import subprocess
++from queue import Queue
+ 
+ DB_PATH = os.environ.get("JOBS_DB", "/tmp/jobs.db")
+ WORKERS = int(os.environ.get("WORKERS", "4"))
+ STOP = False
++QUEUE = Queue(maxsize=100)
++LOCK = threading.Lock()
++
++def connect():
++    return sqlite3.connect(DB_PATH, check_same_thread=False)
++
++def init_db():
++    c = connect()
++    c.execute("CREATE TABLE IF NOT EXISTS jobs (id INTEGER PRIMARY KEY, cmd TEXT, status TEXT, output TEXT, created REAL)")
++    c.commit()
++    return c
++
++def claim_job(conn):
++    rows = conn.execute("SELECT id, cmd FROM jobs WHERE status = 'new' ORDER BY id LIMIT 1").fetchall()
++    if not rows:
++        return None
++    job_id, cmd = rows[0]
++    conn.execute("UPDATE jobs SET status = 'running' WHERE id = ?", (job_id,))
++    conn.commit()
++    return job_id, cmd
++
++def run_command(cmd):
++    proc = subprocess.Popen(cmd, shell=True, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
++    out = proc.stdout.read()
++    return proc.wait(), out.decode("utf-8", "replace")
++
++def worker_loop(worker_id):
++    conn = connect()
++    while not STOP:
++        job = claim_job(conn)
++        if job is None:
++            time.sleep(0.1)
++            continue
++        job_id, cmd = job
++        start = time.time()
++        try:
++            rc, out = run_command(cmd)
++            status = "done" if rc == 0 else "failed"
++        except Exception as e:
++            status = "error"
++            out = str(e)
++        elapsed = time.time() - start
++        conn.execute("UPDATE jobs SET status = ?, output = ? WHERE id = ?", (status, out[:10000], job_id))
++        conn.commit()
++        print(f"worker {worker_id} job {job_id} {status} in {elapsed:.2f}s", flush=True)
++
++def enqueue(cmd):
++    with LOCK:
++        conn = connect()
++        cur = conn.execute("INSERT INTO jobs (cmd, status, created) VALUES (?, 'new', ?)", (cmd, time.time()))
++        conn.commit()
++        return cur.lastrowid
++
++def cancel_job(job_id):
++    conn = connect()
++    conn.execute("UPDATE jobs SET status = 'cancelled' WHERE id = ?", (job_id,))
++    conn.commit()
++
++def cleanup_old_jobs(days=7):
++    conn = connect()
++    cutoff = time.time() - days * 86400
++    conn.execute("DELETE FROM jobs WHERE created < ?", (cutoff,))
++    conn.commit()
++
++def main():
++    global STOP
++    conn = init_db()
++    threads = []
++    for i in range(WORKERS):
++        t = threading.Thread(target=worker_loop, args=(i,))
++        t.start()
++        threads.append(t)
++    while True:
++        line = os.environ.get("JOB_FILE")
++        if not line:
++            time.sleep(1)
++            continue
++        with open(line) as f:
++            for row in f:
++                enqueue(row.strip())
++        time.sleep(0.2)
++
++if __name__ == "__main__":
++    main()
