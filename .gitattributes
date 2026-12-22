@@ -1,0 +1,5 @@
+# These are POSIX shell scripts and a hash list, and they are run under Git Bash.
+# With core.autocrlf=true a fresh clone would otherwise get CRLF: sh then fails on
+# "\r" in the first line and `sha256sum -c SHA256SUMS` cannot find "file\r".
+* text=auto eol=lf
+*.img binary
