@@ -1,0 +1,45 @@
+--- a/ggml/src/ggml-cpu/expert-pager.c	2026-12-22 02:06:43.318999800 -0500
++++ b/ggml/src/ggml-cpu/expert-pager.c	2026-12-22 02:06:43.340437300 -0500
+@@ -374,6 +374,18 @@
+     pager_allocate_slot_locked(newslot, ti, e, 1);
+ }
+ 
++// env LLAMA_PAGER_IDS=1: log the active routed expert ids per layer for each
++// generated token. The flag is cached once, so a normal run (flag unset) pays
++// one branch per prepare call and no formatting work.
++static int pager_log_ids_enabled(void) {
++    static int cached = -1;
++    if (cached < 0) {
++        const char * s = getenv("LLAMA_PAGER_IDS");
++        cached = (s != NULL && atoi(s) != 0) ? 1 : 0;
++    }
++    return cached;
++}
++
+ void ggml_expert_pager_prepare(const void * tensor,
+                                const int32_t * active, int n_active,
+                                const void * ids_data, int64_t ids_nb0, int64_t ids_nb1,
+@@ -413,7 +425,7 @@
+     // 2. next layer's routed ids from the previous token (trace reuse), queued
+     //    after the current layer so workers load them while this layer computes
+     //    and while the next layer's dense/router ops run.
+-    if (!g.noread && ids_data != NULL && g.n_tensors > 1 && (g.prefetch || g.prefetch_prev)) {
++    if (!g.noread && ids_data != NULL && g.n_tensors > 1 && (g.prefetch || g.prefetch_prev || pager_log_ids_enabled())) {
+         const int layer = g.tensors[ti].layer;
+         int * ids = NULL;
+         int n_unique = 0;
+@@ -441,6 +453,14 @@
+             }
+         }
+         if (ids != NULL) {
++            if (pager_log_ids_enabled() && n_tokens == 1 && layer >= 0 &&
++                strstr(g.tensors[ti].name, "ffn_gate_exps") != NULL) {
++                fprintf(stderr, "[pager-ids] layer=%d n=%d ids=", layer, n_unique);
++                for (int k = 0; k < n_unique; k++) {
++                    fprintf(stderr, "%s%d", k > 0 ? "," : "", ids[k]);
++                }
++                fprintf(stderr, "\n");
++            }
+             if (g.prefetch) {
+                 for (int si = 0; si < g.n_tensors; si++) {
+                     if (si == ti) {
