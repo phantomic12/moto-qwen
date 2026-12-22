@@ -357,3 +357,95 @@ Provenance: plain `llama-cli` and LFU mode with 128 MiB, 512 MiB, 128 MiB +
 the 64-token run (md5 `a953d0c7989c4c42de30f3e8e269376e`). The old LRU pager
 mode keeps its previous non-tiled paged path and was not changed.
 
+## 8. Built: compact KV store (2026-12-22)
+
+Second Tarkh idea, in our own MIT code, in `src/llama-context.cpp`,
+`src/llama-kv-cache.cpp/.h` and `src/llama-model.cpp`. Every new behavior is
+behind an env switch and off by default. With the switches off, the existing
+F16 and q4_0 KV paths are unchanged. Phone was not touched (Millie test).
+
+### Step 1: 8-bit K and 4-bit V (`LLAMA_KV_K8V4=1`)
+
+`LLAMA_KV_K8V4=1` sets K to `q8_0` (8-bit, 32-element groups) and V to
+`q4_0` (4-bit, 32-element groups), using the existing llama.cpp quantization
+and flash-attention kernels. It overrides `-ctk/-ctv` and logs the override.
+
+Host test: Qwen3-1.7B-Q4_0, ctx 4096, prompt "Why is the sky blue? Answer in
+two sentences. /no_think", `-n 64 --ignore-eos --temp 0 --seed 42`, 4 threads.
+
+| KV types | KV size | Peak RSS | Prompt t/s | Gen t/s | Quality |
+|---|---:|---:|---:|---:|---|
+| f16 / f16 | 448.00 MiB | 2.22 GiB | 80.2 | 25.7 | Rayleigh scattering, factual |
+| q4_0 / q4_0 | 126.00 MiB | 1.90 GiB | 78.2 | 25.5 | scattering, factual |
+| K q8_0 / V q4_0 | 182.00 MiB | 1.96 GiB | 78.4 | 25.5 | Rayleigh scattering, factual |
+
+K8V4 cuts KV 59% against F16 and costs 44% more than q4_0 KV. On simple QA
+("What is 2+2?", "What is the capital of France?"), F16, q4_0 and K8V4 all
+gave the correct answer, but greedy wording differed across quantization
+types. Tokens do not match where quantization changes the values; quality
+holds. K8V4 vs plain K8V4 and paged vs dense K8V4 do produce identical text.
+
+### Step 2: 16-token block spill (`LLAMA_KV_PAGED=1`)
+
+`LLAMA_KV_PAGED=1` reuses the existing unlinked sparse mmap KV file (already
+unlinked at creation) for all standard-attention KV layers. New knobs:
+`LLAMA_KV_PAGED_DIR` (default `/tmp`), `LLAMA_KV_PAGED_HOT_MB` (default 160),
+`LLAMA_KV_PAGED_HOT_TOKENS` (override budget in tokens per layer),
+`LLAMA_KV_PAGED_SINK` (default 4 blocks).
+
+- Work is tracked in 16-token blocks (one block of K and V per layer). Spill
+  uses 4 KiB page ranges inside the block: `msync`, `madvise(MADV_DONTNEED)`
+  and `posix_fadvise(POSIX_FADV_DONTNEED)`. Pages shared with a hot block are
+  kept.
+- LFU-Aging heat: all used blocks get +1 per ubatch; every 64 single-token
+  decode steps all heat values are halved. Block choice pins sink blocks and
+  breaks equal heat by newer block index (recent blocks), so dense attention
+  keeps sink + recent blocks hot. Hot blocks are touched to fault them in;
+  cold blocks are dropped.
+- Exact Tarkh layout is only approximated: llama.cpp stores K/V row-major per
+  tensor, so a 16-token K or V block is contiguous but not padded to a 4 KiB
+  stride per layer. Spill granularity is 4 KiB pages, not 4 KiB-aligned blocks.
+
+Host 128k test: Granite-3.1-3B-A800M Q2_K, ctx 131072 (model train max), prompt
+"Why is the sky blue? Answer in two sentences.", `-n 48 --ignore-eos --temp 0
+--seed 42`, 4 threads, `--no-warmup`, file in `/home/yoav/kvspill` (disk, not
+`/tmp` tmpfs).
+
+| Mode | Logical KV | Hot budget | Peak RSS | Prompt t/s | Gen t/s | Output |
+|---|---:|---:|---:|---:|---:|---|
+| q4_0 / q4_0 | 2304.00 MiB | - | 3.47 GiB | 102.1 | 55.5 | Rayleigh scattering, factual |
+| K8V4 dense | 3328.00 MiB | - | 4.47 GiB | 103.6 | 55.5 | Rayleigh scattering, factual |
+| K8V4 + paged | 3328.00 MiB | 159.66 MiB max | 1.22 GiB | 102.6 | 54.5 | md5 identical to dense K8V4 |
+
+At 128k, paged K8V4 cut peak RSS from 3.47 GiB (q4_0) to 1.22 GiB on the host
+with a 53-token prompt (only the first few blocks touched). Generation was
+1.8% slower than q4_0 (54.5 vs 55.5 t/s) and prompt speed was equal. A spill
+integrity test at ctx 512 with a 103-token prompt and `HOT_TOKENS=32`,
+`SINK=1` did 352 block spills and 64 promotions and produced output identical
+to dense K8V4. Not tested: a full 128k-token prompt, and cold-block reads from
+disk on every dense decode step after the hot window; with dense attention
+all cold blocks are read each token, so this is where top-K sparse selection
+would be needed.
+
+### Step 3: not built
+
+Per the stop rule, top-K sparse block selection was not added. Step 1 holds;
+step 2 works on host for the standard attention cache, but does not meet the
+exact 4 KiB block layout and was not verified on a full 128k prompt. The
+unlinked spill file part already exists from the reused mmap KV code. Qwen4
+hybrid-indexer K (`is_indexer`) is also not paged by this switch; it remains
+in RAM.
+
+### 128k on phone and Qwen4 estimate
+
+From the earlier Qwen4 measurements in `docs/qwen4-35b-phone.md` (section
+11.10): at 8192 cells, F16 attention KV is 160 MiB (20 KiB/token, 10 layers)
+and indexer K is 40 MiB (5 KiB/token). Scaled to 128k (x16): F16 attention KV
+2560 MiB, indexer K 640 MiB. K8V4 scales attention KV by about 0.41, giving
+about 1040 MiB logical attention KV at 128k. With `LLAMA_KV_PAGED` the
+attention KV hot budget is 160 MiB, but the unpaged indexer K alone is still
+about 640 MiB in RAM. Together with weights, recurrent state and compute
+buffer, this still blocks 128k on the phone, and the cold-block dense-read
+cost is not solved without step 3. Not ready for the phone yet. No phone test
+was run.
+
