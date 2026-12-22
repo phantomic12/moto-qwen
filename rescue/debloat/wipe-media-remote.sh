@@ -1,0 +1,21 @@
+#!/bin/sh
+export PATH="$HOME/platform-tools:$PATH"
+A="adb -s PHONE_SERIAL"
+R() { $A shell "su -c '$1'" </dev/null 2>&1 | tr -d '\r'; }
+S() { $A shell "$@" </dev/null 2>&1 | tr -d '\r'; }
+echo "== before =="
+S "df -h /data | tail -1"
+R "du -x -d 1 /data/media/0 2>/dev/null | sort -n | tail -15"
+echo "== wipe shared storage contents =="
+R "for d in DCIM Pictures Movies Download Documents Music Recordings Alarms Notifications Podcasts Ringtones Audiobooks; do rm -rf /data/media/0/\$d/* /data/media/0/\$d/.[!.]* 2>/dev/null; done"
+R "rm -rf /data/media/0/Android/data/* /data/media/0/Android/data/.[!.]* 2>/dev/null"
+R "rm -rf /data/media/0/Android/media/* /data/media/0/Android/media/.[!.]* 2>/dev/null"
+R "rm -rf /data/media/0/Android/obb/* /data/media/0/Android/obb/.[!.]* 2>/dev/null"
+R "rm -rf /data/media/0/.transforms /data/media/0/.picker_transcoded 2>/dev/null"
+R "find /data/media/0 -maxdepth 1 -type f -delete 2>/dev/null"
+echo "== after =="
+S "df -h /data | tail -1"
+R "du -x -d 1 /data/media/0 2>/dev/null | sort -n | tail -15"
+R "du -x -d 1 /data/media/0/Android 2>/dev/null | sort -n | tail"
+S "ls -la /storage/emulated/0"
+echo "== end =="
