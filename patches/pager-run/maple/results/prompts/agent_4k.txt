@@ -1,0 +1,354 @@
+<|im_start|>system
+You are a careful coding agent working in the repository taskboard-ledger.
+Use the available tools to inspect files, edit code and run tests. Work in small
+steps: read the relevant code and tests, form a hypothesis, make a focused edit,
+run the tests, and check for regressions. Keep edits minimal. Do not change
+tests to hide a bug. When a test fails, read the traceback and assert values.
+The repo is at /workspace/taskboard-ledger. Tools available: list_files,
+read_file, edit_file, run_shell, run_tests. Report commands and their output.
+Never invent test output. After each edit show the diff and rerun the tests.<|im_end|>
+<|im_start|>user
+The taskboard-ledger test suite has failures in amount parsing, CSV import and the monthly report. Investigate the repo and fixture, fix the code, keep the tests unchanged, and show the test output after each fix.<|im_end|>
+<|im_start|>assistant
+<tool_call>
+run_shell
+</tool_call>
+<tool_result>
+find . -maxdepth 3 -type f | sort && wc -l app/*.py tests/*.py data/transactions.csv
+</tool_result><|im_end|>
+<|im_start|>tool
+./README.md
+./app/__init__.py
+./app/model.py
+./app/parser.py
+./app/report.py
+./app/store.py
+./data/transactions.csv
+./tests/test_parser.py
+./tests/test_report.py
+./tests/test_store.py
+   13 app/__init__.py
+   14 app/model.py
+   77 app/parser.py
+   44 app/report.py
+   51 app/store.py
+ 4001 data/transactions.csv
+   62 tests/test_parser.py
+   57 tests/test_report.py
+   54 tests/test_store.py<|im_end|>
+<|im_start|>assistant
+I will start with the README and the data model, then run the suite to get the actual failure list.<|im_end|>
+<|im_start|>assistant
+<tool_call>
+read_file
+</tool_call>
+<tool_result>
+path=README.md
+# taskboard-ledger
+
+Small expense CSV importer and monthly report used as a coding-agent test repo.
+
+## Layout
+
+- `app/model.py`: `Transaction` record.
+- `app/parser.py`: amount, date and row parsing.
+- `app/store.py`: in-memory transaction store and CSV importer.
+- `app/report.py`: monthly and category summaries.
+- `tests/`: unit tests.
+- `data/transactions.csv`: fixture with quoted fields, commas, refunds in
+  parentheses, duplicate ids and dates in both `YYYY-MM-DD` and `MM/DD/YYYY`.
+
+## Run
+
+```sh
+python3 -m pytest -q
+```
+
+Expected: all tests pass after the parser, dedupe and month-sort bugs are fixed.
+
+path=app/model.py
+from dataclasses import dataclass
+from datetime import date
+
+
+@dataclass(frozen=True)
+class Transaction:
+    """One normalized ledger row. Amounts are integer cents."""
+
+    tx_id: str
+    date: date
+    amount_cents: int
+    category: str
+    note: str = ""
+
+    def is_refund(self) -> bool:
+        return self.amount_cents < 0
+
+</tool_result><|im_end|>
+<|im_start|>tool
+read_file ok: 2 files<|im_end|>
+<|im_start|>assistant
+<tool_call>
+run_tests
+</tool_call>
+<tool_result>
+python3 -m pytest -q --tb=short
+</tool_result><|im_end|>
+<|im_start|>tool
+INITIAL_FAILURES
+..FF.F......FF..FFF.                                                     [100%]
+================================== FAILURES ===================================
+______________________ test_parse_amount[(12.30)--1230] _______________________
+C:/Users/Yoav/Documents/github/moto-qwen/patches/pager-run/agent-128k/repo/tests/test_parser.py:20: in test_parse_amount
+    assert parse_amount(raw) == cents
+E   AssertionError: assert 1230 == -1230
+E    +  where 1230 = parse_amount('(12.30)')
+____________________ test_parse_amount[(1,000.00)--100000] ____________________
+C:/Users/Yoav/Documents/github/moto-qwen/patches/pager-run/agent-128k/repo/tests/test_parser.py:20: in test_parse_amount
+    assert parse_amount(raw) == cents
+E   AssertionError: assert 100000 == -100000
+E    +  where 100000 = parse_amount('(1,000.00)')
+_________________________ test_parse_amount[0.005-1] __________________________
+C:/Users/Yoav/Documents/github/moto-qwen/patches/pager-run/agent-128k/repo/tests/test_parser.py:20: in test_parse_amount
+    assert parse_amount(raw) == cents
+E   AssertionError: assert 0 == 1
+E    +  where 0 = parse_amount('0.005')
+______________________ test_monthly_summary_oldest_first ______________________
+C:/Users/Yoav/Documents/github/moto-qwen/patches/pager-run/agent-128k/repo/tests/test_report.py:18: in test_monthly_summary_oldest_first
+    assert months == sorted(months)
+E   AssertionError: assert ['2023-01', '...2025-02', ...] == ['2023-01', '...2023-06', ...]
+E     
+E     At index 1 diff: '2025-01' != '2023-02'
+E     Use -v to get more diff
+____________________ test_monthly_summary_net_and_refunds _____________________
+C:/Users/Yoav/Documents/github/moto-qwen/patches/pager-run/agent-128k/repo/tests/test_report.py:25: in test_monthly_summary_net_and_refunds
+    assert summary["2024-03"]["refunds"] >= 1
+E   assert 0 >= 1
+_______________________ test_import_skips_duplicate_ids _______________________
+C:/Users/Yoav/Documents/github/moto-qwen/patches/pager-run/agent-128k/repo/tests/test_store.py:17: in test_import_skips_duplicate_ids
+    assert not store.add(
+E   AssertionError: assert not True
+E    +  where True = add(Transaction(tx_id='T1', date=datetime.date(2024, 1, 2), amount_cents=999, category='food', note=''))
+E    +    where add = <app.store.LedgerStore object at 0x0000027B155FFB00>.add
+E    +    and   Transaction(tx_id='T1', date=datetime.date(2024, 1, 2), amount_cents=999, category='food', note='') = Transaction('T1', datetime.date(2024, 1, 2), 999, 'food')
+E    +      where datetime.date(2024, 1, 2) = <class 'datetime.date'>(2024, 1, 2)
+E    +        where <class 'datetime.date'> = <module 'datetime' from 'C://Program Files//WindowsApps//PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0//Lib//datetime.py'>.date
+E    +          where <module 'datetime' from 'C://Program Files//WindowsApps//PythonSoftwareFoundation.Python.3.12_3.12.2800.0_x64__qbz5n2kfra8p0//Lib//datetime.py'> = __import__('datetime')
+______________________ test_import_fixture_deduplicates _______________________
+C:/Users/Yoav/Documents/github/moto-qwen/patches/pager-run/agent-128k/repo/tests/test_store.py:28: in test_import_fixture_deduplicates
+    assert len(store.rows) == len({tx.tx_id for tx in store.rows})
+E   AssertionError: assert 4000 == 3892
+E    +  where 4000 = len([Transaction(tx_id='TX00001', date=datetime.date(2023, 1, 1), amount_cents=530, category='rent', note='utility bill, a...id='TX00006', date=datetime.date(2023, 1, 6), amount_cents=3180, category='travel', note='refund, returned item'), ...])
+E    +    where [Transaction(tx_id='TX00001', date=datetime.date(2023, 1, 1), amount_cents=530, category='rent', note='utility bill, a...id='TX00006', date=datetime.date(2023, 1, 6), amount_cents=3180, category='travel', note='refund, returned item'), ...] = <app.store.LedgerStore object at 0x0000027B155FF920>.rows
+E    +  and   3892 = len({'TX00001', 'TX00002', 'TX00003', 'TX00004', 'TX00005', 'TX00006', ...})
+_________________ test_import_twice_adds_nothing_second_time __________________
+C:/Users/Yoav/Documents/github/moto-qwen/patches/pager-run/agent-128k/repo/tests/test_store.py:37: in test_import_twice_adds_nothing_second_time
+    assert second == 0
+E   assert 4000 == 0
+=========================== short test summary info ===========================
+FAILED tests/test_parser.py::test_parse_amount[(12.30)--1230] - AssertionErro...
+FAILED tests/test_parser.py::test_parse_amount[(1,000.00)--100000] - Assertio...
+FAILED tests/test_parser.py::test_parse_amount[0.005-1] - AssertionError: ass...
+FAILED tests/test_report.py::test_monthly_summary_oldest_first - AssertionErr...
+FAILED tests/test_report.py::test_monthly_summary_net_and_refunds - assert 0 ...
+FAILED tests/test_store.py::test_import_skips_duplicate_ids - AssertionError:...
+FAILED tests/test_store.py::test_import_fixture_deduplicates - AssertionError...
+FAILED tests/test_store.py::test_import_twice_adds_nothing_second_time - asse...
+8 failed, 12 passed in 0.32s<|im_end|>
+<|im_start|>assistant
+The failures cluster in parser, store and report. I will read each module and its tests before editing.<|im_end|>
+<|im_start|>assistant
+<tool_call>
+read_file
+</tool_call>
+<tool_result>
+path=app/parser.py
+from datetime import date, datetime
+
+from .model import Transaction
+
+ISO_FORMAT = "%Y-%m-%d"
+US_FORMAT = "%m/%d/%Y"
+
+
+class ParseError(ValueError):
+    """Raised when a CSV row cannot be normalized."""
+
+
+def parse_amount(raw: str) -> int:
+    """Parse a money field into integer cents.
+
+    Accepts ``123.45``, ``$1,234.50``, ``(12.30)`` for a refund and a leading
+    minus sign. Rounds half away from zero to the nearest cent.
+    """
+    if raw is None:
+        raise ParseError("amount is missing")
+    text = raw.strip().replace("$", "").replace(",", "")
+    if not text:
+        raise ParseError("amount is empty")
+    negative = text.startswith("(") and text.endswith(")")
+    if negative:
+        text = text[1:-1].strip()
+    try:
+        value = float(text)
+    except ValueError as exc:
+        raise ParseError(f"bad amount: {raw!r}") from exc
+    cents = int(round(value * 100))
+    # BUG: parentheses mark a refund, but the sign is lost here.
+    return cents
+
+
+def parse_date(raw: str) -> date:
+    """Parse ISO or US dates into a date."""
+    if raw is None:
+        raise ParseError("date is missing")
+    text = raw.strip()
+    for fmt in (US_FORMAT, ISO_FORMAT):
+        try:
+            return datetime.strptime(text, fmt).date()
+        except ValueError:
+            continue
+    raise ParseError(f"bad date: {raw!r}")
+
+
+def parse_row(row: dict[str, str]) -> Transaction:
+    """Convert one CSV dictionary row into a Transaction."""
+    missing = [key for key in ("id", "date", "amount", "category") if not row.get(key)]
+    if missing:
+        raise ParseError("missing columns: " + ", ".join(missing))
+    return Transaction(
+        tx_id=row["id"].strip(),
+        date=parse_date(row["date"]),
+        amount_cents=parse_amount(row["amount"]),
+        category=row["category"].strip().lower(),
+        note=(row.get("note") or "").strip(),
+    )
+
+</tool_result><|im_end|>
+<|im_start|>tool
+read_file ok: app/parser.py<|im_end|>
+<|im_start|>assistant
+<tool_call>
+read_file
+</tool_call>
+<tool_result>
+path=tests/test_parser.py
+from datetime import date
+
+import pytest
+
+from app.parser import ParseError, parse_amount, parse_date, parse_row
+
+
+@pytest.mark.parametrize(
+    "raw,cents",
+    [
+        ("123.45", 12345),
+        ("$1,234.50", 123450),
+        ("(12.30)", -1230),
+        ("(1,000.00)", -100000),
+        ("-4.99", -499),
+        ("0.005", 1),
+    ],
+)
+def test_parse_amount(raw, cents):
+    assert parse_amount(raw) == cents
+
+
+def test_parse_amount_rejects_empty():
+    with pytest.raises(ParseError):
+        parse_amount("  ")
+
+
+@pytest.mark.parametrize(
+    "raw,expected",
+    [
+        ("2024-03-05", date(2024, 3, 5)),
+        ("03/06/2024", date(2024, 3, 6)),
+        ("12/31/2023", date(2023, 12, 31)),
+    ],
+)
+def test_parse_date(raw, expected):
+    assert parse_date(raw) == expected
+
+
+def test_parse_row_normalizes_fields():
+    tx = parse_row(
+        {
+            "id": " TX-1 ",
+            "date": "2024-01-02",
+            "amount": "$10.00",
+            "category": " Groceries ",
+            "note": "  weekly  ",
+        }
+    )
+    assert tx.tx_id == "TX-1"
+    assert tx.date == date(2024, 1, 2)
+    assert tx.amount_cents == 1000
+    assert tx.category == "groceries"
+    assert tx.note == "weekly"
+
+
+def test_parse_row_requires_columns():
+    with pytest.raises(ParseError):
+        parse_row({"id": "1", "date": "2024-01-01"})
+
+</tool_result><|im_end|>
+<|im_start|>tool
+read_file ok: tests/test_parser.py<|im_end|>
+<|im_start|>assistant
+<tool_call>
+read_file
+</tool_call>
+<tool_result>
+path=app/store.py
+import csv
+from pathlib import Path
+
+from .model import Transaction
+from .parser import ParseError, parse_row
+
+
+class LedgerStore:
+    """In-memory transaction store loaded from CSV files."""
+
+    def __init__(self) -> None:
+        self.rows: list[Transaction] = []
+        self.by_id: dict[str, Transaction] = {}
+        self.errors: list[str] = []
+
+    def add(self, tx: Transaction) -> bool:
+        """Add a transaction. Return True when the store changed."""
+        # BUG: repeated imports append duplicate rows with the same id.
+        self.rows.append(tx)
+        self.by_id[tx.tx_id] = tx
+        return True
+
+    def import_csv(self, path: str | Path) -> int:
+        """Import rows from a CSV file. Return number of new rows."""
+        added = 0
+        with Path(path).open(newline="", encoding="utf-8") as handle:
+            reader = csv.DictReader(handle)
+            required = {"id", "date", "amount", "category"}
+            if reader.fieldnames is None or not required.issubset(reader.fieldnames):
+                raise ParseError("CSV is missing required columns")
+            for line_no, row in enumerate(reader, start=2):
+                try:
+                    tx = parse_row(row)
+                except ParseError as exc:
+                    self.errors.append(f"line {line_no}: {exc}")
+                    continue
+                if self.add(tx):
+                    added += 1
+        return added
+
+    def total_cents(self) -> int:
+        return sum(tx.amount_cents for tx in self.rows)
+
+    def find(self, tx_id: str) -> Transaction | None:
+        return self.by_id.get(tx_id)
+
+</tool_result><|im_end|>
+<|im_start|>tool
+read_file ok: app/store.py<|im_end|>
+<|im_start|>assistant

@@ -1,0 +1,1 @@
+What is 17 * 23? Reply with only the number.

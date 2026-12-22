@@ -1,0 +1,26 @@
+Maple-Preview download and push check (2026-12-22)
+
+Repo: deepgrove/maple-preview-GGUF (MIT), main commit
+f5466f918e0c50cdb9d4d47a6f35813509a42a30 at fetch time.
+File: maple-preview-TQ1_0-head-Q4_K.gguf
+
+PC download:
+  size   4,984,016,416 bytes (matches HF X-Linked-Size)
+  sha256 54016e4d543bd688829e67103fc85b8396db94b7f8eb3f81fa95884e44393872
+         (matches HF LFS oid and X-Linked-ETag)
+  curl exit 0
+
+Phone push (WiFi adb to 192.168.1.147:5555):
+  destination /data/local/tmp/models/maple-preview-TQ1_0-head-Q4_K.gguf
+  size 4,984,016,416 bytes; adb 20.8 MB/s in 228.4 s
+  phone sha256 54016e4d543bd688829e67103fc85b8396db94b7f8eb3f81fa95884e44393872
+
+Free space (/data/local/tmp, same /data filesystem as /data/local/tmp/qwen4):
+  before: 1K-blocks 487248876, used 35334744, available 451783060 (430.9 GiB)
+  after:  1K-blocks 487248876, used 40227336, available 446890468 (426.2 GiB)
+  delta available: 4,892,592 KiB (includes the 4,984,016,416-byte file and fs use)
+
+Phone kept after tests:
+  /data/local/tmp/models/maple-preview-TQ1_0-head-Q4_K.gguf (4.98 GB, sha256 checked)
+  Removed: /data/local/tmp/qwen4/maple_run.sh, test prompts qa.txt/coding.txt/ctx512.txt,
+  and all Maple/Qwen-comparison run logs/CSVs/swaps/exits from runs/.

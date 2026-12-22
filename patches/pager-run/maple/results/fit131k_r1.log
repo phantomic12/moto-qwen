@@ -1,0 +1,47 @@
+warning: no usable GPU found, --gpu-layers option will be ignored
+warning: one possible reason is that llama.cpp was compiled without GPU support
+warning: consult docs/build.md for compilation instructions
+
+
+Loading model... |-\|/-\|/-\|/-\|/-\|/-\|/-\|/-\ 
+
+▄▄ ▄▄
+██ ██
+██ ██  ▀▀█▄ ███▄███▄  ▀▀█▄    ▄████ ████▄ ████▄
+██ ██ ▄█▀██ ██ ██ ██ ▄█▀██    ██    ██ ██ ██ ██
+██ ██ ▀█▄██ ██ ██ ██ ▀█▄██ ██ ▀████ ████▀ ████▀
+                                    ██    ██
+                                    ▀▀    ▀▀
+
+build      : b13584-30b3543c9
+model      : /data/local/tmp/models/maple-preview-TQ1_0-head-Q4_K.gguf
+ftype      : TQ1_0 - 1.69 bpw ternary
+modalities : text
+
+available commands:
+  /exit or Ctrl+C     stop or exit
+  /regen              regenerate the last response
+  /clear              clear the chat history
+  /read <file>        add a text file
+  /glob <pattern>     add text files using globbing pattern
+
+
+
+> <|im_start|>system
+You are a careful coding agent working in the repository taskboard-ledger.
+Use the available tools to inspect files, edit code and run tests. Work in small
+steps: read the relevant code and tests, form a hypothesis, make a focused edit,
+run the tests, and check for regressions. Keep edits minimal. Do not change
+tests to hide a bug. When a test fails, read the traceback and assert values.
+The repo is at /workspace/taskboard-ledger. Tools available: list_files,
+read_file, ... (truncated)
+
+[Start thinking]
+
+We need to output the diff for the changes made. The user wants a concise
+
+[ Prompt: 49.3 t/s | Generation: 19.9 t/s ]
+
+> 
+
+Exiting...

@@ -1,0 +1,357 @@
+# Ternary models for the rtwo phone (research, 2026-12-22; MoE update)
+
+Research only. No phone access and no changes to the phone. Hardware facts are from
+`docs/qwen-fit.md` and `docs/qwen4-35b-phone.md`. Current baseline: Qwen4-35B-A3B,
+**6.0 tok/s** (2.5 GB expert cache, LRU, 4 threads, 128 tokens), **10.7 tok/s**
+CPU-only ceiling with expert reads off (section 11.6). Pager storage rate measured:
+37.3 MB/token misses cost 0.079 s/token, about **470 MB/s** effective; CPU token
+time 0.093 s. So `time/token ≈ 0.093 s (or scaled CPU time) + missed_bytes / 470 MB/s`.
+All speed numbers below are estimates, not measured on rtwo.
+
+## MoE-first shortlist
+
+Yoav is right: for this phone a dense model reads its whole file every token, while
+an MoE reads only the few experts a token routes to (plus the resident dense path).
+So the shortlist is built around ternary MoEs.
+
+### 1. Real ternary MoE releases (files exist) vs papers
+
+| Model / repo | Type | Total / active | Experts | File (real bytes) | Context, license | Runtime |
+|---|---|---|---:|---|---|---|
+| **Maple-Preview 20B-A1B** [deepgrove](https://huggingface.co/deepgrove/maple-preview-GGUF), [card](https://deepgrove.ai/maple-preview) | Trained ternary (19.58B of 20.21B ternary, ~1.65 bpw), 2026-08-04 | 20.21B / **1.49B** | 256, top-8, 24 layers, 3:1 SWA-512:GA | `maple-preview-TQ1_0-head-Q4_K.gguf` **4,984,016,416 B (4.98 GB)**; TQ2_0+Q4_K 5,901,782,560 B; TQ1_0+F16 5,431,316,000 B | 131,072, MIT | **Mainline llama.cpp** since v0.4.1 (PR [#27000](https://github.com/ggml-org/llama.cpp/pull/27000), merged 2026-09-14), CPU |
+| **Millie-1.1-35B-A3B-Ternary** [HF](https://huggingface.co/llmsforall/Millie-1.1-35B-A3B-Ternary) | Compressed from Qwen3.6-35B-A3B, ~90% ternary | 35B / 3B | 256, top-8 | `Millie-1.1-35B-A3B-Ternary.gguf` **8,310,684,160 B (8.31 GB)** (+0.30 GB vision optional) | long ctx (evals to 64K), Apache-2.0 | Custom [Millie Runtime](https://github.com/llmsforall/millie-runtime) (custom quant formats); low-memory hot-experts mode Metal only |
+| **Ternary Nemotron 3.5 Lightning 30B-A3B** [GGUF](https://huggingface.co/boro64/Ternary-Nemotron-3.5-Lightning-30B-A3B-GGUF), [Nota](https://huggingface.co/nota-ai/Nemotron-3.5-Lightning-30B-A3B-Nota-Ternary-MLX-1014) | Post-training ternary + recovery training (Nota AI) | 30B / 3B | 128, top-6 + shared, 52 Mamba-2+MoE blocks | `Ternary-Nemotron-3.5-Lightning-30B-A3B-GGUF.gguf` **9,472,656,320 B (9.47 GB)** | 262K native (verified 341K), OpenMDW-1.1 | Stock llama.cpp b11555+ (`nemotron_h_moe`), CPU; original is MLX |
+| **Triq-27B-A3B-v1** [HF](https://huggingface.co/Shadoq/Triq-27B-A3B-v1) | Converted + distilled ternary Qwen4-style research model | 27.6B / 3.4B | 180, top-8, 40 layers | `Triq-27B-A3B-v1-Q2_0.gguf` **12,983,000,512 B (12.98 GB)** | long ctx, Apache-2.0 | llama.cpp b11556+ (Q2_0 rotated); research release |
+| **MonkeyPuzzle Qwen4-35B PTQ1.0 Ternary** [HF](https://huggingface.co/MonkeyPuzzle/MonkeyPuzzle-Qwen4-35B-PTQ1.0-Ternary) | Post-training ternary quant of Qwen4-35B-A3B | 56.82B incl. engram (35B-A3B trunk) | same as Qwen4 | trunk **9,610,551,328 B (9.61 GB)** + engram **11,520,258,240 B (11.52 GB)** = 21.13 GB | Qwen4 ctx, Apache-2.0 | Patched PrismML llama.cpp only (Hadamard/qwen4 patch) |
+| **CAT-Q Qwen3-30B-A3B W1.58A16** [HF](https://huggingface.co/IntelLabsChina/CAT-Q), [BitTern](https://github.com/IntelChina-AI/BitTern) | Post-training ternary quantization (learnable scales) | 30B / ~3.3B | 128, top-8 | `qwen3-moe-30B-A3B/Qwen3-30B-A3B-catq-q2_0.gguf` **9,243,195,360 B (9.24 GB)** | Qwen3 ctx, Apache-2.0 | Packed Q2_0 GGUF; see CAT-Q deployment docs |
+| **Qwen3.6-35B-A3B TQ1_0 / TQ2_0** [mad-lab-ai](https://huggingface.co/mad-lab-ai/Qwen3.6-35B-A3B-tq-gguf) | Standard ternary quant, no retrain | 35B / 3B | 256, top-8 | TQ1_0 **7,895,073,024 B (7.90 GB)**; TQ2_0 **9,471,070,464 B (9.47 GB)** | Qwen3.6 ctx | Stock llama.cpp TQ1_0/TQ2_0 |
+| **Qwen3.6-35B-A3B tq3a-tqTe-g64** [HF](https://huggingface.co/manjunathshiva/Qwen3.6-35B-A3B-tq3a-tqTe-g64) | Data-free ternary experts + 3-bit attention | 35B / 3B | 256, top-8 | MLX safetensors 9.40 GB | long ctx, Apache-2.0 | MLX only (Apple); no GGUF |
+| **OLMoE-1B-7B ternary TQ1_0** [HF](https://huggingface.co/tarekfurthy/OLMoE-1B-7B-0125-Instruct-ternary-tq1_0) | Post-training ternary experts only | 7B / 1B | 64, top-8 (16 layers) | **2,327,007,360 B (2.33 GB)** | 4K, Apache-2.0 | Forked patched llama.cpp (rotation patch) |
+| **Qwen3-Next-80B-A3B ternary** [HF](https://huggingface.co/Schackay3/Qwen3-Next-80B-A3B-Instruct-ternary-GGUF) | Post-training ternary experts, bf16 trunk | 80B / 3B | 512, top-10 | `...ternary-Q2_K.gguf` **29,269,665,952 B (29.27 GB)** | Qwen3-Next ctx | llama.cpp; too big for phone |
+| **Tern-1.5** [HF](https://huggingface.co/Gugu8/Tern-1.5) | Native ternary sparse hourglass | 236M / 118M | 8, top-2 | deployable `ternova_ternary.npz` 71.1 MB | short, custom | Custom NumPy/TPU training kernel; not useful for coding |
+
+Only papers, no usable release found: **BitNet** itself has no official MoE release
+(only dense b1.58 2B4T and embeddings, [repo](https://github.com/microsoft/BitNet)).
+**MoTE** ([arXiv 2506.14435](https://arxiv.org/html/2506.14435v2)) trains ternary
+experts for multimodal models (research). **TC-MoE** ([ICLR 2025](https://proceedings.iclr.cc/paper_files/paper/2025/file/bda8f7ac4c3ccc494b5206ee3fd92771-Paper-Conference.pdf))
+uses {-1,0,1} for *routing choice*, not weights. "BitNet ternary MoE" repos are a
+dense BitNet 2B-4T plus two LoRA adapters called experts ([UlukaDev](https://huggingface.co/UlukaDev/bitnet-ternary-moe-gguf)),
+not an MoE.
+
+### 2. Trained ternary vs a ternary quant of a normal MoE
+
+- **Trained ternary / recovered**: weights are ternary during training or recovery
+  (BitNet, Bonsai, Maple, Millie, Nota Nemotron recovery). They keep most quality.
+- **Raw ternary quant of a normal MoE**: just round trained BF16/FP16 weights to
+  {-1,0,+1}. Nota AI measured this: right after BF16 -> ternary, GSM8K 95.00 -> 0.00,
+  HumanEval 96.34 -> 0.00, IFEval-ko 89.46 -> 10.36. Only distillation/recovery
+  training brought the 7-benchmark average to 83.82 vs 93.80 (89.4%).
+  ([Nota blog](https://blog.nota.ai/insights/local-llm-ternary-quantization), [codebridge](https://codebridge-ai.com/en/blog/nota-ai-ternary-quantization-30b-local))
+- Quality reports for ternary quants of MoEs:
+  - **CAT-Q Qwen3-30B-A3B**: paper average 62.55 vs base 72.64 (~86%; PIQA 74.97 vs
+    80.14, ARC-c 43.17 vs 56.23). No independent evaluation found.
+    ([CAT-Q paper](https://arxiv.org/html/2606.26650), [BitTern](https://github.com/IntelChina-AI/BitTern/blob/main/projects/cat-q/README.md))
+  - **Qwen3.6-35B-A3B tq3a-tqTe (ternary experts, data-free)**: MMLU-Redux 80.1 vs
+    93.3 (~86-90% with 8K think); "not for agent harnesses (measured)": failed 4/4
+    OpenCode fix-the-failing-test runs with top-8, while its 3-bit sibling passed in
+    33 s. Author says multi-step tool use does not survive 1.58-bit.
+    ([HF card](https://huggingface.co/manjunathshiva/Qwen3.6-35B-A3B-tq3a-tqTe-g64))
+  - **MonkeyPuzzle Qwen4-35B**: WikiText-2 PPL 9.32 vs UD-IQ2_XS 6.69; GSM8K-250
+    171/250; HumanEval 56% (original extractor) to 71% (logit-bias protocol);
+    "quality well below BF16/IQ2_XS; multi-step reasoning is the weak spot".
+    ([HF card](https://huggingface.co/MonkeyPuzzle/MonkeyPuzzle-Qwen4-35B-PTQ1.0-Ternary))
+  - **Triq-27B-A3B**: chat test 137/250 vs teacher Qwen3.8 27B 244/250; code with
+    tests 10/20 vs 20/20; T8 0.855 vs 0.767 bits/byte.
+  - **mad-lab TQ1_0/TQ2_0 of Qwen3.6-35B**: no quality table on the card. Standard
+    TQ1_0/TQ2_0 were made for ternary-trained models, so expect raw-quant damage.
+  - **OLMoE-1B-7B ternary**: PPL 28.22 vs FP16 9.15 (3.08x worse). Quality is broken.
+  - **Nota Nemotron 30B-A3B (trained recovery)**: 7-task average 83.82 vs 93.80
+    BF16; GSM8K 89.31/95, MATH500 81.60/97.6, HumanEval 90.85/96.34, IFEval
+    83.36/92.05. Independent oMLX run: HumanEval 81% (100/164 sampled).
+    ([Nota card](https://huggingface.co/nota-ai/Nemotron-3.5-Lightning-30B-A3B-Nota-Ternary-MLX-1014), [oMLX](https://omlx.ai/benchmarks/intelligence/5vcxbewx))
+  - **Millie 35B-A3B (vendor)**: MMLU Redux 91.62 vs teacher 93.94, HumanEval+
+    90.24 vs 93.29, GPQA Diamond 75.76 vs 86.36, IFBench loose 62.0 vs 68.33; low-memory
+    mode 91.68 / 91.46 / 74.75 / 60.33.
+  - **Maple-Preview (vendor)**: LCBv6 75.1, AIME 26 87.5, HMMT 78.8, GPQA-D 73.5,
+    average 78.7 (Qwen3.5 35B-A3B 82.9, GPT-OSS 20B 76.3). Vendor: "focused primarily
+    on raw reasoning, may underperform on agentic benchmarks". Independent KL vs
+    BF16 0.0511, top-1 agreement 91.9% ([hipfire](https://huggingface.co/hipfire-models/maple-preview)).
+  These are vendor or small-sample results; no one has run them on rtwo.
+
+### 3. Bandwidth arithmetic for each real candidate
+
+Rules: a dense/embedding/head/attention part must stay in RAM (or be read every token);
+only routed experts use the pager. Baseline pager fits ~2.5 GB cache in the 3.85 GiB
+available, gets 65% hit on Qwen4's 7.6 GB expert set, 37.3 MB/token misses, 6.0 tok/s.
+For each MoE: `raw_expert_bytes_per_token ≈ active_expert_params × bits/8`,
+`misses ≈ raw × (1 - hit)`, `wait = misses / 470 MB/s`, and CPU time scales with
+active params (Qwen4 ~3B active = 0.093 s, 10.7 tok/s).
+
+| Candidate (ranked by usable tok/s) | File / expert pool | Active / raw expert bytes per token | Est. misses with 2.5 GB cache | Est. tok/s | Context fit / verdict |
+|---|---:|---:|---:|---:|---|
+| **1. Maple-Preview 20B-A1B** (TQ1_0+Q4_K) | 4.98 GB / ~4.04 GB experts; dense ~1.0-1.3 GB resident | 1.49B / ~126 MB (8 of 256 × 24 layers) | 32K-64K: 1.5-2 GB cache → 19-32 MB; 128K: ~0.75 GB KV leaves ~0.8-1.2 GB cache → 38-57 MB | **8-12 tok/s** (32K-64K); **6-8 tok/s** (128K) | 131K native; KV 12 KiB/token f16 at 6 global layers → 128K ~1.5 GiB f16 / ~0.75 GiB q8. Fits at 32-64K; 128K tight but possible. **Best candidate.** |
+| 2. Millie-1.1-35B-A3B-Ternary | 8.31 GB / ~7 GB experts; dense ~1.3 GB | 3B / ~218 MB | ~60-75 MB (65% hit) | **4-5 tok/s** | Long context, but 128K KV + 2.5 GB cache + dense is tight. Custom runtime + pager port needed. |
+| 3. MonkeyPuzzle Qwen4-35B PTQ1.0 | 21.13 GB (9.61 trunk + 11.52 engram) / same layout as current | ~3B / ~2-bit ternary experts (slightly larger than current IQ1_S) | similar to current ~37-50 MB | 5-7 tok/s, but quality much worse | Same 128K engram layout as current; needs Prism patches; ternary trunk is not smaller than current UD-IQ1_S. |
+| 4. Qwen3.6-35B-A3B TQ1_0 / TQ2_0 | 7.90 / 9.47 GB / ~7 GB experts | 3B / ~218 MB | ~60-75 MB | **4-5 tok/s** | Stock llama.cpp; raw quant quality bad/unknown; only slightly below Millie. |
+| 5. CAT-Q Qwen3-30B-A3B | 9.24 GB / ~7 GB experts; dense ~1.5 GB | ~3.3B / ~300 MB (8 of 128) | ~110 MB | **2.5-3 tok/s** | Fits with pager, but 10-point quality drop and slower than 6.0. |
+| 6. Ternary Nemotron 30B-A3B | 9.47 GB / ~7.5 GB experts; dense ~1.5 GB | 3B / ~343 MB (6 of 128, 52 blocks) | ~130-150 MB | **2.3-2.7 tok/s** | Stock llama.cpp, best long-context proof (341K on GPU), but top-6 of 128 reads more per token and is far below 6.0 on phone. |
+| 7. OLMoE-1B-7B ternary | 2.33 GB / fits whole file in RAM | 1B / whole file in RAM | 0 (RAM) | 15-25 tok/s | Fits easy, but PPL 3.08x worse: unusable quality. |
+| - Triq-27B-A3B-v1 | 12.98 GB; ~7.3 GB non-expert (card: 9.3 GB GPU + 4.8 GB system) | 3.4B / ~250 MB | n/a | <1 tok/s | Non-expert part > 3.85 GiB available; cannot keep resident. Quality 137/250 vs 244/250. No. |
+| - Qwen3-Next-80B-A3B ternary | 29.27 GB, bf16 trunk | 3B / huge | n/a | too slow | Does not fit resident or cache. No. |
+
+Why even the 30B-class MoEs lose: top-6/top-8 of a large expert set reads ~125-340 MB
+raw per token. Their experts are fewer but larger per expert, so the 2.5 GB cache
+holds a smaller share than on Qwen4, and misses grow 2-4x. Maple wins because it is
+4.98 GB total, only 1.49B active, and 19.6B ternary experts in a 4.04 GB pool.
+
+**Can any beat 6.0 at 128k?** Maple-Preview is the only realistic one: estimate
+6-8 tok/s at 128K, and 8-12 tok/s at 32-64K. At 128K it needs quantized KV (~0.75 GiB)
+and a smaller expert cache (~0.8-1.2 GB); that is at the phone's memory limit, so
+this is a maybe, unproven until measured. Millie and Nemotron do not beat 6.0.
+Small-device data point: a fork-based validation of Maple TQ2_0 at 128K on a CPU
+under an 8 GB cap ran at 11.9 tok/s with 5.58 GiB peak ([turbofit](https://github.com/SouthpawIN/turbofit/blob/main/docs/maple-small-device-validation.md)),
+but that CPU is not rtwo and peak 5.58 GiB exceeds rtwo's 3.85 GiB available.
+
+### 4. What the ideal ternary MoE for this phone must look like
+
+To beat 6.0 tok/s at 128K context on rtwo:
+
+- **Total file 4-5 GB**, expert pool <= 4 GB so a 1.5-2.5 GB cache holds 40-60%.
+- **Active experts**: top-4 to top-8 of 64-128 (not 256), active expert bytes
+  <= ~100 MB/token raw, misses <= ~30-40 MB/token at 470 MB/s.
+- **Active weights <= 1.5-2B** so the CPU ceiling is ~17-25 tok/s, not 10.7.
+- **Resident dense <= 1.0-1.5 GB**; hybrid attention (sliding/linear + few global
+  layers) so 128K KV <= ~0.75 GiB with q8 KV.
+- **Trained ternary or fully recovered**, not raw post-training quantization.
+- **Mainline llama.cpp support** (TQ1_0/TQ2_0) or an Android arm64 build.
+
+No model matches all of this today. Closest: **Maple-Preview 20B-A1B** (4.98 GB,
+1.49B active, 131K, mainline llama.cpp), but it has 256 experts top-8 and a 4.04 GB
+expert pool, so the 128K + cache fit is tight. It is the first to try.
+
+### 5. First download (replaces the old dense first test)
+
+Download **`maple-preview-TQ1_0-head-Q4_K.gguf`**, **4,984,016,416 bytes (4.98 GB /
+4.64 GiB)**, from `deepgrove/maple-preview-GGUF` (MIT, public, no HF token):
+<https://huggingface.co/deepgrove/maple-preview-GGUF/resolve/main/maple-preview-TQ1_0-head-Q4_K.gguf>.
+- Cost: 4.98 GB download + 4.98 GB phone `/data`; at the measured 37-38 MB/s adb push
+  that is about **2 min 10 s** to copy to the phone. No vision file needed.
+- Our Android build (commit `30b3543c9`, 2026-12-21) includes Maple since v0.4.1 and
+  TQ1_0/TQ2_0 kernels. No fork and no Prism binary needed for Maple.
+- Test run (no pager yet; plain `llama-cli`, 4 threads, 8K context first):
+  ```sh
+  ./bin/llama-cli -m /data/local/tmp/models/maple-preview-TQ1_0-head-Q4_K.gguf \
+    -c 8192 -t 4 -ngl 0 --no-mmproj --fit off \
+    --reasoning off --temp 0 --top-p 0.8 --top-k 20 --presence-penalty 1.5 \
+    -st -n 128 --seed 1 -p "Write a Python function is_palindrome."
+  ```
+  Also run `llama-bench -m ... -t 4 -ngl 0 -p 512 -n 128`. Measure decode tok/s,
+  prompt tok/s, `MemAvailable` before/low/after, `VmHWM`, `/proc/<pid>/io` `read_bytes`
+  per token, major faults/token, LMK kills, and the same at `-c 32768` and `-c 131072`
+  with `--cache-type-k q8_0 --cache-type-v q8_0`.
+- If plain mmap is slow (4.98 GB > 3.85 GiB available), port the Qwen4 expert pager
+  to Maple's expert tensor names, start with ~1.5 GB cache, and measure. Compare with
+  6.0 tok/s and the 10.7 ceiling. The old dense first test (Bonsai 2 4B, 1.21 GB)
+  stays below as the fallback if Maple does not fit or is too slow.
+
+## Dense ternary landscape (kept from the first report)
+
+All models here are dense, so they read the full file per token. Real names and sizes:
+Bonsai 2.5 27B (5.93 GB PTQ1_0, 27.36B params, 262K, Apache-2.0,
+[docs](https://docs.prismml.com/models/bonsai-2-5-27b));
+Bonsai 2 9B (2.00 GB, 8.95B LM, [docs](https://docs.prismml.com/models/bonsai-2-9b)),
+4B (0.95 GB, 4.21B LM, [HF](https://huggingface.co/prism-ml/Ternary-Bonsai-2-4B-gguf)),
+2B (0.43 GB, 2.1B LM, [HF](https://huggingface.co/prism-ml/Ternary-Bonsai-2-2B-gguf));
+BitNet b1.58 2B4T (2.4B, 1.19 GB `i2_s`, 4K ctx, MIT,
+[HF](https://huggingface.co/microsoft/bitnet-b1.58-2B-4T));
+JiRack Ternary Precision 36B (35.78B, 8.31 GB TQ1_0 / 9.91 GB TQ2_0, proprietary,
+[HF](https://huggingface.co/CMSManhattan/JiRackTernaryPrecision-36B-chat));
+Llama3-8B-1.58 research checkpoint; TriLM 99M-3.9B base models
+([SpectraSuite](https://github.com/NolanoOrg/SpectraSuite)); Qwen3.8-27B Loyal 6GB
+(5.73 GiB TQ1_0, cited in [PR #35093](https://github.com/ggml-org/llama.cpp/pull/35093)).
+None fits the phone as a whole dense file with room for context, and streaming a dense
+27B/36B from flash gives 0.12-0.5 tok/s.
+
+Dense fit arithmetic (48 GB/s RAM proxy, 32-50B params/s compute band): Bonsai 2B
+0.43-0.55 GB → 15-25 tok/s; 4B 0.95-1.21 GB → 8-12 tok/s; 9B 2.00-2.56 GB → 4-6 tok/s
+(2.5 GB RSS comfortable / 3.2 GB ceiling); 27B/36B do not fit. The dense shortlist was:
+1) Bonsai 2 4B, 2) Bonsai 2 9B, 3) Bonsai 2 2B; none beats 6.0 for agentic work.
+
+## Toolchain on ARM
+
+- Mainline llama.cpp has **TQ1_0/TQ2_0** since PR
+  [#8151](https://github.com/ggml-org/llama.cpp/pull/8151) (Sep 2024); TQ1_0 1.69 bpw,
+  TQ2_0 2.06 bpw. Cortex A72 NEON per-core `vec_dot`: TQ1_0 11.81 GB/s, TQ2_0
+  15.78 GB/s vs Q4_K 9.26; AWS t4g DOTPROD: TQ1_0 40.44, TQ2_0 65.76 GB/s. Issue
+  [#27276](https://github.com/ggml-org/llama.cpp/issues/27276) adds ARM i8mm TQ2_0
+  GEMM (+85.6% prompt processing on M2 Pro); PR
+  [#22836](https://github.com/ggml-org/llama.cpp/pull/22836) adds STQ1_0.
+- Our Android build (commit `30b3543c9`, 2026-12-21, `-march=armv8.7a+fp16+dotprod+i8mm`)
+  includes TQ1_0/TQ2_0, the Bonsai 2 Hadamard runtime ([PR #29600](https://github.com/ggml-org/llama.cpp/pull/29600),
+  build `b11556`+), and Maple ([PR #27000](https://github.com/ggml-org/llama.cpp/pull/27000)).
+  It does not include Prism `PTQ1_0`/`PQ2_0` ([PR #29672](https://github.com/ggml-org/llama.cpp/pull/29672)
+  open) or bitnet.cpp TL1/I2_S. PrismML publishes Android arm64 prebuilts for its
+  fork ([releases](https://github.com/PrismML-Eng/llama.cpp/releases)).
+- bitnet.cpp ([microsoft/BitNet](https://github.com/microsoft/BitNet)) is separate:
+  1.37x-5.07x ARM speedup, 55-70% less energy, but **main is wrong**: FFN uses SiLU
+  instead of ReLU² (issue [#588](https://github.com/microsoft/BitNet/issues/588),
+  PPL 99.8 vs 17.1), ARM I2_S layout garbage (issue
+  [#585](https://github.com/microsoft/BitNet/issues/585), #470), fixes in unmerged
+  PRs [#633](https://github.com/microsoft/BitNet/pull/633)/[#642](https://github.com/microsoft/BitNet/pull/642).
+  Do not use bitnet.cpp main on the phone. Independent checks:
+  [lowbit-atlas](https://github.com/matheus-c-feitosa/lowbit-atlas),
+  [AI Wiki](https://aiwiki.equalexperts.ai/entries/i-checked-bitnet-and-bonsai-on-cpu-against-references-bitnet).
+
+## Sources
+
+- Maple: [GGUF card](https://huggingface.co/deepgrove/maple-preview-GGUF),
+  [model card](https://deepgrove.ai/maple-preview), [PR #27000](https://github.com/ggml-org/llama.cpp/pull/27000),
+  [v0.4.1](https://github.com/ggml-org/llama.cpp/releases/tag/v0.4.1),
+  [small-device validation](https://github.com/SouthpawIN/turbofit/blob/main/docs/maple-small-device-validation.md).
+- MoE models: [Millie](https://huggingface.co/llmsforall/Millie-1.1-35B-A3B-Ternary),
+  [Millie runtime](https://github.com/llmsforall/millie-runtime),
+  [Ternary Nemotron GGUF](https://huggingface.co/boro64/Ternary-Nemotron-3.5-Lightning-30B-A3B-GGUF),
+  [Nota Nemotron](https://huggingface.co/nota-ai/Nemotron-3.5-Lightning-30B-A3B-Nota-Ternary-MLX-1014),
+  [Nota blog](https://blog.nota.ai/insights/local-llm-ternary-quantization),
+  [Triq](https://huggingface.co/Shadoq/Triq-27B-A3B-v1),
+  [MonkeyPuzzle](https://huggingface.co/MonkeyPuzzle/MonkeyPuzzle-Qwen4-35B-PTQ1.0-Ternary),
+  [CAT-Q](https://huggingface.co/IntelLabsChina/CAT-Q),
+  [CAT-Q paper](https://arxiv.org/html/2606.26650),
+  [mad-lab TQ](https://huggingface.co/mad-lab-ai/Qwen3.6-35B-A3B-tq-gguf),
+  [TurboQuant ternary](https://huggingface.co/manjunathshiva/Qwen3.6-35B-A3B-tq3a-tqTe-g64),
+  [OLMoE ternary](https://huggingface.co/tarekfurthy/OLMoE-1B-7B-0125-Instruct-ternary-tq1_0),
+  [Qwen3-Next ternary](https://huggingface.co/Schackay3/Qwen3-Next-80B-A3B-Instruct-ternary-GGUF).
+- Dense and kernels: [PrismML formats](https://docs.prismml.com/download/formats),
+  [Bonsai 2 4B](https://huggingface.co/prism-ml/Ternary-Bonsai-2-4B-gguf),
+  [BitNet-b1.58-2B-4T](https://huggingface.co/microsoft/bitnet-b1.58-2B-4T),
+  [llama.cpp PR #8151](https://github.com/ggml-org/llama.cpp/pull/8151),
+  [issue #27276](https://github.com/ggml-org/llama.cpp/issues/27276),
+  [PR #22836](https://github.com/ggml-org/llama.cpp/pull/22836),
+  [PR #29672](https://github.com/ggml-org/llama.cpp/pull/29672),
+  [BitNet issue #588](https://github.com/microsoft/BitNet/issues/588),
+  [BitNet issue #585](https://github.com/microsoft/BitNet/issues/585).
+- Phone facts: `docs/qwen-fit.md`, `docs/qwen4-35b-phone.md` section 11.6.
+
+## Measured on rtwo (2026-12-22): Maple-Preview 20B-A1B, plain llama-cli
+
+This section is measured on the real phone, not an estimate. Raw logs, CSVs,
+swap traces, scripts, prompts and states are in `patches/pager-run/maple/results/`.
+
+**Download and push.** The repo `deepgrove/maple-preview-GGUF` is still present
+(main `f5466f918e0c50cdb9d4d47a6f35813509a42a30`, MIT). File
+`maple-preview-TQ1_0-head-Q4_K.gguf`: 4,984,016,416 bytes. The PC download hash
+`54016e4d543bd688829e67103fc85b8396db94b7f8eb3f81fa95884e44393872` matches the HF
+LFS oid and `X-Linked-ETag`. It was pushed over WiFi adb (20.8 MB/s, 228 s) to
+`/data/local/tmp/models/`; the phone hash is the same. Free space on
+`/data/local/tmp` (same `/data` filesystem as `/data/local/tmp/qwen4`):
+451,783,060 KiB before (430.9 GiB) and 446,890,468 KiB after (426.2 GiB).
+
+**Method.** Plain `llama-cli` (build `b13584`, commit `30b3543c9`, no pager patch),
+4 threads, `-ngl 0 --fit off --no-mmproj --no-warmup --reasoning off --temp 0
+--top-p 0.8 --top-k 20 --presence-penalty 1.5 --seed 1 -ctk q4_0 -ctv q4_0`.
+Quiet method as in `docs/qwen4-35b-phone.md`: wait until 1-min load < 1.0 and CPU
+temperature <= 47 C, settle 5 s, drop caches, clear logcat, log process RSS /
+MemAvailable / swap / read_bytes every ~100 ms, count LMK kills. `-t 4`,
+`oom_score_adj -1000`. Prompt is `short_session.txt` (4,065 tokens) unless noted.
+Post-run temperature is not limited by the method (it reached 55-85 C).
+
+**Speed at smallest context, 16k and 32k (q4_0 KV).**
+
+| Context | Prompt / tokens gen | Prefill t/s | Gen t/s | Wall s | Peak RSS MiB | Max swap MB | Kills |
+|---:|---|---:|---:|---:|---:|---:|---:|
+| 2,048 | QA 19 tok / 128 | 11.4 | 0.7 | 198.0 | 4,396 | 37.4 | 4 |
+| 4,096 | QA 19 tok / 160 | 65.6 | 38.4 | 8.4 | 4,977 | 0 | 0 |
+| 4,096 | coding 30 tok / 320 | 63.7 | 36.6 | 12.7 | 4,849 | 37.2 | 2 |
+| 4,096 | session 4,065 / 32 | 56.2 | 24.4 | 74.4 | 4,979 | 22.6 | 0 |
+| 4,096 | agent_4k 3,939 / 32 | 55.0 | 23.6 | 74.3 | 4,924 | 23.0 | 2 |
+| 16,384 | session 4,065 / 32 | 55.8 | 23.8 | 75.3 | 4,861 | 0 | 0 |
+| 32,768 | session 4,065 / 32 | 55.4 | 23.7 | 76.4 | 4,966 | 17.9 | 2 |
+| 98,304 | session 4,065 / 16 | 33.2 | 22.5 | 122.2 | 4,854 | 0 | 0 |
+| 131,072 | session 4,065 / 16 | 49.3 | 19.9 | 84.5 | 5,003 | 20.3 | 5 |
+| 131,072 repeat | session 4,065 / 16 | 42.9 | 0.5 | 127.1 | 5,075 | 39.4 | 2 |
+
+The 2,048 run was the first cold run right after the push: 0.7 t/s and 4 kills,
+not repeated later. All later short-prompt runs decode at 24-40 t/s. The repeat
+131,072 run ended at 81.2 C CPU and decoded at 0.5 t/s (thermal throttle); the
+first 131,072 run at 19.9 t/s ended at 58 C. `-lm dio` at 4,096 gave the same
+peak RSS (4,933 MiB), 54.8/23.7 t/s, 0 swap and 0 kills: it did not lower memory.
+The model reads the 4.98 GB file once per run (5.0-5.9 GB total read_bytes), then
+reuses the page cache; the full model fits in the 7.1 GiB phone as file-backed
+pages.
+
+**Context fit and LMK kills (short 4k prompt, 16 generated tokens).**
+
+| Context cap | Wall s | Prefill t/s | Gen t/s | Peak RSS MiB | Max swap MB | Kills |
+|---:|---:|---:|---:|---:|---:|---:|
+| 4,096 (32 tok) | 74.4 | 56.2 | 24.4 | 4,979 | 22.6 | 0 |
+| 16,384 (32 tok) | 75.3 | 55.8 | 23.8 | 4,861 | 0 | 0 |
+| 32,768 (32 tok) | 76.4 | 55.4 | 23.7 | 4,966 | 17.9 | 2 |
+| 49,152 | 82.6 | 50.3 | 24.2 | 4,622 | 19.1 | 1 |
+| 65,536 | 75.4 | 55.4 | 23.8 | 4,974 | 30.1 | 4 |
+| 98,304 | 122.2 | 33.2 | 22.5 | 4,854 | 0 | 0 |
+| 131,072 (run 1) | 84.5 | 49.3 | 19.9 | 5,003 | 20.3 | 5 |
+| 131,072 (run 2) | 127.1 | 42.9 | 0.5 | 5,075 | 39.4 | 2 |
+
+All tested contexts, up to the native 131,072 limit, completed and generated.
+The largest context with a 0-kill run was **98,304**. However, kills also happened
+at 2,048, 4,096, 32,768, 65,536 and 131,072, and peak RSS stayed 4.6-5.1 GiB at
+every context because the 4.98 GB mmap dominates memory and q4_0 KV is small
+(Maple has 3:1 SWA-512:GA layers, so only a few layers keep full-context KV).
+Max swap never exceeded 40 MB. `MemAvailable` stayed above 4.2 GiB in the fit
+runs because the model pages are clean file cache, yet lmkd still killed 0-5
+background apps on most runs. So no context is reliably 0-kill with default plain
+mmap; 98,304 is only the largest clean run observed, and 131,072 completes but
+did not get 0 kills in two runs.
+
+**Quality checks (q4_0 KV, 4k context).**
+
+- Short real-answer prompt: `What is 17 * 23? Reply with only the number.`
+  The model thinks `17*23 = 391` and outputs `391` (correct). It then does not
+  stop: it emits spurious `<tool_call>` blocks (`python`, `stateful_python`),
+  repeats `391`, and runs to the token cap.
+- Small coding task: `Write a Python function is_palindrome. Keep it short and
+  include one line of explanation.` The thinking and output give the correct
+  function:
+  `def is_palindrome(s): """Return True if s is a palindrome, else False.""" return s == s[::-1]`.
+  It then repeats the code block and explanation and runs to the token cap
+  instead of stopping.
+
+Plainly: the content is not garbage (both answers are correct), but the output
+control is broken. The model rambles, repeats code, and adds fake tool calls, so
+it is not clean for agent use without a template/prompt fix. No long-coding or
+agent-session quality test was run yet.
+
+**Comparison with Qwen4-35B-A3B pager (2.5 GB LRU, 4 threads, q4_0 KV).**
+Qwen4 rows were measured in the same quiet method with `compare_qwen.py`
+(`kv_run.sh`); 65k row is the earlier `fitq4_64k` run from section 11.10.
+
+| Context / prompt / gen | Model | Prefill t/s | Gen t/s | Wall s | Peak RSS MiB | Low MemAvailable MiB | Max swap MB | Kills | Read |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| 4,096 / agent_4k 3,939 / 32 | Maple | 55.0 | 23.6 | 74.3 | 4,924 | 4,595 | 23.0 | 2 | 5.21 GB |
+| 4,096 / agent_4k 3,939 / 32 | Qwen4 | 13.4 | 4.1 | 308.2 | 4,687 | 526 | 0 | 0 | 53.87 GB |
+| 16,384 / session 4,065 / 32 | Maple | 55.8 | 23.8 | 75.3 | 4,861 | 4,524 | 0 | 0 | 5.29 GB |
+| 16,384 / session 4,065 / 32 | Qwen4 | 12.8 | 4.1 | 331.1 | 4,771 | 472 | 0 | 0 | 52.57 GB |
+| 32,768 / session 4,065 / 32 | Maple | 55.4 | 23.7 | 76.4 | 4,966 | 4,495 | 17.9 | 2 | 5.21 GB |
+| 32,768 / session 4,065 / 32 | Qwen4 | 12.5 | 4.1 | 340.7 | 4,884 | 392 | 71.1 | 0 | 52.61 GB |
+| 65,536 / session 4,065 / 16 | Maple | 55.4 | 23.8 | 75.4 | 4,974 | 4,389 | 30.1 | 4 | 5.21 GB |
+| 65,536 / session 4,065 / 16 | Qwen4 | 12.1 | 4.1 | 348.0 | 5,046 | 250 | 224 | 0 | 49.01 GB |
+
+Maple is about 4.2-4.6x faster on prefill and 5.8x faster on generation than
+Qwen4 with the pager at the same context. It reads 5.0-5.3 GB from flash instead
+of 49-54 GB, because the 4.98 GB file stays in page cache. Peak RSS is similar
+(4.6-5.1 GiB both). Swap is far lower for Maple (0-39 MB vs 0-224 MB at 16k-65k).
+Qwen4 had 0 LMK kills in all four comparison runs; Maple had 0-4 kills depending
+on the run, because its clean file pages fill nearly all free RAM while lmkd still
+reacts to reclaim pressure. Against Qwen4's 0-kill clean limit (49,152 q8_0 /
+65,536 q4_0), Maple reaches 131,072 at the same speed but does not keep 0 kills
+reliably.
+
+**Bottom line.** Maple-Preview 20B-A1B runs well on rtwo: 24 t/s decode at 4k-65k
+context with q4_0 KV, 4.2-4.6x faster than Qwen4 pager, full 131,072 context
+works. The costs are: LMK kills background apps on most runs (not reliably 0
+kills at any context), output is correct but rambles/repeats and emits fake tool
+calls, and 131,072 did not get a 0-kill run in two tries (largest clean run was
+98,304). The model file is kept on
+the phone at `/data/local/tmp/models/maple-preview-TQ1_0-head-Q4_K.gguf`
+(4.98 GB); test scripts, prompts and run files were removed, and no process is
+left running.

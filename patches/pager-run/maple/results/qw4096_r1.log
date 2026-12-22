@@ -1,0 +1,94 @@
+warning: no usable GPU found, --gpu-layers option will be ignored
+warning: one possible reason is that llama.cpp was compiled without GPU support
+warning: consult docs/build.md for compilation instructions
+
+
+Loading model... |-\|/-\|/-\|/-\|/-\|/-\|/-\|/[expert-pager] enabled cache=2500MiB slots=8648 stride=303104 max_slice=303104 policy=lru workers=8 direct=1 prefetch=1 prev_prefetch=0 tensors=120
+[pager-dbg] t=16529664 n_tokens=2 read_bytes=0 misses=30 hits=0
+-\|[pager-dbg] t=16530018 n_tokens=1 read_bytes=348889088 misses=1485 hits=523
+/ [pager-dbg] t=16530197 n_tokens=13 read_bytes=355639296 misses=1677 hits=538
+[pager-dbg] t=16531692 n_tokens=152 read_bytes=1284186112 misses=5628 hits=2711
+[pager-dbg] t=16540863 n_tokens=512 read_bytes=4591910912 misses=19705 hits=12908
+[pager-dbg] t=16766635 n_tokens=209 read_bytes=38648422400 misses=161419 hits=107438
+[pager-dbg] t=16783906 n_tokens=512 read_bytes=43404738560 misses=181318 hits=120513
+[pager-dbg] t=16825327 n_tokens=4 read_bytes=49207779328 misses=204868 hits=136631
+[pager-dbg] t=16825928 n_tokens=1 read_bytes=49509974016 misses=206141 hits=137641
+
+
+▄▄ ▄▄
+██ ██
+██ ██  ▀▀█▄ ███▄███▄  ▀▀█▄    ▄████ ████▄ ████▄
+██ ██ ▄█▀██ ██ ██ ██ ▄█▀██    ██    ██ ██ ██ ██
+██ ██ ▀█▄██ ██ ██ ██ ▀█▄██ ██ ▀████ ████▀ ████▀
+                                    ██    ██
+                                    ▀▀    ▀▀
+
+build      : b13584-30b3543c9
+model      : models/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf
+ftype      : IQ1_S - 1.5625 bpw
+modalities : text
+
+available commands:
+  /exit or Ctrl+C     stop or exit
+  /regen              regenerate the last response
+  /clear              clear the chat history
+  /read <file>        add a text file
+  /glob <pattern>     add text files using globbing pattern
+
+
+
+> <|im_start|>system
+You are a careful coding agent working in the repository taskboard-ledger.
+Use the available tools to inspect files, edit code and run tests. Work in small
+steps: read the relevant code and tests, form a hypothesis, make a focused edit,
+run the tests, and check for regressions. Keep edits minimal. Do not change
+tests to hide a bug. When a test fails, read the traceback and assert values.
+The repo is at /workspace/taskboard-ledger. Tools available: list_files,
+read_file, ... (truncated)
+<tool_call>[pager-dbg] t=16826202 gen_token ops=120 read_bytes_delta=52936704 misses_delta=221 hits=138512
+
+[pager-dbg] t=16826449 gen_token ops=240 read_bytes_delta=66641920 misses_delta=279 hits=139340
+<[pager-dbg] t=16826726 gen_token ops=360 read_bytes_delta=98254848 misses_delta=415 hits=140100
+function[pager-dbg] t=16826962 gen_token ops=480 read_bytes_delta=38510592 misses_delta=172 hits=140988
+=read[pager-dbg] t=16827154 gen_token ops=600 read_bytes_delta=51822592 misses_delta=222 hits=141851
+_file[pager-dbg] t=16827361 gen_token ops=720 read_bytes_delta=63684608 misses_delta=262 hits=142675
+>[pager-dbg] t=16827578 gen_token ops=840 read_bytes_delta=44408832 misses_delta=193 hits=143548
+
+[pager-dbg] t=16827777 gen_token ops=960 read_bytes_delta=43204608 misses_delta=189 hits=144430
+<[pager-dbg] t=16828009 gen_token ops=1080 read_bytes_delta=46579712 misses_delta=195 hits=145316
+parameter[pager-dbg] t=16828236 gen_token ops=1200 read_bytes_delta=42278912 misses_delta=185 hits=146199
+=path[pager-dbg] t=16828463 gen_token ops=1320 read_bytes_delta=42655744 misses_delta=185 hits=147081
+>[pager-dbg] t=16828647 gen_token ops=1440 read_bytes_delta=31391744 misses_delta=142 hits=147972
+
+[pager-dbg] t=16828853 gen_token ops=1560 read_bytes_delta=50036736 misses_delta=219 hits=148838
+tests[pager-dbg] t=16829073 gen_token ops=1680 read_bytes_delta=56246272 misses_delta=240 hits=149682
+/test[pager-dbg] t=16829285 gen_token ops=1800 read_bytes_delta=47980544 misses_delta=198 hits=150549
+_store[pager-dbg] t=16829526 gen_token ops=1920 read_bytes_delta=69206016 misses_delta=299 hits=151371
+.py[pager-dbg] t=16829718 gen_token ops=2040 read_bytes_delta=37724160 misses_delta=153 hits=152264
+
+[pager-dbg] t=16829959 gen_token ops=2160 read_bytes_delta=53256192 misses_delta=222 hits=153121
+</[pager-dbg] t=16830192 gen_token ops=2280 read_bytes_delta=54607872 misses_delta=223 hits=153988
+parameter[pager-dbg] t=16830380 gen_token ops=2400 read_bytes_delta=28737536 misses_delta=123 hits=154897
+>[pager-dbg] t=16830586 gen_token ops=2520 read_bytes_delta=37109760 misses_delta=155 hits=155791
+
+[pager-dbg] t=16830824 gen_token ops=2640 read_bytes_delta=40165376 misses_delta=161 hits=156686
+</[pager-dbg] t=16831170 gen_token ops=2760 read_bytes_delta=100458496 misses_delta=420 hits=157468
+function[pager-dbg] t=16831389 gen_token ops=2880 read_bytes_delta=27213824 misses_delta=111 hits=158379
+>[pager-dbg] t=16831586 gen_token ops=3000 read_bytes_delta=21667840 misses_delta=94 hits=159303
+
+[pager-dbg] t=16831818 gen_token ops=3120 read_bytes_delta=56721408 misses_delta=231 hits=160174
+</tool_call>[pager-dbg] t=16832020 gen_token ops=3240 read_bytes_delta=20824064 misses_delta=96 hits=161090
+<tool_call>[pager-dbg] t=16832449 gen_token ops=3360 read_bytes_delta=28483584 misses_delta=110 hits=161976
+
+[pager-dbg] t=16832764 gen_token ops=3480 read_bytes_delta=15360000 misses_delta=69 hits=162894
+<[pager-dbg] t=16833189 gen_token ops=3600 read_bytes_delta=24895488 misses_delta=96 hits=163795
+function[pager-dbg] t=16833609 gen_token ops=3720 read_bytes_delta=25763840 misses_delta=102 hits=164688
+=read
+
+[ Prompt: 13.4 t/s | Generation: 4.1 t/s ]
+
+> [expert-pager] cache=2500MiB slots=8648 policy=lru hits=164704 misses=212123 hit_rate=0.437 evictions=203475 read_bytes=50928803840
+[pager-dbg] pread count=212123 avg_ms=0.946 prepare count=5130 avg_ms=0.631 getwait_total_ms=23666.3
+
+
+Exiting...
