@@ -129,11 +129,13 @@ key change.
 
 While the server runs, the foreground service polls every 2 s and the screen
 shows: generation tokens/s now (delta of `/metrics` counter), average since poll
-start, prompt tokens/s now, prompt and generation token totals and requests,
-context used/total from `/slots` and `/props`, KV cache usage, pager cache hit
-rate, read MB/token, hits/misses/read bytes, pager configuration, memory used and
-available, swap used, temperature from thermal zones, and the active experts
-section.
+start, prompt tokens/s now, prompt and generation token totals, context
+total from `/props` and `/slots` (context used only when the server reports it;
+the tested llama-server build does not, so it shows `n/a`), KV cache usage when
+reported, pager cache hit rate, read MB/token, hits/misses/read bytes, pager
+configuration, memory used and available, swap used, temperature from thermal
+zones, and the active experts section. Requests shows `n/a` when the server has
+no `requests_total` metric (the tested build has none).
 
 Active experts: the current pager binary does not report live active experts.
 It logs an end-of-run summary (`[expert-pager] cache=... hit_rate=... read_bytes=...`),
@@ -167,26 +169,41 @@ numbers are faked.
 Source is the public repo `phantomic12/moto-qwen` on GitHub:
 `https://api.github.com/repos/phantomic12/moto-qwen/releases/latest`. The app
 picks the release's `*.apk` asset (preferring a name with `motoqwen` or
-`release`), compares the tag with `BuildConfig.VERSION_NAME` (0.1.0), downloads
+`release`), compares the tag with `BuildConfig.VERSION_NAME` (0.1.1), downloads
 the APK, verifies its SHA256 against the GitHub asset `digest` field when the
 API provides one (and says so plainly if it does not), then installs through
-Android's `PackageInstaller` (system confirmation dialog). Release `v0.1.0` has
-asset `motoqwen-0.1.0.apk`. If the repo has no release, the screen says HTTP 404.
+Android's `PackageInstaller` (system confirmation dialog). Release `v0.1.1` has
+asset `motoqwen-0.1.1.apk` (the previous `v0.1.0` asset is `motoqwen-0.1.0.apk`).
+If the repo has no release, the screen says HTTP 404.
 
-## What is real and what needs a phone test
+## Phone test status (v0.1.1 on rtwo)
 
-Built and unit-tested on the PC only (this turn did not touch the phone):
+Tested on the motorola edge+ 2023 (`rtwo`, Android 16, Magisk 31100) over
+network adb, model `Qwen3-1.7B-Q4_0.gguf`:
 
-- Real: app builds, unit tests pass, all screens and flows are implemented
-  against the documented paths and flags.
-- Needs a phone test: `su` behavior under Magisk, server start/stop and log
-  live update, `/metrics` + `/props` + `/slots` parsing on the real
-  `llama-server-pager`, pager debug/summary parsing, thermal zones, Hugging Face
-  downloads and root move, LAN reachability, foreground service lifecycle on
-  Android 16, and the PackageInstaller update flow.
-- Stub / not implemented on purpose: no live active-expert numbers without the
-  pager patch above; no model download resume; no llama.cpp binary installation;
-  the app does not build or push the patched pager binary.
+- Install, launch, Magisk root access, model scan and memory budget work.
+- Start and stop from the app work. The server listens on `0.0.0.0:8080`;
+  `/v1/models`, `/props` and `/slots` answer from the PC on the LAN, and 401
+  is returned without the API key.
+- Real measured speed from `/metrics`: 30.50 generation tokens/s and 96.84
+  prompt tokens/s. After stop, the process is gone and about 1.8 GB RAM is back.
+- The foreground service runs with type `specialUse` and updates the Stats tab.
+- Hugging Face repo listing, download with SHA256 match, and delete work.
+- The Updates tab reads the GitHub release, shows its digest, and compares the
+  version.
+
+Fixed during the phone test (all in v0.1.1): startup crash from a wrong view
+cast, model not selected after scan, blank Stats screen, cleartext HTTP blocked
+by Android, poller not restarted when the server already runs, poll wakeup
+stopping the service loop, duplicate view crash on repo file list, missing
+Updates status view, and wrong Requests fallback.
+
+Still not phone-tested: Qwen4 pager start with the full 21 GB model, end-of-run
+pager summary parsing, the `[pager-ids]` patch line, and completing the
+PackageInstaller install dialog for OTA. Not implemented on purpose: no live
+active-expert numbers without the pager patch above; no model download resume;
+no llama.cpp binary installation; the app does not build or push the patched
+pager binary.
 
 ## Unit tests
 

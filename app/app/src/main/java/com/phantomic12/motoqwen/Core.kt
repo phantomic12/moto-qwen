@@ -316,7 +316,7 @@ object Core {
         return MetricValues(
             promptTokens = (find("prompt_tokens_total") ?: 0.0).toLong(),
             genTokens = (find("tokens_predicted_total") ?: 0.0).toLong(),
-            requests = (find("requests_total") ?: find("n_decode_total") ?: 0.0).toLong(),
+            requests = (find("requests_total") ?: 0.0).toLong(),
             decodeCount = (find("n_decode_total") ?: 0.0).toLong(),
             kvCacheUsage = find("kv_cache_usage_ratio"),
             kvCacheTokens = find("kv_cache_tokens"),

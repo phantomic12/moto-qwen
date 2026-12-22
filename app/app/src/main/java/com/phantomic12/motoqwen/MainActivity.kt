@@ -35,7 +35,7 @@ class MainActivity : Activity() {
     private val ui = Handler(Looper.getMainLooper())
     private val prefs by lazy { getSharedPreferences("server", MODE_PRIVATE) }
     private val tabButtons = ArrayList<Button>()
-    private val content by lazy { findViewById<LinearLayout>(R.id.content) }
+    private val content by lazy { findViewById<ViewGroup>(R.id.content) }
     private var currentTab = 0
     private var statsHandler: Handler? = null
     private var statsRunnable: Runnable? = null
@@ -78,9 +78,13 @@ class MainActivity : Activity() {
         }
         io.execute {
             val ok = Root.rootOk()
+            val pid = ServerManager.runningPid()
             ui.post {
                 rootTextView?.text = if (ok) "Root: ok (Magisk su)" else "Root: NOT available. Grant Shell root in Magisk (Superuser tab)."
                 rootTextView?.setTextColor(if (ok) Color.rgb(20, 120, 40) else Color.RED)
+                if (pid != null) {
+                    startService(Intent(this@MainActivity, ServerService::class.java).setAction(ServerService.ACTION_POLL))
+                }
             }
         }
         showTab(0)
@@ -280,6 +284,7 @@ class MainActivity : Activity() {
                     adapter.notifyDataSetChanged()
                     val idx = list.indexOfFirst { it.path == saved }.takeIf { it >= 0 } ?: 0
                     if (list.isNotEmpty()) spinner.setSelection(idx)
+                    selectedModel = list.getOrNull(idx)
                     refreshBudget()
                 }
             }
@@ -487,7 +492,6 @@ class MainActivity : Activity() {
                                 }
                             }
                         }
-                        row.addView(b)
                         resultsBox.addView(row)
                     }
                 }
@@ -655,7 +659,6 @@ class MainActivity : Activity() {
         statsRunnable?.let { statsHandler?.removeCallbacks(it) }
         statsRunnable = null
         statsHandler = null
-        statsViews = null
     }
 
     private fun renderStats() {
@@ -681,7 +684,8 @@ class MainActivity : Activity() {
             sb.append("Generation now: ${Core.formatRate(st.genPerSecNow)} tok/s\n")
             sb.append("Generation average since poll start: ${Core.formatRate(st.genPerSecAvg)} tok/s\n")
             sb.append("Prompt now: ${Core.formatRate(st.promptPerSecNow)} tok/s\n")
-            sb.append("Generation tokens: ${st.genTokens} | Prompt tokens: ${st.promptTokens} | Requests: ${st.requests}\n")
+            val reqText = if (st.requests > 0) st.requests.toString() else "n/a"
+            sb.append("Generation tokens: ${st.genTokens} | Prompt tokens: ${st.promptTokens} | Requests: $reqText\n")
             sb.append("Context used: ${st.ctxUsed ?: "n/a"} / ${st.ctxTotal ?: "n/a"}" +
                 (if (st.kvCacheUsage != null) " (KV ${String.format(java.util.Locale.US, "%.1f", st.kvCacheUsage * 100)}%%)" else "") + "\n")
             sb.append("Memory used: ${st.memUsedMb ?: "?"} MB | free/available: ${st.memFreeMb ?: "?"} MB | swap used: ${st.swapUsedMb ?: "?"} MB\n")
@@ -722,6 +726,7 @@ class MainActivity : Activity() {
         status.textSize = 12f
         status.setPadding(0, dp(8), 0, dp(8))
         updateStatus = status
+        root.addView(status)
         val progress = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal)
         progress.max = 1000
         progress.visibility = View.GONE

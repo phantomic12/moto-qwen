@@ -52,7 +52,7 @@ class ServerService : Service() {
                     if (st.alive) {
                         val txt = "pid ${st.pid} | gen ${Core.formatRate(st.genPerSecNow)} tok/s | free ${st.memFreeMb ?: "?"} MB"
                         nm.notify(NOTIF_ID, buildNotification("Serving on port $port", txt))
-                        try { Thread.sleep(2000) } catch (_: InterruptedException) { break }
+                        try { Thread.sleep(2000) } catch (_: InterruptedException) { }
                     } else {
                         nm.cancel(NOTIF_ID)
                         stopSelf()
