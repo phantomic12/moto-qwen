@@ -49,8 +49,10 @@ int main(int argc, char ** argv) {
     cp.n_ctx = 64;
     cp.n_batch = 16;
     cp.n_ubatch = 16;
-    cp.n_threads = 4;
-    cp.n_threads_batch = 4;
+    int nth = 4;
+    if (const char * e = getenv("Q4_THREADS")) nth = atoi(e);
+    cp.n_threads = nth;
+    cp.n_threads_batch = nth;
     cp.type_k = GGML_TYPE_F32;
     cp.type_v = GGML_TYPE_F32;
     cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
