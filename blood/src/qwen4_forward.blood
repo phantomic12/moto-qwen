@@ -93,7 +93,8 @@ fn rms_norm_plain(x: [f32], xoff: u64, n: u64, eps: f32, mut out: [f32], ooff: u
     let ss: f64 = 0.0f64
     for i in 0..n {
         let v: f32 = x[xoff + i]
-        ss += v.to_f64() * v.to_f64()
+        let p: f32 = v * v
+        ss += p.to_f64()
     }
     let mean: f32 = (ss / n.to_f64()).to_f32()
     let scale: f32 = 1.0f32 / std.f32.sqrt(mean + eps)
@@ -201,21 +202,30 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             },
         }
     } else if role == "layer0" {
+        let state: Vec<f32> = Vec.filled<f32>(524288u64, 0.0f32)
+        let conv_hist: Vec<f32> = Vec.filled<f32>(24576u64, 0.0f32)
+        let out_all: str = "role: layer0 sequence token0=9419 token1=11\n"
+        for step in 0..2u64 {
+            let curtok: u64 = if step == 0u64 { tok } else { 11u64 }
+            let refp: str = if step == 0u64 { "$dumpdir/ref/t0" } else { "$dumpdir/ref/t1" }
+            let emb_off: u64 = m.tabs[ti] + curtok * row_bytes
+            let emb_cur: [f32; 2048] = [0.0f32; 2048]
+            dequant_row_iq4nl(all, emb_off, cols / 32u64, mut emb_cur)
         let ll: str = "blk.0."
         let res_hc: [f32; 8192] = [0.0f32; 8192]
         for s in 0..4u64 {
-            for i in 0..2048u64 { res_hc[s * 2048u64 + i] = emb[i] }
+            for i in 0..2048u64 { res_hc[s * 2048u64 + i] = emb_cur[i] }
         }
         // ---- HC mix 1 (attention) ----
         let norm_x: [f32; 8192] = [0.0f32; 8192]
         for s in 0..4u64 {
             rms_norm_plain(res_hc, s * 2048u64, 2048u64, EPS, mut norm_x, s * 2048u64)
         }
-        let e_norm: f32 = max_diff_file("$dumpdir/ref/t0/norm_hc_in.bin", norm_x, 8192u64)
+        let e_norm: f32 = max_diff_file("$refp/norm_hc_in.bin", norm_x, 8192u64)
         let hc_norm_w: u64 = tensor_off(m, all, "blk.0.hc_attn_norm.weight")
         let hc_norm: [f32; 8192] = [0.0f32; 8192]
         for i in 0..8192u64 { hc_norm[i] = norm_x[i] * f32_at(all, hc_norm_w + 4u64 * i) }
-        let e_hcnorm: f32 = max_diff_file("$dumpdir/ref/t0/hc_norm.bin", hc_norm, 8192u64)
+        let e_hcnorm: f32 = max_diff_file("$refp/hc_norm.bin", hc_norm, 8192u64)
         // hc_attn_down_inject: Q8_0 [8192 cols, 260 rows]
         let w_di: u64 = tensor_off(m, all, "blk.0.hc_attn_down_inject.weight")
         let qd0_8192: [f32; 256] = [0.0f32; 256]
@@ -225,7 +235,7 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         bl.qwen4kern.matvec_q8_0_q8(all, w_di, 260u64, 8192u64, q8_0_8192, qd0_8192, mut lo_inject)
         let inject: [f32; 4] = [0.0f32; 4]
         for h in 0..4u64 { inject[h] = lo_inject[256u64 + h] * 0.25f32 }
-        let e_inject: f32 = max_diff_file("$dumpdir/ref/t0/hc_inject_attn.bin", inject, 4u64)
+        let e_inject: f32 = max_diff_file("$refp/hc_inject_attn.bin", inject, 4u64)
         let lo: [f32; 256] = [0.0f32; 256]
         for i in 0..256u64 { lo[i] = bl.qwen4kern.silu(lo_inject[i] * 0.25f32) }
         // hc_attn_up: Q4_K [256 cols, 8192 rows]
@@ -236,7 +246,7 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         bl.qwen4kern.quant_q8_k(lo, 0u64, 256u64, mut qd1, mut q8k1, mut bs1)
         let hc_gate: [f32; 8192] = [0.0f32; 8192]
         bl.qwen4kern.matvec_q4k_q8(all, w_up, 8192u64, 256u64, q8k1, qd1, bs1, mut hc_gate)
-        let e_hcgate: f32 = max_diff_file("$dumpdir/ref/t0/hc_gate.bin", hc_gate, 8192u64)
+        let e_hcgate: f32 = max_diff_file("$refp/hc_gate.bin", hc_gate, 8192u64)
         let hc_mixed: [f32; 2048] = [0.0f32; 2048]
         for i in 0..2048u64 {
             let acc: f32 = 0.0f32
@@ -246,7 +256,7 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             }
             hc_mixed[i] = acc * 0.25f32
         }
-        let e_hcmixed: f32 = max_diff_file("$dumpdir/ref/t0/hc_mixed.bin", hc_mixed, 2048u64)
+        let e_hcmixed: f32 = max_diff_file("$refp/hc_mixed.bin", hc_mixed, 2048u64)
         // ---- QKVZ and beta/alpha ----
         let w_qkvz: u64 = tensor_off(m, all, "blk.0.attn_qkv_gate.weight")
         let qd2: [f32; 8] = [0.0f32; 8]
@@ -255,19 +265,19 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         bl.qwen4kern.quant_q8_k(hc_mixed, 0u64, 2048u64, mut qd2, mut q8k2, mut bs2)
         let qkvz: [f32; 12288] = [0.0f32; 12288]
         bl.qwen4kern.matvec_q4k_q8(all, w_qkvz, 12288u64, 2048u64, q8k2, qd2, bs2, mut qkvz)
-        let e_qkvz: f32 = max_diff_file("$dumpdir/ref/t0/qkvz.bin", qkvz, 12288u64)
+        let e_qkvz: f32 = max_diff_file("$refp/qkvz.bin", qkvz, 12288u64)
         let w_ba: u64 = tensor_off(m, all, "blk.0.ssm_beta_alpha.weight")
         let qd3: [f32; 64] = [0.0f32; 64]
         let q80_3: [i8; 2048] = [0i8; 2048]
         bl.qwen4kern.quant_q8_0(hc_mixed, 0u64, 2048u64, mut qd3, mut q80_3)
         let ba: [f32; 64] = [0.0f32; 64]
         bl.qwen4kern.matvec_q8_0_q8(all, w_ba, 64u64, 2048u64, q80_3, qd3, mut ba)
-        let e_ba: f32 = max_diff_file("$dumpdir/ref/t0/beta_alpha.bin", ba, 64u64)
+        let e_ba: f32 = max_diff_file("$refp/beta_alpha.bin", ba, 64u64)
         let beta_raw: [f32; 32] = [0.0f32; 32]
         let alpha_raw: [f32; 32] = [0.0f32; 32]
         for h in 0..32u64 { beta_raw[h] = ba[h]; alpha_raw[h] = ba[32u64 + h] }
-        let e_alpha: f32 = max_diff_file("$dumpdir/ref/t0/alpha.bin", alpha_raw, 32u64)
-        let e_beta: f32 = max_diff_file("$dumpdir/ref/t0/beta.bin", beta_raw, 32u64)
+        let e_alpha: f32 = max_diff_file("$refp/alpha.bin", alpha_raw, 32u64)
+        let e_beta: f32 = max_diff_file("$refp/beta.bin", beta_raw, 32u64)
         let dt_w: u64 = tensor_off(m, all, "blk.0.ssm_dt.bias")
         let a_w: u64 = tensor_off(m, all, "blk.0.ssm_a")
         let beta_sig: [f32; 32] = [0.0f32; 32]
@@ -279,27 +289,37 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             a_softplus[h] = sp
             gate[h] = sp * f32_at(all, a_w + 4u64 * h)
         }
-        let e_betasig: f32 = max_diff_file("$dumpdir/ref/t0/beta_sigmoid.bin", beta_sig, 32u64)
-        let e_softplus: f32 = max_diff_file("$dumpdir/ref/t0/a_softplus.bin", a_softplus, 32u64)
-        let e_gate: f32 = max_diff_file("$dumpdir/ref/t0/gate.bin", gate, 32u64)
+        let e_betasig: f32 = max_diff_file("$refp/beta_sigmoid.bin", beta_sig, 32u64)
+        let e_softplus: f32 = max_diff_file("$refp/a_softplus.bin", a_softplus, 32u64)
+        let e_gate: f32 = max_diff_file("$refp/gate.bin", gate, 32u64)
         // ---- conv1d over q|k|v ----
         let w_conv: u64 = tensor_off(m, all, "blk.0.ssm_conv1d.weight")
         let conv_raw: [f32; 8192] = [0.0f32; 8192]
         for c in 0..8192u64 {
-            // token 0: previous 3 values are zero, only current qkv value contributes
-            conv_raw[c] = qkvz[c] * f32_at(all, w_conv + 4u64 * (c * 4u64 + 3u64))
+            let v0: f32 = conv_hist[c]
+            let v1: f32 = conv_hist[8192u64 + c]
+            let v2: f32 = conv_hist[16384u64 + c]
+            conv_raw[c] = v0 * f32_at(all, w_conv + 4u64 * (c * 4u64))
+                + v1 * f32_at(all, w_conv + 4u64 * (c * 4u64 + 1u64))
+                + v2 * f32_at(all, w_conv + 4u64 * (c * 4u64 + 2u64))
+                + qkvz[c] * f32_at(all, w_conv + 4u64 * (c * 4u64 + 3u64))
         }
-        let e_convraw: f32 = max_diff_file("$dumpdir/ref/t0/conv_raw.bin", conv_raw, 8192u64)
+        for c in 0..8192u64 {
+            conv_hist[c] = conv_hist[8192u64 + c]
+            conv_hist[8192u64 + c] = conv_hist[16384u64 + c]
+            conv_hist[16384u64 + c] = qkvz[c]
+        }
+        let e_convraw: f32 = max_diff_file("$refp/conv_raw.bin", conv_raw, 8192u64)
         let conv_silu: [f32; 8192] = [0.0f32; 8192]
         for c in 0..8192u64 { conv_silu[c] = bl.qwen4kern.silu(conv_raw[c]) }
-        let e_convsilu: f32 = max_diff_file("$dumpdir/ref/t0/conv_silu.bin", conv_silu, 8192u64)
+        let e_convsilu: f32 = max_diff_file("$refp/conv_silu.bin", conv_silu, 8192u64)
         let q_conv: [f32; 2048] = [0.0f32; 2048]
         let k_conv: [f32; 2048] = [0.0f32; 2048]
         let v_conv: [f32; 4096] = [0.0f32; 4096]
         for i in 0..2048u64 { q_conv[i] = conv_silu[i]; k_conv[i] = conv_silu[2048u64 + i] }
         for i in 0..4096u64 { v_conv[i] = conv_silu[4096u64 + i] }
-        let e_qconv: f32 = max_diff_file("$dumpdir/ref/t0/q_conv.bin", q_conv, 2048u64)
-        let e_kconv: f32 = max_diff_file("$dumpdir/ref/t0/k_conv.bin", k_conv, 2048u64)
+        let e_qconv: f32 = max_diff_file("$refp/q_conv.bin", q_conv, 2048u64)
+        let e_kconv: f32 = max_diff_file("$refp/k_conv.bin", k_conv, 2048u64)
         let q_norm: [f32; 2048] = [0.0f32; 2048]
         let k_norm: [f32; 2048] = [0.0f32; 2048]
         for h in 0..16u64 {
@@ -318,13 +338,12 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
                 k_norm[h * 128u64 + j] = k_conv[h * 128u64 + j] * ik
             }
         }
-        let e_qnorm: f32 = max_diff_file("$dumpdir/ref/t0/q_norm.bin", q_norm, 2048u64)
-        let e_knorm: f32 = max_diff_file("$dumpdir/ref/t0/k_norm.bin", k_norm, 2048u64)
-        let e_vnorm: f32 = max_diff_file("$dumpdir/ref/t0/v.bin", v_conv, 4096u64)
+        let e_qnorm: f32 = max_diff_file("$refp/q_norm.bin", q_norm, 2048u64)
+        let e_knorm: f32 = max_diff_file("$refp/k_norm.bin", k_norm, 2048u64)
+        let e_vnorm: f32 = max_diff_file("$refp/v.bin", v_conv, 4096u64)
         // ---- delta net step ----
         // state layout is [head 32][row j=value 128][col i=key 128], flat index (h*128+j)*128+i
-        let state: Vec<f32> = Vec.filled<f32>(524288u64, 0.0f32)
-        let e_state0: f32 = max_diff_vec("$dumpdir/ref/t0/state_pre.bin", state, 524288u64)
+        let e_state0: f32 = max_diff_vec("$refp/state_pre.bin", state, 524288u64)
         let attn_out: [f32; 4096] = [0.0f32; 4096]
         for h in 0..32u64 {
             let hk: u64 = h % 16u64
@@ -357,8 +376,8 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
                 attn_out[h * 128u64 + j] = sum * scale
             }
         }
-        let e_newstate: f32 = max_diff_vec("$dumpdir/ref/t0/new_state.bin", state, 524288u64)
-        let e_attnout: f32 = max_diff_file("$dumpdir/ref/t0/attn_out.bin", attn_out, 4096u64)
+        let e_newstate: f32 = max_diff_vec("$refp/new_state.bin", state, 524288u64)
+        let e_attnout: f32 = max_diff_file("$refp/attn_out.bin", attn_out, 4096u64)
         // ---- gated RMSNorm, ssm_out, HC combine ----
         let norm_g: [f32; 4096] = [0.0f32; 4096]
         let ssm_norm_w: u64 = tensor_off(m, all, "blk.0.ssm_norm.weight")
@@ -367,7 +386,8 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             let ss: f64 = 0.0f64
             for j in 0..128u64 {
                 let vv: f32 = attn_out[h * 128u64 + j]
-                ss += vv.to_f64() * vv.to_f64()
+                let pp: f32 = vv * vv
+                ss += pp.to_f64()
             }
             let mean: f32 = (ss / 128.0f64).to_f32()
             let sc: f32 = 1.0f32 / std.f32.sqrt(mean + EPS)
@@ -379,8 +399,8 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
                 final_out[h * 128u64 + j] = r * wv * bl.qwen4kern.sigmoid(zval)
             }
         }
-        let e_normg: f32 = max_diff_file("$dumpdir/ref/t0/gated_norm_plain.bin", norm_g, 4096u64)
-        let e_final: f32 = max_diff_file("$dumpdir/ref/t0/final_output.bin", final_out, 4096u64)
+        let e_normg: f32 = max_diff_file("$refp/gated_norm_plain.bin", norm_g, 4096u64)
+        let e_final: f32 = max_diff_file("$refp/final_output.bin", final_out, 4096u64)
         let w_ssmout: u64 = tensor_off(m, all, "blk.0.ssm_out.weight")
         let qd4: [f32; 16] = [0.0f32; 16]
         let q8k4: [i8; 4096] = [0i8; 4096]
@@ -388,7 +408,7 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         bl.qwen4kern.quant_q8_k(final_out, 0u64, 4096u64, mut qd4, mut q8k4, mut bs4)
         let lin_out: [f32; 2048] = [0.0f32; 2048]
         bl.qwen4kern.matvec_q4k_q8(all, w_ssmout, 2048u64, 4096u64, q8k4, qd4, bs4, mut lin_out)
-        let e_linout: f32 = max_diff_file("$dumpdir/ref/t0/lin_out.bin", lin_out, 2048u64)
+        let e_linout: f32 = max_diff_file("$refp/lin_out.bin", lin_out, 2048u64)
         let hc_comb: [f32; 8192] = [0.0f32; 8192]
         for s in 0..4u64 {
             let w: f32 = 2.0f32 * bl.qwen4kern.sigmoid(inject[s])
@@ -396,17 +416,17 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
                 hc_comb[s * 2048u64 + i] = res_hc[s * 2048u64 + i] + lin_out[i] * w
             }
         }
-        let e_hccomb: f32 = max_diff_file("$dumpdir/ref/t0/hc_combine_attn.bin", hc_comb, 8192u64)
+        let e_hccomb: f32 = max_diff_file("$refp/hc_combine_attn.bin", hc_comb, 8192u64)
         // ---- HC mix 2 (FFN) ----
         let ffn_norm_x: [f32; 8192] = [0.0f32; 8192]
         for s in 0..4u64 {
             rms_norm_plain(hc_comb, s * 2048u64, 2048u64, EPS, mut ffn_norm_x, s * 2048u64)
         }
-        let e_ffn_norm: f32 = max_diff_file("$dumpdir/ref/t0/ffn_norm_hc_in.bin", ffn_norm_x, 8192u64)
+        let e_ffn_norm: f32 = max_diff_file("$refp/ffn_norm_hc_in.bin", ffn_norm_x, 8192u64)
         let ffn_hc_norm_w: u64 = tensor_off(m, all, "blk.0.hc_ffn_norm.weight")
         let ffn_hc_norm: [f32; 8192] = [0.0f32; 8192]
         for i in 0..8192u64 { ffn_hc_norm[i] = ffn_norm_x[i] * f32_at(all, ffn_hc_norm_w + 4u64 * i) }
-        let e_ffn_hcnorm: f32 = max_diff_file("$dumpdir/ref/t0/ffn_hc_norm.bin", ffn_hc_norm, 8192u64)
+        let e_ffn_hcnorm: f32 = max_diff_file("$refp/ffn_hc_norm.bin", ffn_hc_norm, 8192u64)
         let w_fdi: u64 = tensor_off(m, all, "blk.0.hc_ffn_down_inject.weight")
         let qd_f0: [f32; 256] = [0.0f32; 256]
         let q8_f0: [i8; 8192] = [0i8; 8192]
@@ -415,7 +435,7 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         bl.qwen4kern.matvec_q8_0_q8(all, w_fdi, 260u64, 8192u64, q8_f0, qd_f0, mut f_lo_inject)
         let inject_ffn: [f32; 4] = [0.0f32; 4]
         for h in 0..4u64 { inject_ffn[h] = f_lo_inject[256u64 + h] * 0.25f32 }
-        let e_inject_ffn: f32 = max_diff_file("$dumpdir/ref/t0/hc_inject_ffn.bin", inject_ffn, 4u64)
+        let e_inject_ffn: f32 = max_diff_file("$refp/hc_inject_ffn.bin", inject_ffn, 4u64)
         let f_lo: [f32; 256] = [0.0f32; 256]
         for i in 0..256u64 { f_lo[i] = bl.qwen4kern.silu(f_lo_inject[i] * 0.25f32) }
         let w_fup: u64 = tensor_off(m, all, "blk.0.hc_ffn_up.weight")
@@ -425,7 +445,7 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         bl.qwen4kern.quant_q8_k(f_lo, 0u64, 256u64, mut qd_f1, mut q8_f1, mut bs_f1)
         let ffn_hc_gate: [f32; 8192] = [0.0f32; 8192]
         bl.qwen4kern.matvec_q4k_q8(all, w_fup, 8192u64, 256u64, q8_f1, qd_f1, bs_f1, mut ffn_hc_gate)
-        let e_ffn_hcgate: f32 = max_diff_file("$dumpdir/ref/t0/ffn_hc_gate.bin", ffn_hc_gate, 8192u64)
+        let e_ffn_hcgate: f32 = max_diff_file("$refp/ffn_hc_gate.bin", ffn_hc_gate, 8192u64)
         let ffn_hc_mixed: [f32; 2048] = [0.0f32; 2048]
         for i in 0..2048u64 {
             let acc: f32 = 0.0f32
@@ -434,12 +454,12 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             }
             ffn_hc_mixed[i] = acc * 0.25f32
         }
-        let e_ffn_hcmixed: f32 = max_diff_file("$dumpdir/ref/t0/ffn_hc_mixed.bin", ffn_hc_mixed, 2048u64)
+        let e_ffn_hcmixed: f32 = max_diff_file("$refp/ffn_hc_mixed.bin", ffn_hc_mixed, 2048u64)
         // ---- MoE router ----
         let w_ginp: u64 = tensor_off(m, all, "blk.0.ffn_gate_inp.weight")
         let moe_logits: [f32; 256] = [0.0f32; 256]
         bl.qwen4kern.matvec_f32(all, w_ginp, 256u64, 2048u64, ffn_hc_mixed, mut moe_logits)
-        let e_moe_logits: f32 = max_diff_file("$dumpdir/ref/t0/moe_logits.bin", moe_logits, 256u64)
+        let e_moe_logits: f32 = max_diff_file("$refp/moe_logits.bin", moe_logits, 256u64)
         let mx2: f32 = moe_logits[0]
         for e in 0..256u64 { if moe_logits[e] > mx2 { mx2 = moe_logits[e] } }
         let probs: [f32; 256] = [0.0f32; 256]
@@ -450,7 +470,7 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             psum += ev
         }
         for e in 0..256u64 { probs[e] = probs[e] / psum }
-        let e_moe_probs: f32 = max_diff_file("$dumpdir/ref/t0/moe_probs.bin", probs, 256u64)
+        let e_moe_probs: f32 = max_diff_file("$refp/moe_probs.bin", probs, 256u64)
         let ids: [u64; 8] = [0u64; 8]
         let ids32: [i32; 8] = [0i32; 8]
         let used: [u32; 256] = [0u32; 256]
@@ -467,17 +487,17 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             ids[k] = best
             ids32[k] = best.to_i32()
         }
-        let e_topk: f32 = topk_match("$dumpdir/ref/t0/moe_topk.bin", ids32, 8u64)
+        let e_topk: f32 = topk_match("$refp/moe_topk.bin", ids32, 8u64)
         let wsel: [f32; 8] = [0.0f32; 8]
         let wsum: f32 = 0.0f32
         for k in 0..8u64 { wsel[k] = probs[ids[k]]; wsum += wsel[k] }
         let wsum_arr: [f32; 1] = [wsum]
-        let e_moe_sum: f32 = max_diff_file("$dumpdir/ref/t0/moe_sum.bin", wsum_arr, 1u64)
+        let e_moe_sum: f32 = max_diff_file("$refp/moe_sum.bin", wsum_arr, 1u64)
         let wclamp: f32 = if wsum < 6.103515625e-5f32 { 6.103515625e-5f32 } else { wsum }
         let wnorm: [f32; 8] = [0.0f32; 8]
         for k in 0..8u64 { wnorm[k] = wsel[k] / wclamp }
-        let e_moe_wnorm: f32 = max_diff_file("$dumpdir/ref/t0/moe_weights_norm.bin", wnorm, 8u64)
-        let e_moe_weights: f32 = max_diff_file("$dumpdir/ref/t0/moe_weights.bin", wsel, 8u64)
+        let e_moe_wnorm: f32 = max_diff_file("$refp/moe_weights_norm.bin", wnorm, 8u64)
+        let e_moe_weights: f32 = max_diff_file("$refp/moe_weights.bin", wsel, 8u64)
         // ---- MoE experts ----
         let qd_r: [f32; 8] = [0.0f32; 8]
         let q8_r: [i8; 2048] = [0i8; 2048]
@@ -510,9 +530,9 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             bl.qwen4kern.matvec_iq2xxs_q8(all, w_down_exps + e * 270336u64, 2048u64, 512u64, q8_h, qd_h, bsh, mut down)
             for i in 0..2048u64 { moe_out[i] = moe_out[i] + wnorm[k] * down[i] }
         }
-        let e_moe_gate: f32 = max_diff_file("$dumpdir/ref/t0/moe_gate.bin", moe_gate_all, 4096u64)
-        let e_moe_up: f32 = max_diff_file("$dumpdir/ref/t0/moe_up.bin", moe_up_all, 4096u64)
-        let e_moe_out: f32 = max_diff_file("$dumpdir/ref/t0/moe_out.bin", moe_out, 2048u64)
+        let e_moe_gate: f32 = max_diff_file("$refp/moe_gate.bin", moe_gate_all, 4096u64)
+        let e_moe_up: f32 = max_diff_file("$refp/moe_up.bin", moe_up_all, 4096u64)
+        let e_moe_out: f32 = max_diff_file("$refp/moe_out.bin", moe_out, 2048u64)
         // ---- shared expert ----
         let w_sg: u64 = tensor_off(m, all, "blk.0.ffn_gate_shexp.weight")
         let w_su: u64 = tensor_off(m, all, "blk.0.ffn_up_shexp.weight")
@@ -521,7 +541,7 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         let su: [f32; 512] = [0.0f32; 512]
         bl.qwen4kern.matvec_q5k_q8(all, w_sg, 512u64, 2048u64, q8_r, qd_r, bs_r, mut sg)
         bl.qwen4kern.matvec_q5k_q8(all, w_su, 512u64, 2048u64, q8_r, qd_r, bs_r, mut su)
-        let e_sgate: f32 = max_diff_file("$dumpdir/ref/t0/shared_ffn_gate.bin", sg, 512u64)
+        let e_sgate: f32 = max_diff_file("$refp/shared_ffn_gate.bin", sg, 512u64)
         let shid: [f32; 512] = [0.0f32; 512]
         for i in 0..512u64 { shid[i] = bl.qwen4kern.silu(sg[i]) * su[i] }
         let qd_sh: [f32; 2] = [0.0f32; 2]
@@ -530,22 +550,22 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         bl.qwen4kern.quant_q8_k(shid, 0u64, 512u64, mut qd_sh, mut q8_sh, mut bshs)
         let ffn_shexp: [f32; 2048] = [0.0f32; 2048]
         bl.qwen4kern.matvec_q5k_q8(all, w_sd, 2048u64, 512u64, q8_sh, qd_sh, bshs, mut ffn_shexp)
-        let e_shexp: f32 = max_diff_file("$dumpdir/ref/t0/ffn_shexp.bin", ffn_shexp, 2048u64)
+        let e_shexp: f32 = max_diff_file("$refp/ffn_shexp.bin", ffn_shexp, 2048u64)
         let w_sginp: u64 = tensor_off(m, all, "blk.0.ffn_gate_inp_shexp.weight")
         let shared_gate: [f32; 1] = [0.0f32; 1]
         shared_gate[0] = bl.qwen4kern.dot_row_f32(all, w_sginp, 2048u64, ffn_hc_mixed, 0u64)
-        let e_sharedgate: f32 = max_diff_file("$dumpdir/ref/t0/shared_gate.bin", shared_gate, 1u64)
+        let e_sharedgate: f32 = max_diff_file("$refp/shared_gate.bin", shared_gate, 1u64)
         let shared_sig: [f32; 1] = [0.0f32; 1]
         shared_sig[0] = bl.qwen4kern.sigmoid(shared_gate[0])
-        let e_sharedsig: f32 = max_diff_file("$dumpdir/ref/t0/shared_gate_sig.bin", shared_sig, 1u64)
+        let e_sharedsig: f32 = max_diff_file("$refp/shared_gate_sig.bin", shared_sig, 1u64)
         let shexp_gated: [f32; 2048] = [0.0f32; 2048]
         let ffn_out: [f32; 2048] = [0.0f32; 2048]
         for i in 0..2048u64 {
             shexp_gated[i] = ffn_shexp[i] * shared_sig[0]
             ffn_out[i] = moe_out[i] + shexp_gated[i]
         }
-        let e_shgated: f32 = max_diff_file("$dumpdir/ref/t0/ffn_shexp_gated.bin", shexp_gated, 2048u64)
-        let e_ffnout: f32 = max_diff_file("$dumpdir/ref/t0/ffn_out.bin", ffn_out, 2048u64)
+        let e_shgated: f32 = max_diff_file("$refp/ffn_shexp_gated.bin", shexp_gated, 2048u64)
+        let e_ffnout: f32 = max_diff_file("$refp/ffn_out.bin", ffn_out, 2048u64)
         // ---- final HC combine of layer 0 ----
         let hc_final: [f32; 8192] = [0.0f32; 8192]
         for s in 0..4u64 {
@@ -554,57 +574,58 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
                 hc_final[s * 2048u64 + i] = hc_comb[s * 2048u64 + i] + ffn_out[i] * w
             }
         }
-        let e_l_last: f32 = max_diff_file("$dumpdir/ref/t0/l_last.bin", hc_final, 8192u64)
-        let out: str = "role: layer0 attention token $tok\n"
-        out.push("stage norm-0: $e_norm\n")
-        out.push("stage hc_norm-0: $e_hcnorm\n")
-        out.push("stage hc_gate-0: $e_hcgate\n")
-        out.push("stage hc_mixed-0: $e_hcmixed\n")
-        out.push("stage hc_inject-0: $e_inject\n")
-        out.push("stage qkvz-0: $e_qkvz\n")
-        out.push("stage beta_alpha-0: $e_ba\n")
-        out.push("stage beta-0: $e_beta\n")
-        out.push("stage beta_sigmoid-0: $e_betasig\n")
-        out.push("stage alpha-0: $e_alpha\n")
-        out.push("stage a_softplus-0: $e_softplus\n")
-        out.push("stage gate-0: $e_gate\n")
-        out.push("stage conv_output_raw-0: $e_convraw\n")
-        out.push("stage conv_output_silu-0: $e_convsilu\n")
-        out.push("stage q_conv-0: $e_qconv\n")
-        out.push("stage k_conv-0: $e_kconv\n")
-        out.push("stage q_conv_predelta-0: $e_qnorm\n")
-        out.push("stage k_conv_predelta-0: $e_knorm\n")
-        out.push("stage v_conv_predelta-0: $e_vnorm\n")
-        out.push("stage state_predelta-0: $e_state0\n")
-        out.push("stage new_state-0: $e_newstate\n")
-        out.push("stage attn_output-0: $e_attnout\n")
-        out.push("stage norm-0(gated): $e_normg\n")
-        out.push("stage final_output-0: $e_final\n")
-        out.push("stage linear_attn_out-0: $e_linout\n")
-        out.push("stage hc_combine-0: $e_hccomb\n")
-        out.push("stage ffn_norm_hc_in: $e_ffn_norm\n")
-        out.push("stage ffn_hc_norm: $e_ffn_hcnorm\n")
-        out.push("stage ffn_hc_gate: $e_ffn_hcgate\n")
-        out.push("stage ffn_hc_mixed: $e_ffn_hcmixed\n")
-        out.push("stage hc_inject_ffn: $e_inject_ffn\n")
-        out.push("stage moe_logits: $e_moe_logits\n")
-        out.push("stage moe_probs: $e_moe_probs\n")
-        out.push("stage moe_topk_bad: $e_topk ids: ${ids32[0]} ${ids32[1]} ${ids32[2]} ${ids32[3]} ${ids32[4]} ${ids32[5]} ${ids32[6]} ${ids32[7]}\n")
-        out.push("stage moe_weights: $e_moe_weights\n")
-        out.push("stage moe_weights_sum: $e_moe_sum\n")
-        out.push("stage moe_weights_norm: $e_moe_wnorm\n")
-        out.push("stage moe_gate: $e_moe_gate\n")
-        out.push("stage moe_up: $e_moe_up\n")
-        out.push("stage moe_out: $e_moe_out\n")
-        out.push("stage shared_ffn_gate: $e_sgate\n")
-        out.push("stage ffn_shexp: $e_shexp\n")
-        out.push("stage shared_expert_gate: $e_sharedgate\n")
-        out.push("stage shared_expert_gate_sigmoid: $e_sharedsig\n")
-        out.push("stage ffn_shexp_gated: $e_shgated\n")
-        out.push("stage ffn_out: $e_ffnout\n")
-        out.push("stage l_last: $e_l_last\n")
+        let e_l_last: f32 = max_diff_file("$refp/l_last.bin", hc_final, 8192u64)
+        out_all.push("\nrole: layer0 token $curtok\n")
+        out_all.push("stage norm-0: $e_norm\n")
+        out_all.push("stage hc_norm-0: $e_hcnorm\n")
+        out_all.push("stage hc_gate-0: $e_hcgate\n")
+        out_all.push("stage hc_mixed-0: $e_hcmixed\n")
+        out_all.push("stage hc_inject-0: $e_inject\n")
+        out_all.push("stage qkvz-0: $e_qkvz\n")
+        out_all.push("stage beta_alpha-0: $e_ba\n")
+        out_all.push("stage beta-0: $e_beta\n")
+        out_all.push("stage beta_sigmoid-0: $e_betasig\n")
+        out_all.push("stage alpha-0: $e_alpha\n")
+        out_all.push("stage a_softplus-0: $e_softplus\n")
+        out_all.push("stage gate-0: $e_gate\n")
+        out_all.push("stage conv_output_raw-0: $e_convraw\n")
+        out_all.push("stage conv_output_silu-0: $e_convsilu\n")
+        out_all.push("stage q_conv-0: $e_qconv\n")
+        out_all.push("stage k_conv-0: $e_kconv\n")
+        out_all.push("stage q_conv_predelta-0: $e_qnorm\n")
+        out_all.push("stage k_conv_predelta-0: $e_knorm\n")
+        out_all.push("stage v_conv_predelta-0: $e_vnorm\n")
+        out_all.push("stage state_predelta-0: $e_state0\n")
+        out_all.push("stage new_state-0: $e_newstate\n")
+        out_all.push("stage attn_output-0: $e_attnout\n")
+        out_all.push("stage norm-0(gated): $e_normg\n")
+        out_all.push("stage final_output-0: $e_final\n")
+        out_all.push("stage linear_attn_out-0: $e_linout\n")
+        out_all.push("stage hc_combine-0: $e_hccomb\n")
+        out_all.push("stage ffn_norm_hc_in: $e_ffn_norm\n")
+        out_all.push("stage ffn_hc_norm: $e_ffn_hcnorm\n")
+        out_all.push("stage ffn_hc_gate: $e_ffn_hcgate\n")
+        out_all.push("stage ffn_hc_mixed: $e_ffn_hcmixed\n")
+        out_all.push("stage hc_inject_ffn: $e_inject_ffn\n")
+        out_all.push("stage moe_logits: $e_moe_logits\n")
+        out_all.push("stage moe_probs: $e_moe_probs\n")
+        out_all.push("stage moe_topk_bad: $e_topk ids: ${ids32[0]} ${ids32[1]} ${ids32[2]} ${ids32[3]} ${ids32[4]} ${ids32[5]} ${ids32[6]} ${ids32[7]}\n")
+        out_all.push("stage moe_weights: $e_moe_weights\n")
+        out_all.push("stage moe_weights_sum: $e_moe_sum\n")
+        out_all.push("stage moe_weights_norm: $e_moe_wnorm\n")
+        out_all.push("stage moe_gate: $e_moe_gate\n")
+        out_all.push("stage moe_up: $e_moe_up\n")
+        out_all.push("stage moe_out: $e_moe_out\n")
+        out_all.push("stage shared_ffn_gate: $e_sgate\n")
+        out_all.push("stage ffn_shexp: $e_shexp\n")
+        out_all.push("stage shared_expert_gate: $e_sharedgate\n")
+        out_all.push("stage shared_expert_gate_sigmoid: $e_sharedsig\n")
+        out_all.push("stage ffn_shexp_gated: $e_shgated\n")
+        out_all.push("stage ffn_out: $e_ffnout\n")
+        out_all.push("stage l_last: $e_l_last\n")
+        }
         try {
-            std.sys.Stdio.write_out(out)?
+            std.sys.Stdio.write_out(out_all)?
             0u8
         } catch {
             std.sys.IoError { .. } => {
