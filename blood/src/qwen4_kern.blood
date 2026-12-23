@@ -123,6 +123,39 @@ pub fn quant_q8_0(x: [f32], xoff: u64, cols: u64, mut qd: [f32], mut q8: [i8]) {
     }
 }
 
+
+pub fn quant_bf16_row(x: [f32], xoff: u64, n: u64, mut out: [u16]) {
+    for i in 0..n {
+        let u: u32 = x[xoff + i].to_bits()
+        let mag: u32 = u & 0x7fffffffu32
+        let bits: u32 = if mag > 0x7f800000u32 {
+            (u >> 16u32) | 64u32
+        } else {
+            (u + 0x7fffu32 + ((u >> 16u32) & 1u32)) >> 16u32
+        }
+        out[i] = bits.to_u16()
+    }
+}
+
+pub fn dot_row_bf16(w: [u8], row_off: u64, cols: u64, x: [u16]) -> f32 {
+    let sumf: f64 = 0.0f64
+    for i in 0..cols {
+        let wb: u32 = std.bytes.load_u16_le(w, row_off + 2u64 * i).to_u32()
+        let wf: f32 = std.f32.from_bits(wb << 16u32)
+        let xb: u32 = x[i].to_u32()
+        let xf: f32 = std.f32.from_bits(xb << 16u32)
+        sumf += (wf * xf).to_f64()
+    }
+    sumf.to_f32()
+}
+
+pub fn matvec_bf16(w: [u8], abs_off: u64, rows: u64, cols: u64, x: [u16], mut y: [f32]) {
+    let rb: u64 = cols * 2u64
+    for r in 0..rows {
+        y[r] = dot_row_bf16(w, abs_off + r * rb, cols, x)
+    }
+}
+
 pub fn dot_row_f32(w: [u8], row_off: u64, cols: u64, x: [f32], xoff: u64) -> f32 {
     let sumf: f32 = 0.0f32
     for i in 0..cols {

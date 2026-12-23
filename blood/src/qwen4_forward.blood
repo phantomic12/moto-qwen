@@ -103,6 +103,24 @@ fn rms_norm_plain(x: [f32], xoff: u64, n: u64, eps: f32, mut out: [f32], ooff: u
     }
 }
 
+fn ple_vocab(h: u64) -> u64 {
+    match h {
+        0u64 => 10000019u64, 1u64 => 10000079u64, 2u64 => 10000103u64, 3u64 => 10000121u64,
+        4u64 => 10000139u64, 5u64 => 10000141u64, 6u64 => 10000169u64, 7u64 => 10000189u64,
+        8u64 => 10000223u64, 9u64 => 10000229u64, 10u64 => 10000247u64, 11u64 => 10000253u64,
+        12u64 => 10000261u64, 13u64 => 10000271u64, 14u64 => 10000303u64, _ => 10000339u64,
+    }
+}
+
+fn ple_offset(h: u64) -> u64 {
+    match h {
+        0u64 => 0u64, 1u64 => 10000019u64, 2u64 => 20000098u64, 3u64 => 30000201u64,
+        4u64 => 40000322u64, 5u64 => 50000461u64, 6u64 => 60000602u64, 7u64 => 70000771u64,
+        8u64 => 80000960u64, 9u64 => 90001183u64, 10u64 => 100001412u64, 11u64 => 110001659u64,
+        12u64 => 120001912u64, 13u64 => 130002173u64, 14u64 => 140002444u64, _ => 150002747u64,
+    }
+}
+
 fn topk_match(path: str, ids: [i32], n: u64) -> f32 needs { std.sys.Fs } {
     let vo: Option<Vec<u8>> = try {
         .Some(std.sys.Fs.read_os(std.path.OsPath.from_str(path))?)
@@ -145,6 +163,40 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         ()
     }
     let all: [u8] = std.ReadMap.view_of(map)
+    let map2_opt: Option<std.ReadMap> = try {
+        .Some(std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(args[1]))?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    let map2: std.ReadMap = match move map2_opt {
+        .Some(v) => move v,
+        .None => {
+            std.sys.Stdio.eprintln("qwen4_forward: cannot map shard2")
+            return 1u8
+        },
+    }
+    defer {
+        let _ = try { std.ReadMap.close(move map2)?; true } catch { std.os.Errno { .. } => false }
+        ()
+    }
+    let all2: [u8] = std.ReadMap.view_of(map2)
+    let m2_opt: Option<bl.model.Model> = bl.model.parse_model(all2)
+    let m2: bl.model.Model = match move m2_opt {
+        .Some(v) => move v,
+        .None => {
+            std.sys.Stdio.eprintln("qwen4_forward: shard2 parse failed")
+            return 1u8
+        },
+    }
+    let ple_ti_opt: Option<u64> = bl.model.find_tensor(m2, all2, "per_layer_token_embd.weight")
+    let ple_ti: u64 = match ple_ti_opt {
+        .Some(v) => v,
+        .None => {
+            std.sys.Stdio.eprintln("qwen4_forward: per_layer_token_embd.weight not found")
+            return 1u8
+        },
+    }
+    let ple_base: u64 = m2.tabs[ple_ti]
     let m_opt: Option<bl.model.Model> = bl.model.parse_model(all)
     let m: bl.model.Model = match move m_opt {
         .Some(v) => move v,
@@ -204,6 +256,7 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     } else if role == "layer0" {
         let state: Vec<f32> = Vec.filled<f32>(524288u64, 0.0f32)
         let conv_hist: Vec<f32> = Vec.filled<f32>(24576u64, 0.0f32)
+        let ple_hist: Vec<f32> = Vec.filled<f32>(73728u64, 0.0f32)
         let out_all: str = "role: layer0 sequence token0=9419 token1=11\n"
         for step in 0..2u64 {
             let curtok: u64 = if step == 0u64 { tok } else { 11u64 }
@@ -575,6 +628,107 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             }
         }
         let e_l_last: f32 = max_diff_file("$refp/l_last.bin", hc_final, 8192u64)
+        // ---- layer 1 PLE ----
+        let ple_ml0: u64 = 23703573157769u64
+        let ple_ml1: u64 = 20109073645365u64
+        let ple_ml2: u64 = 8052911324071u64
+        let ple_eos: u64 = 248044u64
+        let ple_ctx1: u64 = if step == 0u64 { ple_eos } else { tok }
+        let ple_ctx2: u64 = ple_eos
+        let ple_mixed2: u64 = (curtok * ple_ml0) ^ (ple_ctx1 * ple_ml1)
+        let ple_mixed3: u64 = ple_mixed2 ^ (ple_ctx2 * ple_ml2)
+        let ple_emb: [f32; 2048] = [0.0f32; 2048]
+        for h in 0..16u64 {
+            let mixed: u64 = if h < 8u64 { ple_mixed2 } else { ple_mixed3 }
+            let row: u64 = (mixed % ple_vocab(h)) + ple_offset(h)
+            let ple_row_off: u64 = ple_base + row * 72u64
+            let tmp_row: [f32; 128] = [0.0f32; 128]
+            dequant_row_iq4nl(all2, ple_row_off, 4u64, mut tmp_row)
+            for j in 0..128u64 { ple_emb[h * 128u64 + j] = tmp_row[j] }
+        }
+        let e_l1_pleemb: f32 = max_diff_file("$refp/l1_ple_embd.bin", ple_emb, 2048u64)
+        let emb_bf16: [u16; 2048] = [0u16; 2048]
+        bl.qwen4kern.quant_bf16_row(ple_emb, 0u64, 2048u64, mut emb_bf16)
+        let w_ple_key: u64 = tensor_off(m, all, "blk.1.ple_key.weight")
+        let w_ple_val: u64 = tensor_off(m, all, "blk.1.ple_value.weight")
+        let ple_key: [f32; 8192] = [0.0f32; 8192]
+        let ple_value: [f32; 2048] = [0.0f32; 2048]
+        bl.qwen4kern.matvec_bf16(all, w_ple_key, 8192u64, 2048u64, emb_bf16, mut ple_key)
+        bl.qwen4kern.matvec_bf16(all, w_ple_val, 2048u64, 2048u64, emb_bf16, mut ple_value)
+        let w_nk: u64 = tensor_off(m, all, "blk.1.ple_norm_key.weight")
+        let w_nq: u64 = tensor_off(m, all, "blk.1.ple_norm_query.weight")
+        let w_nc: u64 = tensor_off(m, all, "blk.1.ple_norm_conv.weight")
+        let ple_key_norm: [f32; 8192] = [0.0f32; 8192]
+        let ple_query_norm: [f32; 8192] = [0.0f32; 8192]
+        for st in 0..4u64 {
+            rms_norm_plain(ple_key, st * 2048u64, 2048u64, EPS, mut ple_key_norm, st * 2048u64)
+            for j in 0..2048u64 {
+                ple_key_norm[st * 2048u64 + j] = ple_key_norm[st * 2048u64 + j] * f32_at(all, w_nk + 4u64 * (st * 2048u64 + j))
+            }
+            rms_norm_plain(hc_final, st * 2048u64, 2048u64, EPS, mut ple_query_norm, st * 2048u64)
+            for j in 0..2048u64 {
+                ple_query_norm[st * 2048u64 + j] = ple_query_norm[st * 2048u64 + j] * f32_at(all, w_nq + 4u64 * (st * 2048u64 + j))
+            }
+        }
+        let ple_gate: [f32; 4] = [0.0f32; 4]
+        let ple_inv_sqrt: f32 = 1.0f32 / std.f32.sqrt(2048.0f32)
+        for st in 0..4u64 {
+            let dot: f32 = 0.0f32
+            for j in 0..2048u64 {
+                dot += ple_key_norm[st * 2048u64 + j] * ple_query_norm[st * 2048u64 + j]
+            }
+            let sv: f32 = dot * ple_inv_sqrt
+            let av: f32 = std.f32.abs(sv)
+            let clamped: f32 = if av < 1e-6f32 { 1e-6f32 } else { av }
+            let mag: f32 = std.f32.sqrt(clamped)
+            let sign: f32 = if sv > 0.0f32 { 1.0f32 } else if sv < 0.0f32 { -1.0f32 } else { 0.0f32 }
+            ple_gate[st] = bl.qwen4kern.sigmoid(sign * mag)
+        }
+        let e_l1_plegate: f32 = max_diff_file("$refp/l1_ple_gate.bin", ple_gate, 4u64)
+        let ple_gated: [f32; 8192] = [0.0f32; 8192]
+        for st in 0..4u64 {
+            for j in 0..2048u64 {
+                ple_gated[st * 2048u64 + j] = ple_value[j] * ple_gate[st]
+            }
+        }
+        let e_l1_plegated: f32 = max_diff_file("$refp/l1_ple_gated_value.bin", ple_gated, 8192u64)
+        let ple_norm_conv: [f32; 8192] = [0.0f32; 8192]
+        for st in 0..4u64 {
+            rms_norm_plain(ple_gated, st * 2048u64, 2048u64, EPS, mut ple_norm_conv, st * 2048u64)
+            for j in 0..2048u64 {
+                ple_norm_conv[st * 2048u64 + j] = ple_norm_conv[st * 2048u64 + j] * f32_at(all, w_nc + 4u64 * (st * 2048u64 + j))
+            }
+        }
+        let w_pc: u64 = tensor_off(m, all, "blk.1.ple_conv1d.weight")
+        let ple_conv: [f32; 8192] = [0.0f32; 8192]
+        for c in 0..8192u64 {
+            let w0: f32 = fp16_at(all, w_pc + 2u64 * (c * 4u64))
+            let w1: f32 = fp16_at(all, w_pc + 2u64 * (c * 4u64 + 1u64))
+            let w2: f32 = fp16_at(all, w_pc + 2u64 * (c * 4u64 + 2u64))
+            let w3: f32 = fp16_at(all, w_pc + 2u64 * (c * 4u64 + 3u64))
+            let v: f32 = w0 * ple_hist[c] + w1 * ple_hist[3u64 * 8192u64 + c]
+                + w2 * ple_hist[6u64 * 8192u64 + c] + w3 * ple_norm_conv[c]
+            ple_conv[c] = bl.qwen4kern.silu(v)
+        }
+        for t in 0..8u64 {
+            for c in 0..8192u64 {
+                ple_hist[t * 8192u64 + c] = ple_hist[(t + 1u64) * 8192u64 + c]
+            }
+        }
+        for c in 0..8192u64 { ple_hist[8u64 * 8192u64 + c] = ple_norm_conv[c] }
+        let e_l1_pleconv: f32 = max_diff_file("$refp/l1_ple_conv_out.bin", ple_conv, 8192u64)
+        let res_hc1: [f32; 8192] = [0.0f32; 8192]
+        for st in 0..4u64 {
+            for j in 0..2048u64 {
+                let idx: u64 = st * 2048u64 + j
+                res_hc1[idx] = hc_final[idx] + (ple_gated[idx] + ple_conv[idx])
+            }
+        }
+        let res_hc1_norm: [f32; 8192] = [0.0f32; 8192]
+        for st in 0..4u64 {
+            rms_norm_plain(res_hc1, st * 2048u64, 2048u64, EPS, mut res_hc1_norm, st * 2048u64)
+        }
+        let e_l1_norm: f32 = max_diff_file("$refp/l1_norm_hc_in.bin", res_hc1_norm, 8192u64)
         out_all.push("\nrole: layer0 token $curtok\n")
         out_all.push("stage norm-0: $e_norm\n")
         out_all.push("stage hc_norm-0: $e_hcnorm\n")
@@ -623,6 +777,11 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         out_all.push("stage ffn_shexp_gated: $e_shgated\n")
         out_all.push("stage ffn_out: $e_ffnout\n")
         out_all.push("stage l_last: $e_l_last\n")
+        out_all.push("stage l1_ple_embd: $e_l1_pleemb\n")
+        out_all.push("stage l1_ple_gate: $e_l1_plegate\n")
+        out_all.push("stage l1_ple_gated_value: $e_l1_plegated\n")
+        out_all.push("stage l1_ple_conv_out: $e_l1_pleconv\n")
+        out_all.push("stage l1_norm_hc_in: $e_l1_norm\n")
         }
         try {
             std.sys.Stdio.write_out(out_all)?
