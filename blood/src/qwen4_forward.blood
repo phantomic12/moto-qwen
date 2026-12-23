@@ -1,0 +1,133 @@
+/// Qwen4 stage-one forward scaffold, read-only mapped GGUF.
+///
+/// Usage: qwen4_forward SHARD1 SHARD2 ROLE TOKEN_ID
+/// Implemented role: embed (IQ4_NL token embedding row lookup).
+/// Other roles stop before the state-space layer until the delta-net design
+/// decision is made. Shard 2 (the PLE n-gram table) is not mapped.
+namespace bl.qwen4forward
+
+const MAX_EMBD: u64 = 2048u64
+
+fn fp16_at(b: [u8], at: u64) -> f32 {
+    std.f16.from_bits(std.bytes.load_u16_le(b, at)).to_f32()
+}
+
+fn iq4nl_val(idx: u64) -> i32 {
+    match idx {
+        0u64 => -127i32,
+        1u64 => -104i32,
+        2u64 => -83i32,
+        3u64 => -65i32,
+        4u64 => -49i32,
+        5u64 => -35i32,
+        6u64 => -22i32,
+        7u64 => -10i32,
+        8u64 => 1i32,
+        9u64 => 13i32,
+        10u64 => 25i32,
+        11u64 => 38i32,
+        12u64 => 53i32,
+        13u64 => 69i32,
+        14u64 => 89i32,
+        _ => 113i32,
+    }
+}
+
+/// Dequantizes one IQ4_NL row: 32 values per 18-byte block.
+fn dequant_row_iq4nl(w: [u8], abs_off: u64, blocks: u64, mut out: [f32]) {
+    for bi in 0..blocks {
+        let blk: u64 = abs_off + bi * 18u64
+        let d: f32 = fp16_at(w, blk)
+        let qs: u64 = blk + 2u64
+        for j in 0..16u64 {
+            let q: u32 = w[qs + j].to_u32()
+            let lo: u64 = (q & 15u32).to_u64()
+            let hi: u64 = (q >> 4u32).to_u64()
+            out[bi * 32u64 + j] = d * iq4nl_val(lo).to_f32()
+            out[bi * 32u64 + j + 16u64] = d * iq4nl_val(hi).to_f32()
+        }
+    }
+}
+
+fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args: Vec<str> = std.os.args()
+    if args.len() != 4u64 {
+        std.sys.Stdio.eprintln("usage: qwen4_forward SHARD1 SHARD2 ROLE TOKEN_ID")
+        return 2u8
+    }
+    let role: str = args[2]
+    let tok: u64 = std.num.parse_u64(args[3]) ?? 0u64
+    if role != "embed" {
+        std.sys.Stdio.eprintln("qwen4_forward: stopped before layer0: state-space delta-net step needs a design decision")
+        return 3u8
+    }
+    let map_opt: Option<std.ReadMap> = try {
+        .Some(std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(args[0]))?)
+    } catch { std.sys.IoError { .. } => .None }
+    let map: std.ReadMap = match move map_opt {
+        .Some(v) => move v,
+        .None => {
+            std.sys.Stdio.eprintln("qwen4_forward: cannot map shard1")
+            return 1u8
+        },
+    }
+    defer {
+        let _ = try { std.ReadMap.close(move map)?; true } catch { std.os.Errno { .. } => false }
+        ()
+    }
+    let all: [u8] = std.ReadMap.view_of(map)
+    let m_opt: Option<bl.model.Model> = bl.model.parse_model(all)
+    let m: bl.model.Model = match move m_opt {
+        .Some(v) => move v,
+        .None => {
+            std.sys.Stdio.eprintln("qwen4_forward: model parse failed")
+            return 1u8
+        },
+    }
+    let ti_opt: Option<u64> = bl.model.find_tensor(m, all, "token_embd.weight")
+    let ti: u64 = match ti_opt {
+        .Some(v) => v,
+        .None => {
+            std.sys.Stdio.eprintln("qwen4_forward: token_embd.weight not found")
+            return 1u8
+        },
+    }
+    let ty: u32 = bl.model.tensor_type(m, ti)
+    let rows: u64 = bl.model.tensor_rows(m, ti)
+    let cols: u64 = bl.model.tensor_cols(m, ti)
+    if tok >= rows {
+        std.sys.Stdio.eprintln("qwen4_forward: token id out of range")
+        return 1u8
+    }
+    if ty != bl.model.T_IQ4_NL || cols > MAX_EMBD || (cols % 32u64) != 0u64 {
+        std.sys.Stdio.eprintln("qwen4_forward: token_embd.weight is not IQ4_NL with supported shape")
+        return 1u8
+    }
+    let row_bytes: u64 = bl.model.row_bytes(ty, cols)
+    let abs_off: u64 = m.tabs[ti] + tok * row_bytes
+    let x: [f32; 2048] = [0.0f32; 2048]
+    dequant_row_iq4nl(all, abs_off, cols / 32u64, mut x)
+    let sum: f32 = 0.0f32
+    let sumsq: f32 = 0.0f32
+    for i in 0..cols {
+        sum += x[i]
+        sumsq += x[i] * x[i]
+    }
+    let out: str = "role: embed\n"
+    out.push("tensor: token_embd.weight type: IQ4_NL rows: $rows cols: $cols\n")
+    out.push("token_id: $tok row_bytes: $row_bytes file_offset: $abs_off\n")
+    out.push("first8:")
+    for i in 0..8u64 { out.push(" ${x[i]}") }
+    out.push("\nsum: $sum sumsq: $sumsq\n")
+    out.push("shard2: not mapped (PLE n-gram table excluded from stage1)\n")
+    out.push("next_role: layer0_ssm not implemented; next piece is layer0 state-space step\n")
+    try {
+        std.sys.Stdio.write_out(out)?
+        0u8
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("qwen4_forward: stdout write failed")
+            1u8
+        },
+    }
+}
