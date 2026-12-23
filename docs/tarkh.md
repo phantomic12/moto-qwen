@@ -473,9 +473,10 @@ t/s (K=64) and 93.8/17.5 t/s (K=128). On a 4k prompt with the needle in the
 middle, deleting filler blocks inside a dense mask flipped the greedy answer
 for some blocks and not others (`DROP=10` filler, `DROP=17` KIWI); the compact
 rows path gave a different greedy answer from dense+mask on the same attended
-cell set for one fragile case. Top-K selection and masking are implemented,
-but this path is not yet proven numerically equivalent to dense attention on
-all prompts.
+cell set for one fragile case. The cause and fix are in the compact top-K
+rows equivalence section below: compact rows now keep the same 64-cell KV
+tile grouping as the dense mask, so whole-block compaction preserves the
+floating point summation order.
 
 Full 128k Granite prompt (128,837 tokens including chat template), K8V4 +
 paged exact layout + sink 8, chosen `K=128`, `HOT_MB=64`, `-t 8`, `-n 16
@@ -545,30 +546,68 @@ risk the BANANA/KIWI answers. (c) The indexer score is `dot(q_token, k_pool)`;
 `q_token` changes every token, so a per-block score cannot be reused while
 keys are unchanged. Caching the pooled keys themselves is what (a) does.
 
-### Compact top-K rows equivalence test
+### Compact top-K rows equivalence test (fixed 2026-12-23)
 
 Temporary dense+mask comparison switch (removed) used the same Granite Q2_K
 model, prompt, ctx 4096, K8V4+paged, hot 256 MiB, and the same `paged.topk`
 block selection as the compact rows path, but kept the dense mask with -inf
-for unselected blocks. Verified identical final `paged.topk` hashes between
-compact and dense runs at K242 S9.
+for unselected blocks.
+
+Fault hunt on the disagreeing prompt4k K242 S9 case (compact rows answered
+`KIWI-9137`, dense+mask answered filler):
+
+1. Dumped the attended cell sequence of every mask row for both paths: all
+   3,892 rows had the same finite cells in the same order (hash, count, first
+   and last cell identical), including sink cells and the two cells of the
+   partial last block. The final call had 3,858 finite cells in both paths.
+2. Checked position and mask length per gathered row. The partial last block
+   and the dropped cells of blocks 9-10 were indexed correctly in both.
+3. Checked GQA/head/row stride by comparing tiled attention against a scalar
+   double-precision reference over the evaluated query rows and all heads: max
+   abs output error was 8.07e-6 on the dense+mask path and 7.6e-8 on compact
+   rows. No row-index, head-stride or partial-block indexing error was present.
+   Sink=0 and the full-block-ending context gave matching compact/dense
+   answers.
+4. Controlled layout test: shifting the same attended cells by one placeholder
+   row changed the greedy answer to filler, while shifts 2/3/4/15/16/17/63/64
+   answered KIWI, with identical attended cell sequences. The one-chunk
+   reference (forced `use_ref`, no tiling) answered `KIWI-9137` for both
+   compact rows and dense+mask. The compact rows path was mathematically
+   correct; removing whole blocks shifted later cells across the 64-cell
+   flash-attention KV tiles in compact rows vs dense+mask, changing the
+   floating-point summation grouping. On this Q2_K MoE model the ~1e-6
+   attention difference is enough to flip expert routing and the greedy
+   8-token decode.
+
+Fix: compact top-K rows now keep the dense-mask KV-tile grouping. In
+`set_input_attn_mask()` the selected cells of each non-empty 64-cell cache tile
+are placed in a 64-slot row group at their original in-tile offsets, with -1
+placeholders for dropped cells; empty tiles are skipped. `get_n_kv_rows()`
+sizes the rows buffer for up to `64 * topk_blocks` entries (still capped by the
+cache size, e.g. 4x the old 16-row-per-block cap in the worst case, and still
+far below the full cache at long context). The tiled kernel keeps the 64-cell
+KV tile, so dense+mask and compact rows process exactly the same kept cells in
+the same tile order and get identical attention results and greedy answers.
+No temporary switches or dump code remain.
+
+Table after the fix:
 
 | Prompt | K | Sink | Compact rows | Dense+mask | Result |
 |---|---:|---:|---|---|---|
-| prompt4k_s (needle in sink) | 32 | 8 | KIWI-91 | KIWI-91 | match |
-| prompt4k_s | 64 | 8 | KIWI-91 | KIWI-91 | match |
-| prompt4k_s | 128 | 4 | KIWI-91 | KIWI-91 | match |
-| prompt4k_s | 242 | 9 | KIWI-91 | KIWI-91 | match |
+| prompt4k_s (needle in sink) | 32 | 8 | KIWI- | KIWI- | match |
+| prompt4k_s | 64 | 8 | KIWI- | KIWI- | match |
+| prompt4k_s | 128 | 4 | KIWI- | KIWI- | match |
+| prompt4k_s | 242 | 9 | KIWI- | KIWI- | match |
 | prompt4k (needle mid) | 128 | 8 | filler | filler | match |
-| prompt4k | 242 | 9 | KIWI-9137 | filler | **disagree** |
+| prompt4k | 242 | 0 | filler | filler | match |
+| prompt4k | 242 | 9 | filler | filler | match |
+| new fragile p600 (needle mid) | 35 | 9 | filler | filler | match |
+| new fragile p700 (needle late) | 20 | 9 | ORBIT-4 | ORBIT-4 | match |
 
-For the disagreeing K242 S9 case both paths kept the same 242 selected blocks
-and dropped the same 32 cells (blocks 9-10; compact kept 3,858 cells), yet
-compact rows answered `KIWI-9137` while dense+mask answered filler. The bug
-was not isolated to a specific kernel or index in the time available; both
-no-rows and rows dense mask paths agreed with each other, so the compact
-rows path remains unsafe and `LLAMA_KV_PAGED_TOPK` stays off by default and
-must stay off until this is fixed.
+The prompt4k K242 S9 match is filler on both sides: preserving the dense-mask
+tile grouping also preserves dense+mask's greedy answer for this fragile case.
+The earlier compact answer `KIWI-9137` came from a different tile layout, not
+from an indexing error; dense+mask is the grouping reference here.
 
 ### 128k on phone and Qwen4 fit
 
@@ -580,9 +619,10 @@ default 2.5 GiB pager by that freed RAM gives 2844 MiB and +13 expert slots
 per layer (+520 total) on the host. With `LLAMA_KV_PAGED_INDEXER_COMPACT=1`
 the 640 MiB/token pooled-K file-page read at 128k is gone (0 file pages;
 ~44.7 MiB/token compact RAM, ~595 MiB/token less read; forced full-pool peak
-RSS saved 517 MiB measured). The main remaining blocker is the unproven
-compact top-K rows path (dissent on prompt4k K242 S9); top-K must stay off.
-Phone test is therefore still not ready: dense paged KV is measured on the
-host, but phone testing of paged KV needs the top-K question settled first.
-No phone test was run and phone was not touched.
-
+RSS saved 517 MiB measured). The compact top-K rows mismatch is fixed: compact
+rows now uses the same 64-cell tile grouping as dense+mask, and the full
+Granite table plus two new fragile prompts match. `LLAMA_KV_PAGED_TOPK=N` can
+be used; it stays an opt-in count (N=0/by default off) because there is no
+single default K value. Paged KV with compaction and top-K is ready for a
+phone test; arm64 build and `sh tests/run-all.sh` pass, and no phone test was
+run and phone was not touched.

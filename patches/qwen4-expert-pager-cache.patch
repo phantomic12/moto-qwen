@@ -1834,7 +1834,7 @@ index dc1a34978..77084bd7f 100644
  }
  
 diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
-index eccb836ab..2a207032b 100644
+index eccb836ab..9ed8222b9 100644
 --- a/ggml/src/ggml-cpu/ops.cpp
 +++ b/ggml/src/ggml-cpu/ops.cpp
 @@ -5452,7 +5452,7 @@ static void ggml_compute_forward_get_rows_q(
@@ -1938,7 +1938,17 @@ index eccb836ab..2a207032b 100644
                  if (k_type == GGML_TYPE_F16) {
                      const ggml_fp16_t * k_f16 = (const ggml_fp16_t *)k_data;
                      for (int64_t dk = 0; dk < DK; dk++) {
-@@ -9441,7 +9441,7 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
+@@ -9438,10 +9438,17 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
+                 S[tq] += ggml_vec_soft_max_f32(KV_TILE_SZ, kq_row, kq_row, Mnew);
+             }
+ 
++            // zero the weight rows of the fully masked queries before V packing
++            for (int tq = 0; tq < tile_rows; tq++) {
++                if (skip[tq]) {
++                    memset(KQ + tq * KV_TILE_SZ, 0, KV_TILE_SZ * sizeof(float));
++                }
++            }
++
              // V accumulation: VKQ32 += softmax(KQ) * V
              // Pack V tile to contiguous F32, zero-padded
              for (int tk = 0; tk < kv_tile; tk++) {
@@ -1947,7 +1957,19 @@ index eccb836ab..2a207032b 100644
                  if (v_type == GGML_TYPE_F16) {
                      ggml_cpu_fp16_to_fp32((const ggml_fp16_t *)v_data, V32 + tk * DV, DV);
                  } else if (v_type == GGML_TYPE_F32) {
-@@ -9881,7 +9881,7 @@ static void ggml_compute_forward_flash_attn_back_f32(
+@@ -9453,11 +9460,6 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
+             if (kv_tile < KV_TILE_SZ) {
+                 memset(V32 + kv_tile * DV, 0, (KV_TILE_SZ - kv_tile) * DV * sizeof(float));
+             }
+-            for (int tq = 0; tq < tile_rows; tq++) {
+-                if (skip[tq]) {
+-                    memset(KQ + tq * KV_TILE_SZ, 0, KV_TILE_SZ * sizeof(float));
+-                }
+-            }
+             simd_gemm(VKQ32, KQ, V32, tile_rows, KV_TILE_SZ, DV);
+         }
+ 
+@@ -9881,7 +9883,7 @@ static void ggml_compute_forward_flash_attn_back_f32(
  
                      ggml_vec_dot_f32(neq0,
                              S + i1, 0,
@@ -1956,7 +1978,7 @@ index eccb836ab..2a207032b 100644
                              (float *) ((char *) q->data + (iq1*nbq1 + iq2*nbq2 + iq3*nbq3)), 0, 1);
                  }
  
-@@ -9990,7 +9990,7 @@ static void ggml_compute_forward_flash_attn_back_f32(
+@@ -9990,7 +9992,7 @@ static void ggml_compute_forward_flash_attn_back_f32(
                  for (int64_t ic = 0; ic < D; ++ic) {
                      ggml_vec_mad_f32(masked_begin,
                              S,
@@ -1965,7 +1987,7 @@ index eccb836ab..2a207032b 100644
                              *(float *) ((char *) d->data + (ic*nbd0 + id1*nbd1 + id2*nbd2 + id3*nbd3)));
                  }
  
-@@ -10020,7 +10020,7 @@ static void ggml_compute_forward_flash_attn_back_f32(
+@@ -10020,7 +10022,7 @@ static void ggml_compute_forward_flash_attn_back_f32(
                  for (int64_t ic = 0; ic < masked_begin; ++ic) {
                      ggml_vec_mad_f32(D,
                              (float *) ((char *) grad_q  + (iq1*nbgq1 + iq2*nbgq2  + iq3*nbgq3)),
@@ -2163,7 +2185,7 @@ index 45c5670a5..604d4338a 100644
          LLAMA_LOG_ERROR("%s: n_batch and n_ubatch cannot both be zero\n", __func__);
          return nullptr;
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index ecd14c68d..4b26f0fd8 100644
+index ecd14c68d..890f54c03 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
 @@ -17,6 +17,7 @@
@@ -2174,16 +2196,18 @@ index ecd14c68d..4b26f0fd8 100644
  #include <unistd.h>
  #endif
  
-@@ -68,6 +69,8 @@ static void ggml_gen_hadamard(ggml_tensor * tensor) {
+@@ -68,6 +69,10 @@ static void ggml_gen_hadamard(ggml_tensor * tensor) {
  // llama_kv_cache
  //
  
 +static constexpr uint32_t paged_block_tokens = 16;
++// keep the compact top-K rows aligned to the tiled flash-attention KV tile
++static constexpr uint32_t paged_fa_tile_tokens = 64;
 +
  llama_kv_cache::llama_kv_cache(
          const llama_model & model,
                       bool   no_alloc,
-@@ -108,6 +111,9 @@ llama_kv_cache::llama_kv_cache(
+@@ -108,6 +113,9 @@ llama_kv_cache::llama_kv_cache(
      }
  
      const uint32_t n_layer = hparams.n_layer_all;
@@ -2193,7 +2217,7 @@ index ecd14c68d..4b26f0fd8 100644
  
      // define a comparator for the buft -> ctx map to ensure that the order is well-defined:
      struct ggml_backend_buft_comparator {
-@@ -173,6 +179,7 @@ llama_kv_cache::llama_kv_cache(
+@@ -173,6 +181,7 @@ llama_kv_cache::llama_kv_cache(
      // keep the K/V of the sparse attention layers in a file in mmap_dir, mapped to host memory
      // a no-alloc load picks the same layers, so --fit sees them in host memory and reserves the same graphs
      const char * file_dir = (other || mmap_dir == nullptr || mmap_dir[0] == '\0') ? nullptr : mmap_dir;
@@ -2201,7 +2225,7 @@ index ecd14c68d..4b26f0fd8 100644
      ggml_context_ptr ctx_file;
  
      for (uint32_t il = 0; il < n_layer; il++) {
-@@ -235,7 +242,8 @@ llama_kv_cache::llama_kv_cache(
+@@ -235,7 +244,8 @@ llama_kv_cache::llama_kv_cache(
  
          LLAMA_LOG_DEBUG("%s: layer %3d: dev = %s\n", __func__, il, dev_name);
  
@@ -2211,7 +2235,7 @@ index ecd14c68d..4b26f0fd8 100644
                               (filter_mmap == nullptr || filter_mmap(il));
  
          ggml_context * ctx = nullptr;
-@@ -263,9 +271,35 @@ llama_kv_cache::llama_kv_cache(
+@@ -263,9 +273,35 @@ llama_kv_cache::llama_kv_cache(
          ggml_tensor * k = has_k ? ggml_new_tensor_3d(ctx, type_k, n_embd_k_gqa, kv_size, n_stream) : nullptr;
          ggml_tensor * v = has_v ? ggml_new_tensor_3d(ctx, type_v, n_embd_v_gqa, kv_size, n_stream) : nullptr;
  
@@ -2247,7 +2271,7 @@ index ecd14c68d..4b26f0fd8 100644
          std::vector<ggml_tensor *> k_stream;
          std::vector<ggml_tensor *> v_stream;
  
-@@ -276,7 +310,7 @@ llama_kv_cache::llama_kv_cache(
+@@ -276,7 +312,7 @@ llama_kv_cache::llama_kv_cache(
  
          map_layer_ids[il] = layers.size();
  
@@ -2256,7 +2280,7 @@ index ecd14c68d..4b26f0fd8 100644
      }
  
      if (reuse) {
-@@ -316,10 +350,27 @@ llama_kv_cache::llama_kv_cache(
+@@ -316,10 +352,27 @@ llama_kv_cache::llama_kv_cache(
  #else
          const size_t page = 4096;
  
@@ -2287,7 +2311,7 @@ index ecd14c68d..4b26f0fd8 100644
              }
          }
  
-@@ -348,10 +399,30 @@ llama_kv_cache::llama_kv_cache(
+@@ -348,10 +401,30 @@ llama_kv_cache::llama_kv_cache(
          ggml_backend_buffer_t buf = ggml_backend_cpu_buffer_from_ptr(kv_file->addr, size);
  
          size_t offs = 0;
@@ -2322,7 +2346,7 @@ index ecd14c68d..4b26f0fd8 100644
              }
          }
          for (ggml_tensor * t = ggml_get_first_tensor(ctx_file.get()); t; t = ggml_get_next_tensor(ctx_file.get(), t)) {
-@@ -463,6 +534,8 @@ llama_kv_cache::llama_kv_cache(
+@@ -463,6 +536,8 @@ llama_kv_cache::llama_kv_cache(
  
      init_rotation(name_tag);
  
@@ -2331,7 +2355,7 @@ index ecd14c68d..4b26f0fd8 100644
      const char * LLAMA_KV_CACHE_DEBUG = getenv("LLAMA_KV_CACHE_DEBUG");
      debug = LLAMA_KV_CACHE_DEBUG ? atoi(LLAMA_KV_CACHE_DEBUG) : 0;
  }
-@@ -569,6 +642,524 @@ llama_kv_cache::kv_file_map::~kv_file_map() {
+@@ -569,6 +644,524 @@ llama_kv_cache::kv_file_map::~kv_file_map() {
  #endif
  }
  
@@ -2856,7 +2880,7 @@ index ecd14c68d..4b26f0fd8 100644
  bool llama_kv_cache::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1) {
      // TODO: refactor [TAG_KV_CACHE_SHARE_CELLS]
      if (other) {
-@@ -1108,7 +1699,7 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
+@@ -1108,7 +1701,7 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
                      if (cells.is_empty(i)) {
                          cur = '.';
                      } else {
@@ -2865,7 +2889,7 @@ index ecd14c68d..4b26f0fd8 100644
                      }
                      const int n = cur.size();
                      for (int j = 0; j < 5 - n; ++j) {
-@@ -1216,7 +1807,7 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
+@@ -1216,7 +1809,7 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
                  bool can_use = cells.is_empty(idx);
  
                  if (!can_use && cells.seq_count(idx) == 1) {
@@ -2874,7 +2898,7 @@ index ecd14c68d..4b26f0fd8 100644
  
                      // (disabled) causal mask
                      // note: it's better to purge any "future" tokens beforehand
-@@ -1233,7 +1824,7 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
+@@ -1233,7 +1826,7 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
                          }
                      }
                  } else if (!can_use && n_swa > 0 && swa_type != LLAMA_SWA_TYPE_NONE) {
@@ -2883,7 +2907,7 @@ index ecd14c68d..4b26f0fd8 100644
                      const auto &    seq_set  = cells.seq_get_all(idx);
  
                      // SWA mask
-@@ -1308,7 +1899,7 @@ void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch &
+@@ -1308,7 +1901,7 @@ void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch &
              if (!cells.is_empty(idx)) {
                  // the cell can be shared by several sequences (see find_slot)
                  const auto &    seq_set = cells.seq_get_all(idx);
@@ -2892,7 +2916,7 @@ index ecd14c68d..4b26f0fd8 100644
  
                  for (uint32_t seq_id = 0; seq_id < LLAMA_MAX_SEQ; ++seq_id) {
                      if (seq_set.test(seq_id)) {
-@@ -1374,6 +1965,8 @@ void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch &
+@@ -1374,6 +1967,8 @@ void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch &
  
          head = sinfo.idxs[s].back() + 1;
      }
@@ -2901,7 +2925,7 @@ index ecd14c68d..4b26f0fd8 100644
  }
  
  bool llama_kv_cache::get_can_shift() const {
-@@ -1381,6 +1974,9 @@ bool llama_kv_cache::get_can_shift() const {
+@@ -1381,6 +1976,9 @@ bool llama_kv_cache::get_can_shift() const {
      if (model.arch == LLM_ARCH_STEP35) {
          return false;
      }
@@ -2911,7 +2935,7 @@ index ecd14c68d..4b26f0fd8 100644
      if (hparams.n_pos_per_embd() > 1) {
          return false;
      }
-@@ -1436,6 +2032,32 @@ ggml_tensor * llama_kv_cache::get_k_storage(int32_t il) const {
+@@ -1436,6 +2034,32 @@ ggml_tensor * llama_kv_cache::get_k_storage(int32_t il) const {
      return layers[ikv].k;
  }
  
@@ -2944,19 +2968,29 @@ index ecd14c68d..4b26f0fd8 100644
  const llama_kv_cells & llama_kv_cache::get_cells(llama_seq_id seq_id) const {
      GGML_ASSERT(seq_id >= 0 && (size_t) seq_id < seq_to_stream.size());
  
-@@ -1552,6 +2174,11 @@ uint32_t llama_kv_cache::get_n_kv_rows(const llama_ubatch & ubatch) const {
+@@ -1531,7 +2155,6 @@ uint32_t llama_kv_cache::get_n_kv_rows(const llama_ubatch & ubatch) const {
+     if (n_stream != 1) {
+         return 0;
+     }
+-
+     const uint32_t n_slices = get_n_kv_slices(ubatch);
+ 
+     const auto & cells = v_cells[0];
+@@ -1552,6 +2175,13 @@ uint32_t llama_kv_cache::get_n_kv_rows(const llama_ubatch & ubatch) const {
          n_max = std::max(n_max, std::min(n, cells.used_max_p1()));
      }
  
 +    if (paged.enabled && paged.topk_blocks > 0) {
-+        const uint32_t cap = std::min<uint32_t>(get_size(), paged.topk_blocks * paged.block_tokens);
++        // each non-empty 64-cell attention tile keeps 64 row slots so that the
++        // compact rows have the same tile grouping as the dense masked cache
++        const uint32_t cap = std::min<uint32_t>(get_size(), paged.topk_blocks * paged_fa_tile_tokens);
 +        return std::min(std::max(n_pad_cur, GGML_PAD(cap, n_pad_cur)), get_size());
 +    }
 +
      // pad like n_kv so that the graph can be reused
      // never 0, it means that kv_rows are not used (f.ex. the sequences have no cells yet in a cache that shares the cells of another one)
      return std::min(std::max(n_pad_cur, GGML_PAD(n_max, n_pad_cur)), get_size());
-@@ -1963,7 +2590,7 @@ static void set_input_attn_mask_impl(const args_set_input_attn_mask & args, T *
+@@ -1963,7 +2593,7 @@ static void set_input_attn_mask_impl(const args_set_input_attn_mask & args, T *
                      goto skip;
                  }
  
@@ -2965,7 +2999,7 @@ index ecd14c68d..4b26f0fd8 100644
  
                  if (!alibi) {
                      if (!prev) {
-@@ -2066,7 +2693,34 @@ void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const
+@@ -2066,7 +2696,50 @@ void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const
          const auto & cells = v_cells[0];
          int32_t * data = (int32_t *) attn_mask.rows->data;
  
@@ -2976,9 +3010,10 @@ index ecd14c68d..4b26f0fd8 100644
 +            // the full cell list can be longer than the top-K row buffer
 +            std::vector<int32_t> all((size_t) n_slices * cells.size(), -1);
 +            cells.get_seq_cells(slices, all.data(), cells.size());
++            std::vector<int32_t> selected;
 +            for (int64_t s = 0; s < n_slices; ++s) {
 +                int32_t * row = data + s*n_rows;
-+                int64_t keep = 0;
++                selected.clear();
 +                for (int64_t j = 0; j < (int64_t) cells.size(); ++j) {
 +                    const int32_t cell = all[(size_t) s*cells.size() + j];
 +                    if (cell < 0) {
@@ -2986,10 +3021,25 @@ index ecd14c68d..4b26f0fd8 100644
 +                    }
 +                    const uint32_t b = (uint32_t) cell / paged.block_tokens;
 +                    if (b < paged.n_blocks && paged.topk[b]) {
-+                        if (keep < n_rows) {
-+                            row[keep++] = cell;
-+                        }
++                        selected.push_back(cell);
 +                    }
++                }
++                std::sort(selected.begin(), selected.end());
++                int64_t keep = 0;
++                size_t si = 0;
++                while (si < selected.size()) {
++                    const int32_t base = (selected[si] / (int32_t) paged_fa_tile_tokens) * (int32_t) paged_fa_tile_tokens;
++                    if (keep + (int64_t) paged_fa_tile_tokens > n_rows) {
++                        break;
++                    }
++                    for (uint32_t j = 0; j < paged_fa_tile_tokens; ++j) {
++                        row[keep + j] = -1;
++                    }
++                    while (si < selected.size() && selected[si] / (int32_t) paged_fa_tile_tokens * (int32_t) paged_fa_tile_tokens == base) {
++                        const int32_t cell = selected[si++];
++                        row[keep + (cell - base)] = cell;
++                    }
++                    keep += (int64_t) paged_fa_tile_tokens;
 +                }
 +                for (int64_t j = keep; j < n_rows; ++j) {
 +                    row[j] = -1;
@@ -3001,7 +3051,7 @@ index ecd14c68d..4b26f0fd8 100644
      }
  
      // the mask is left unallocated when the graph only stores K/V without attending
-@@ -2121,9 +2775,6 @@ void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const
+@@ -2121,9 +2794,6 @@ void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const
              set_input_attn_mask_impl<float>(args, (float *) dst->data, causal_attn);
          }
  
@@ -3011,7 +3061,7 @@ index ecd14c68d..4b26f0fd8 100644
      }
  }
  
-@@ -2144,7 +2795,7 @@ void llama_kv_cache::set_input_pos_bucket(ggml_tensor * dst, const llama_ubatch
+@@ -2144,7 +2814,7 @@ void llama_kv_cache::set_input_pos_bucket(ggml_tensor * dst, const llama_ubatch
          for (int i = 0; i < n_tokens; ++i) {
              for (int j = 0; j < n_kv; ++j) {
                  // the position when the cells is empty is irrelevant - it will be masked out later in the attention
@@ -3020,7 +3070,7 @@ index ecd14c68d..4b26f0fd8 100644
  
                  data[h*(n_kv*n_tokens) + i*n_kv + j] = llama_relative_position_bucket(p0, ubatch->pos[i], hparams.n_rel_attn_bkts, false);
              }
-@@ -2189,7 +2840,7 @@ void llama_kv_cache::set_input_kpool(ggml_tensor * pool_idxs, ggml_tensor * pool
+@@ -2189,7 +2859,7 @@ void llama_kv_cache::set_input_kpool(ggml_tensor * pool_idxs, ggml_tensor * pool
          seq_cells.clear();
          for (uint32_t j = 0; j < n_kv; ++j) {
              if (!cells.is_empty(j) && cells.seq_has(j, seq_id)) {
@@ -3029,7 +3079,7 @@ index ecd14c68d..4b26f0fd8 100644
              }
          }
          if (!std::is_sorted(seq_cells.begin(), seq_cells.end())) {
-@@ -2232,7 +2883,7 @@ void llama_kv_cache::set_input_kpool(ggml_tensor * pool_idxs, ggml_tensor * pool
+@@ -2232,7 +2902,7 @@ void llama_kv_cache::set_input_kpool(ggml_tensor * pool_idxs, ggml_tensor * pool
      // the pooled key is rotated at the position of its first member, the M-RoPE planes are t, y, x, t
      std::vector<int32_t> pool_pos_data(n_pool*n_planes, 0);
      for (size_t k = 0; k < first.size(); ++k) {
@@ -3038,7 +3088,7 @@ index ecd14c68d..4b26f0fd8 100644
          pool_pos_data[k] = t;
          if (n_planes == 4) {
              const auto & e = cells.ext_get(first[k]);
-@@ -2284,7 +2935,7 @@ void llama_kv_cache::set_input_relative_pos(ggml_tensor * dst, const llama_ubatc
+@@ -2284,7 +2954,7 @@ void llama_kv_cache::set_input_relative_pos(ggml_tensor * dst, const llama_ubatc
      for (uint32_t i = 0; i < ubatch->n_tokens; ++i) {
          const auto & cells = v_cells.at(seq_to_stream.at(ubatch->seq_id[i][0]));
          for (int64_t j = 0; j < n_kv; ++j) {
@@ -3047,7 +3097,7 @@ index ecd14c68d..4b26f0fd8 100644
              data[i*n_kv + j] = distance >= 0 && distance < extent ? distance : extent;
          }
      }
-@@ -2364,7 +3015,7 @@ void llama_kv_cache::get_cells_in_pos_range(
+@@ -2364,7 +3034,7 @@ void llama_kv_cache::get_cells_in_pos_range(
          if (cells.is_empty(c) || !cells.seq_has(c, seq_id)) {
              continue;
          }
@@ -3056,7 +3106,7 @@ index ecd14c68d..4b26f0fd8 100644
          if (p >= p0 && p < p1) {
              res.push_back(c);
          }
-@@ -2558,7 +3209,7 @@ void llama_kv_cache::state_write(llama_io_write_i & io, llama_seq_id seq_id, lla
+@@ -2558,7 +3228,7 @@ void llama_kv_cache::state_write(llama_io_write_i & io, llama_seq_id seq_id, lla
  
              // check the cell is not SWA-masked
              if (add_cell && seq_id != -1) {
@@ -3065,7 +3115,7 @@ index ecd14c68d..4b26f0fd8 100644
  
                  add_cell = !is_masked;
              }
-@@ -2692,7 +3343,7 @@ void llama_kv_cache::state_write_meta(llama_io_write_i & io, const cell_ranges_t
+@@ -2692,7 +3362,7 @@ void llama_kv_cache::state_write_meta(llama_io_write_i & io, const cell_ranges_t
                  }
              }
  
@@ -3074,7 +3124,7 @@ index ecd14c68d..4b26f0fd8 100644
              const uint32_t n_seq_id = seq_ids.size();
  
              io.write(&pos,      sizeof(pos));
-@@ -2739,10 +3390,18 @@ void llama_kv_cache::state_write_data(llama_io_write_i & io, const cell_ranges_t
+@@ -2739,10 +3409,18 @@ void llama_kv_cache::state_write_data(llama_io_write_i & io, const cell_ranges_t
          io.write(&k_size_row, sizeof(k_size_row));
  
          // Read each range of cells of k_size length and write out
@@ -3097,7 +3147,7 @@ index ecd14c68d..4b26f0fd8 100644
          }
      }
  
-@@ -2766,10 +3425,18 @@ void llama_kv_cache::state_write_data(llama_io_write_i & io, const cell_ranges_t
+@@ -2766,10 +3444,18 @@ void llama_kv_cache::state_write_data(llama_io_write_i & io, const cell_ranges_t
              io.write(&v_size_row, sizeof(v_size_row));
  
              // Read each range of cells of v_size length and write out
@@ -3120,7 +3170,7 @@ index ecd14c68d..4b26f0fd8 100644
              }
          }
      } else {
-@@ -2927,7 +3594,7 @@ bool llama_kv_cache::state_read_meta(llama_io_read_i & io, uint32_t strm, uint32
+@@ -2927,7 +3613,7 @@ bool llama_kv_cache::state_read_meta(llama_io_read_i & io, uint32_t strm, uint32
          GGML_ASSERT(sinfo.idxs[0].size() == cell_count);
          for (uint32_t i = 0; i < cell_count; ++i) {
              const uint32_t idx = sinfo.idxs[0][i];
@@ -3129,7 +3179,7 @@ index ecd14c68d..4b26f0fd8 100644
              GGML_ASSERT(cells.seq_has(idx, dest_seq_id));
          }
      } else {
-@@ -3071,8 +3738,16 @@ bool llama_kv_cache::state_read_data(llama_io_read_i & io, uint32_t strm, uint32
+@@ -3071,8 +3757,16 @@ bool llama_kv_cache::state_read_data(llama_io_read_i & io, uint32_t strm, uint32
              return false;
          }
  
@@ -3148,7 +3198,7 @@ index ecd14c68d..4b26f0fd8 100644
          }
      }
  
-@@ -3105,8 +3780,16 @@ bool llama_kv_cache::state_read_data(llama_io_read_i & io, uint32_t strm, uint32
+@@ -3105,8 +3799,16 @@ bool llama_kv_cache::state_read_data(llama_io_read_i & io, uint32_t strm, uint32
                  return false;
              }
  
