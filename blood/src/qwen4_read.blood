@@ -9,7 +9,7 @@ const TOK_HT: u64 = 524288u64
 const MERGE_HT: u64 = 1048576u64
 const ROLE_N: u64 = 18u64
 
-struct Tok {
+pub struct Tok {
     tht: Vec<u64>,
     mht: Vec<u64>,
     mlo: Vec<u64>,
@@ -40,7 +40,7 @@ fn eq_bytes(a: [u8], ao: u64, c: [u8], co: u64, len: u64) -> bool {
     true
 }
 
-fn build_tok(b: [u8], m: bl.model.Model) -> Tok {
+pub fn build_tok(b: [u8], m: bl.model.Model) -> Tok {
     let tht: Vec<u64> = Vec.filled<u64>(TOK_HT, 0u64)
     let nt: u64 = m.tok_off.len()
     for id in 0..nt {
@@ -437,7 +437,7 @@ fn special_at(raw: [u8], pos: u64, b: [u8], m: bl.model.Model) -> (u64, u64) {
     (NONE, 0u64)
 }
 
-fn encode_text(raw: [u8], b: [u8], m: bl.model.Model, t: Tok) -> Vec<u64> {
+pub fn encode_text(raw: [u8], b: [u8], m: bl.model.Model, t: Tok) -> Vec<u64> {
     let out: Vec<u64> = Vec.with_capacity<u64>(64u64)
     let n: u64 = raw.len
     let pos: u64 = 0u64
@@ -465,7 +465,7 @@ fn encode_text(raw: [u8], b: [u8], m: bl.model.Model, t: Tok) -> Vec<u64> {
     out
 }
 
-fn decode_ids(ids: Vec<u64>, b: [u8], m: bl.model.Model) -> Vec<u8> {
+pub fn decode_ids(ids: Vec<u64>, b: [u8], m: bl.model.Model) -> Vec<u8> {
     let out: Vec<u8> = Vec.with_capacity<u8>(128u64)
     for k in 0..ids.len() {
         let id: u64 = ids[k]
