@@ -1,0 +1,538 @@
+/// Scalar kernels for the Qwen4 layer 0/1 reference step.
+///
+/// No SIMD is used here. The block-quantized matvec kernels mirror the
+/// reference scalar dot products in llama.cpp (q8_K / q8_0 activations).
+/// Q5_K and IQ2_XXS also have dequant+f32-dot entry points for the block
+/// parity checks required by the stage plan.
+namespace bl.qwen4kern
+
+pub const Q8K_BLOCK_BYTES: u64 = 292u64
+pub const Q80_BLOCK_BYTES: u64 = 34u64
+pub const Q4K_BLOCK_BYTES: u64 = 144u64
+pub const Q5K_BLOCK_BYTES: u64 = 176u64
+pub const IQ1S_BLOCK_BYTES: u64 = 50u64
+pub const IQ2XXS_BLOCK_BYTES: u64 = 66u64
+
+pub fn f32_at(b: [u8], at: u64) -> f32 {
+    std.f32.from_bits(std.bytes.load_u32_le(b, at))
+}
+
+pub fn fp16_at(b: [u8], at: u64) -> f32 {
+    std.f16.from_bits(std.bytes.load_u16_le(b, at)).to_f32()
+}
+
+fn nearest_int_magic(fval: f32) -> i32 {
+    let val: f32 = fval + 12582912.0f32
+    let bits: u32 = val.to_bits()
+    ((bits & 0x007fffffu32).to_i32()) - 0x00400000i32
+}
+
+pub fn sigmoid(x: f32) -> f32 {
+    1.0f32 / (1.0f32 + std.f32.exp(-x))
+}
+
+pub fn silu(x: f32) -> f32 {
+    x / (1.0f32 + std.f32.exp(-x))
+}
+
+pub fn softplus(x: f32) -> f32 {
+    if x > 20.0f32 { x } else { std.f32.log1p(std.f32.exp(x)) }
+}
+
+pub fn rms_norm(x: [f32], xoff: u64, n: u64, eps: f32, w: [u8], w_abs: u64, mut out: [f32], ooff: u64) {
+    let ss: f64 = 0.0f64
+    for i in 0..n {
+        let v: f32 = x[xoff + i]
+        ss += v.to_f64() * v.to_f64()
+    }
+    let mean: f32 = (ss / n.to_f64()).to_f32()
+    let scale: f32 = 1.0f32 / std.f32.sqrt(mean + eps)
+    for i in 0..n {
+        out[ooff + i] = x[xoff + i] * scale * f32_at(w, w_abs + 4u64 * i)
+    }
+}
+
+/// q8_K reference quantizer, matching quantize_row_q8_K_ref.
+pub fn quant_q8_k(x: [f32], xoff: u64, cols: u64, mut qd: [f32], mut q8: [i8], mut bsums: [i16]) {
+    let blocks: u64 = cols / 256u64
+    for bi in 0..blocks {
+        let base: u64 = xoff + bi * 256u64
+        let amax: f32 = 0.0f32
+        let maxv: f32 = 0.0f32
+        for j in 0..256u64 {
+            let v: f32 = x[base + j]
+            let av: f32 = std.f32.abs(v)
+            if av > amax {
+                amax = av
+                maxv = v
+            }
+        }
+        if amax == 0.0f32 {
+            qd[bi] = 0.0f32
+            for j in 0..256u64 { q8[bi * 256u64 + j] = 0i8 }
+            for j in 0..16u64 { bsums[bi * 16u64 + j] = 0i16 }
+            continue
+        }
+        let iscale: f32 = -127.0f32 / maxv
+        for j in 0..256u64 {
+            let v: i32 = nearest_int_magic(iscale * x[base + j])
+            let qv: i32 = if v > 127i32 { 127i32 } else { v }
+            q8[bi * 256u64 + j] = qv.to_i8()
+        }
+        for g in 0..16u64 {
+            let s: i32 = 0i32
+            for ii in 0..16u64 {
+                s += q8[bi * 256u64 + g * 16u64 + ii].to_i32()
+            }
+            bsums[bi * 16u64 + g] = s.to_i16()
+        }
+        qd[bi] = 1.0f32 / iscale
+    }
+}
+
+/// q8_0 reference quantizer, matching quantize_row_q8_0_ref.
+pub fn quant_q8_0(x: [f32], xoff: u64, cols: u64, mut qd: [f32], mut q8: [i8]) {
+    let blocks: u64 = cols / 32u64
+    for bi in 0..blocks {
+        let base: u64 = xoff + bi * 32u64
+        let amax: f32 = 0.0f32
+        for j in 0..32u64 {
+            let av: f32 = std.f32.abs(x[base + j])
+            if av > amax { amax = av }
+        }
+        let d: f32 = amax / 127.0f32
+        let id: f32 = if d != 0.0f32 { 1.0f32 / d } else { 0.0f32 }
+        qd[bi] = std.f32.to_f16(d).to_f32()
+        for j in 0..32u64 {
+            let q: i32 = std.f32.round(x[base + j] * id).to_i32()
+            q8[bi * 32u64 + j] = q.to_i8()
+        }
+    }
+}
+
+pub fn dot_row_f32(w: [u8], row_off: u64, cols: u64, x: [f32], xoff: u64) -> f32 {
+    let sumf: f32 = 0.0f32
+    for i in 0..cols {
+        sumf += f32_at(w, row_off + 4u64 * i) * x[xoff + i]
+    }
+    sumf
+}
+
+pub fn matvec_f32(w: [u8], abs_off: u64, rows: u64, cols: u64, x: [f32], mut y: [f32]) {
+    let rb: u64 = cols * 4u64
+    for r in 0..rows {
+        y[r] = dot_row_f32(w, abs_off + r * rb, cols, x, 0u64)
+    }
+}
+
+pub fn dot_row_q8_0_q8_0(w: [u8], row_off: u64, blocks: u64, q8: [i8], qd_act: [f32]) -> f32 {
+    let sumf: f32 = 0.0f32
+    for bi in 0..blocks {
+        let off: u64 = row_off + bi * Q80_BLOCK_BYTES
+        let d: f32 = fp16_at(w, off)
+        let sumi: i32 = 0i32
+        for j in 0..32u64 {
+            let wq: i32 = w[off + 2u64 + j].to_i8().to_i32()
+            let aq: i32 = q8[bi * 32u64 + j].to_i32()
+            sumi += wq * aq
+        }
+        sumf += sumi.to_f32() * (d * qd_act[bi])
+    }
+    sumf
+}
+
+pub fn matvec_q8_0_q8(w: [u8], abs_off: u64, rows: u64, cols: u64, q8: [i8], qd_act: [f32], mut y: [f32]) {
+    let blocks: u64 = cols / 32u64
+    let rb: u64 = blocks * Q80_BLOCK_BYTES
+    for r in 0..rows {
+        y[r] = dot_row_q8_0_q8_0(w, abs_off + r * rb, blocks, q8, qd_act)
+    }
+}
+
+fn qk_scale_min(blk: [u8], scbase: u64, j: u64) -> (i32, i32) {
+    if j < 4u64 {
+        let sc: i32 = blk[scbase + j].to_i32() & 63i32
+        let mn: i32 = blk[scbase + 4u64 + j].to_i32() & 63i32
+        (sc, mn)
+    } else {
+        let s8: i32 = blk[scbase + j + 4u64].to_i32()
+        let s4: i32 = blk[scbase + j - 4u64].to_i32()
+        let sc: i32 = (s8 & 15i32) | ((s4 >> 6i32) << 4i32)
+        let sj: i32 = blk[scbase + j].to_i32()
+        let mn: i32 = (s8 >> 4i32) | ((sj >> 6i32) << 4i32)
+        (sc, mn)
+    }
+}
+
+pub fn dot_row_q4k_q8k(w: [u8], row_off: u64, cols: u64, q8: [i8], qd_act: [f32], bsum16: [i16]) -> f32 {
+    let blocks: u64 = cols / 256u64
+    let sumf: f32 = 0.0f32
+    for bi in 0..blocks {
+        let off: u64 = row_off + bi * Q4K_BLOCK_BYTES
+        let blk: [u8] = w[off..off + Q4K_BLOCK_BYTES]
+        let d: f32 = fp16_at(blk, 0u64)
+        let dmin: f32 = fp16_at(blk, 2u64)
+        let sumi: i32 = 0i32
+        let sumi_m: i32 = 0i32
+        for j in 0..4u64 {
+            let qo: u64 = 16u64 + 32u64 * j
+            let (sc0, m0) = qk_scale_min(blk, 4u64, 2u64 * j)
+            let (sc1, m1) = qk_scale_min(blk, 4u64, 2u64 * j + 1u64)
+            let slo: i32 = 0i32
+            let shi: i32 = 0i32
+            for l in 0..32u64 {
+                let qb: i32 = blk[qo + l].to_i32()
+                let qlo: i32 = qb & 15i32
+                let qhi: i32 = qb >> 4i32
+                let a0: i32 = q8[bi * 256u64 + 64u64 * j + l].to_i32()
+                let a1: i32 = q8[bi * 256u64 + 64u64 * j + 32u64 + l].to_i32()
+                slo += qlo * a0
+                shi += qhi * a1
+            }
+            sumi += sc0 * slo + sc1 * shi
+            let b0: i32 = bsum16[bi * 16u64 + 4u64 * j].to_i32() + bsum16[bi * 16u64 + 4u64 * j + 1u64].to_i32()
+            let b1: i32 = bsum16[bi * 16u64 + 4u64 * j + 2u64].to_i32() + bsum16[bi * 16u64 + 4u64 * j + 3u64].to_i32()
+            sumi_m += m0 * b0 + m1 * b1
+        }
+        sumf += qd_act[bi] * (d * sumi.to_f32() - dmin * sumi_m.to_f32())
+    }
+    sumf
+}
+
+pub fn matvec_q4k_q8(w: [u8], abs_off: u64, rows: u64, cols: u64, q8: [i8], qd_act: [f32], bsum16: [i16], mut y: [f32]) {
+    let blocks: u64 = cols / 256u64
+    let rb: u64 = blocks * Q4K_BLOCK_BYTES
+    for r in 0..rows {
+        y[r] = dot_row_q4k_q8k(w, abs_off + r * rb, cols, q8, qd_act, bsum16)
+    }
+}
+
+/// Q5_K block (176 bytes): d[0], dmin[2], scales[12], qh[32], qs[128].
+pub fn dot_row_q5k_q8k(w: [u8], row_off: u64, cols: u64, q8: [i8], qd_act: [f32], bsum16: [i16]) -> f32 {
+    let blocks: u64 = cols / 256u64
+    let sumf: f32 = 0.0f32
+    for bi in 0..blocks {
+        let off: u64 = row_off + bi * Q5K_BLOCK_BYTES
+        let blk: [u8] = w[off..off + Q5K_BLOCK_BYTES]
+        let d: f32 = fp16_at(blk, 0u64)
+        let dmin: f32 = fp16_at(blk, 2u64)
+        let sumi: i32 = 0i32
+        let sumi_m: i32 = 0i32
+        for j in 0..4u64 {
+            let qo: u64 = 48u64 + 32u64 * j
+            let hbit0: u8 = (1u32 << (2u32 * j.to_u32())).to_u8()
+            let hbit1: u8 = (1u32 << (2u32 * j.to_u32() + 1u32)).to_u8()
+            let (sc0, m0) = qk_scale_min(blk, 4u64, 2u64 * j)
+            let (sc1, m1) = qk_scale_min(blk, 4u64, 2u64 * j + 1u64)
+            let slo: i32 = 0i32
+            let shi: i32 = 0i32
+            for l in 0..32u64 {
+                let qb: i32 = blk[qo + l].to_i32()
+                let hb: u8 = blk[16u64 + l]
+                let lo: i32 = (qb & 15i32) + (if (hb & hbit0) != 0u8 { 16i32 } else { 0i32 })
+                let hi: i32 = (qb >> 4i32) + (if (hb & hbit1) != 0u8 { 16i32 } else { 0i32 })
+                let a0: i32 = q8[bi * 256u64 + 64u64 * j + l].to_i32()
+                let a1: i32 = q8[bi * 256u64 + 64u64 * j + 32u64 + l].to_i32()
+                slo += lo * a0
+                shi += hi * a1
+            }
+            sumi += sc0 * slo + sc1 * shi
+            let b0: i32 = bsum16[bi * 16u64 + 4u64 * j].to_i32() + bsum16[bi * 16u64 + 4u64 * j + 1u64].to_i32()
+            let b1: i32 = bsum16[bi * 16u64 + 4u64 * j + 2u64].to_i32() + bsum16[bi * 16u64 + 4u64 * j + 3u64].to_i32()
+            sumi_m += m0 * b0 + m1 * b1
+        }
+        sumf += qd_act[bi] * (d * sumi.to_f32() - dmin * sumi_m.to_f32())
+    }
+    sumf
+}
+
+pub fn matvec_q5k_q8(w: [u8], abs_off: u64, rows: u64, cols: u64, q8: [i8], qd_act: [f32], bsum16: [i16], mut y: [f32]) {
+    let blocks: u64 = cols / 256u64
+    let rb: u64 = blocks * Q5K_BLOCK_BYTES
+    for r in 0..rows {
+        y[r] = dot_row_q5k_q8k(w, abs_off + r * rb, cols, q8, qd_act, bsum16)
+    }
+}
+
+/// Scalar IQ1_S x q8_K dot, matching ggml_vec_dot_iq1_s_q8_K_generic.
+pub fn dot_row_iq1s_q8k(w: [u8], row_off: u64, cols: u64, q8: [i8], qd_act: [f32], bsum16: [i16]) -> f32 {
+    let blocks: u64 = cols / 256u64
+    let sumf: f32 = 0.0f32
+    for bi in 0..blocks {
+        let off: u64 = row_off + bi * IQ1S_BLOCK_BYTES
+        let blk: [u8] = w[off..off + IQ1S_BLOCK_BYTES]
+        let d: f32 = fp16_at(blk, 0u64)
+        let sumi: i32 = 0i32
+        let sumi1: i32 = 0i32
+        for ib in 0..8u64 {
+            let qh: u32 = std.bytes.load_u16_le(blk, 34u64 + 2u64 * ib).to_u32()
+            let ls: i32 = (2u32 * ((qh >> 12u32) & 7u32) + 1u32).to_i32()
+            let delta: i32 = if (qh & 0x8000u32) != 0u32 { -1i32 } else { 1i32 }
+            let q4: u32 = std.bytes.load_u32_le(blk, 2u64 + 4u64 * ib)
+            let lsum: i32 = 0i32
+            for l in 0..4u64 {
+                let idx: u64 = (((q4 >> (8u32 * l.to_u32())) & 0xFFu32) | (((qh >> (3u32 * l.to_u32())) & 7u32) << 8u32)).to_u64()
+                let g: u64 = bl.iq1s.GRID[idx]
+                for j in 0..8u64 {
+                    let gv: i32 = ((g >> (8u64 * j)) & 0xFFu64).to_i32().to_i8().to_i32()
+                    let aq: i32 = q8[bi * 256u64 + ib * 32u64 + l * 8u64 + j].to_i32()
+                    lsum += aq * gv
+                }
+            }
+            sumi += ls * lsum
+            let bs: i32 = bsum16[bi * 16u64 + 2u64 * ib].to_i32() + bsum16[bi * 16u64 + 2u64 * ib + 1u64].to_i32()
+            sumi1 += ls * delta * bs
+        }
+        sumf += d * qd_act[bi] * (sumi.to_f32() + 0.125f32 * sumi1.to_f32())
+    }
+    sumf
+}
+
+pub fn matvec_iq1s_q8(w: [u8], abs_off: u64, rows: u64, cols: u64, q8: [i8], qd_act: [f32], bsum16: [i16], mut y: [f32]) {
+    let blocks: u64 = cols / 256u64
+    let rb: u64 = blocks * IQ1S_BLOCK_BYTES
+    for r in 0..rows {
+        y[r] = dot_row_iq1s_q8k(w, abs_off + r * rb, cols, q8, qd_act, bsum16)
+    }
+}
+
+/// Scalar IQ2_XXS x q8_K dot, matching ggml_vec_dot_iq2_xxs_q8_K_generic.
+pub fn dot_row_iq2xxs_q8k(w: [u8], row_off: u64, cols: u64, q8: [i8], qd_act: [f32], bsum16: [i16]) -> f32 {
+    let blocks: u64 = cols / 256u64
+    let sumf: f32 = 0.0f32
+    for bi in 0..blocks {
+        let off: u64 = row_off + bi * IQ2XXS_BLOCK_BYTES
+        let blk: [u8] = w[off..off + IQ2XXS_BLOCK_BYTES]
+        let d: f32 = fp16_at(blk, 0u64)
+        let bsum: i32 = 0i32
+        for ib in 0..8u64 {
+            let qo: u64 = 2u64 + 8u64 * ib
+            let a0: u32 = std.bytes.load_u32_le(blk, qo)
+            let a1: u32 = std.bytes.load_u32_le(blk, qo + 4u64)
+            let ls: i32 = (2u32 * (a1 >> 28u32) + 1u32).to_i32()
+            let sumi: i32 = 0i32
+            for l in 0..4u64 {
+                let idx: u64 = ((a0 >> (8u32 * l.to_u32())) & 0xFFu32).to_u64()
+                let signs: u8 = bl.qwen4iq2.KSIGNS_IQ2XS[((a1 >> (7u32 * l.to_u32())) & 127u32).to_u64()]
+                let g: u64 = bl.qwen4iq2.GRID[idx]
+                for j in 0..8u64 {
+                    let gv: i32 = ((g >> (8u64 * j)) & 0xFFu64).to_i32()
+                    let aq: i32 = q8[bi * 256u64 + ib * 32u64 + l * 8u64 + j].to_i32()
+                    let term: i32 = gv * aq
+                    let neg: bool = (signs.to_u32() & (1u32 << j.to_u32())) != 0u32
+                    if neg { sumi -= term } else { sumi += term }
+                }
+            }
+            bsum += sumi * ls
+        }
+        sumf += d * qd_act[bi] * bsum.to_f32()
+    }
+    0.125f32 * sumf
+}
+
+pub fn matvec_iq2xxs_q8(w: [u8], abs_off: u64, rows: u64, cols: u64, q8: [i8], qd_act: [f32], bsum16: [i16], mut y: [f32]) {
+    let blocks: u64 = cols / 256u64
+    let rb: u64 = blocks * IQ2XXS_BLOCK_BYTES
+    for r in 0..rows {
+        y[r] = dot_row_iq2xxs_q8k(w, abs_off + r * rb, cols, q8, qd_act, bsum16)
+    }
+}
+
+/// Dequantize one Q5_K block into out[0..256].
+pub fn dequant_block_q5k(blk: [u8], mut out: [f32], ooff: u64) {
+    let d: f32 = fp16_at(blk, 0u64)
+    let dmin: f32 = fp16_at(blk, 2u64)
+    for j in 0..4u64 {
+        let qo: u64 = 48u64 + 32u64 * j
+        let hbit0: u8 = (1u32 << (2u32 * j.to_u32())).to_u8()
+        let hbit1: u8 = (1u32 << (2u32 * j.to_u32() + 1u32)).to_u8()
+        let (sc0, m0) = qk_scale_min(blk, 4u64, 2u64 * j)
+        let (sc1, m1) = qk_scale_min(blk, 4u64, 2u64 * j + 1u64)
+        let d1: f32 = d * sc0.to_f32()
+        let min1: f32 = dmin * m0.to_f32()
+        let d2: f32 = d * sc1.to_f32()
+        let min2: f32 = dmin * m1.to_f32()
+        for l in 0..32u64 {
+            let qb: u8 = blk[qo + l]
+            let hb: u8 = blk[16u64 + l]
+            let lo: i32 = (qb & 15u8).to_i32() + (if (hb & hbit0) != 0u8 { 16i32 } else { 0i32 })
+            let hi: i32 = (qb >> 4u8).to_i32() + (if (hb & hbit1) != 0u8 { 16i32 } else { 0i32 })
+            out[ooff + 64u64 * j + l] = d1 * lo.to_f32() - min1
+            out[ooff + 64u64 * j + 32u64 + l] = d2 * hi.to_f32() - min2
+        }
+    }
+}
+
+pub fn dequant_row_q5k(w: [u8], abs_off: u64, blocks: u64, mut out: [f32]) {
+    for bi in 0..blocks {
+        let off: u64 = abs_off + bi * Q5K_BLOCK_BYTES
+        let blk: [u8] = w[off..off + Q5K_BLOCK_BYTES]
+        dequant_block_q5k(blk, mut out, bi * 256u64)
+    }
+}
+
+/// Dequantize one IQ2_XXS block into out[0..256].
+pub fn dequant_block_iq2xxs(blk: [u8], mut out: [f32], ooff: u64) {
+    let d: f32 = fp16_at(blk, 0u64)
+    for ib in 0..8u64 {
+        let qo: u64 = 2u64 + 8u64 * ib
+        let a0: u32 = std.bytes.load_u32_le(blk, qo)
+        let a1: u32 = std.bytes.load_u32_le(blk, qo + 4u64)
+        let sc: f32 = (0.5f32 + (a1 >> 28u32).to_f32()) * 0.25f32
+        let db: f32 = d * sc
+        for l in 0..4u64 {
+            let idx: u64 = ((a0 >> (8u32 * l.to_u32())) & 0xFFu32).to_u64()
+            let signs: u8 = bl.qwen4iq2.KSIGNS_IQ2XS[((a1 >> (7u32 * l.to_u32())) & 127u32).to_u64()]
+            let g: u64 = bl.qwen4iq2.GRID[idx]
+            for j in 0..8u64 {
+                let gv: f32 = ((g >> (8u64 * j)) & 0xFFu64).to_i32().to_f32()
+                let neg: bool = (signs.to_u32() & (1u32 << j.to_u32())) != 0u32
+                let sv: f32 = if neg { -gv } else { gv }
+                out[ooff + ib * 32u64 + l * 8u64 + j] = db * sv
+            }
+        }
+    }
+}
+
+pub fn dequant_row_iq2xxs(w: [u8], abs_off: u64, blocks: u64, mut out: [f32]) {
+    for bi in 0..blocks {
+        let off: u64 = abs_off + bi * IQ2XXS_BLOCK_BYTES
+        let blk: [u8] = w[off..off + IQ2XXS_BLOCK_BYTES]
+        dequant_block_iq2xxs(blk, mut out, bi * 256u64)
+    }
+}
+
+/// Q5_K dequant + f32 dot (step-2 parity check against llama.cpp dequant).
+pub fn matvec_q5k_f32(w: [u8], abs_off: u64, rows: u64, cols: u64, x: [f32], mut y: [f32]) {
+    let blocks: u64 = cols / 256u64
+    let rb: u64 = blocks * Q5K_BLOCK_BYTES
+    let tmp: [f32; 256] = [0.0f32; 256]
+    for r in 0..rows {
+        let row_off: u64 = abs_off + r * rb
+        let acc: f32 = 0.0f32
+        for bi in 0..blocks {
+            let off: u64 = row_off + bi * Q5K_BLOCK_BYTES
+            let blk: [u8] = w[off..off + Q5K_BLOCK_BYTES]
+            dequant_block_q5k(blk, mut tmp, 0u64)
+            for j in 0..256u64 {
+                acc += tmp[j] * x[bi * 256u64 + j]
+            }
+        }
+        y[r] = acc
+    }
+}
+
+/// IQ2_XXS dequant + f32 dot (step-2 parity check against llama.cpp dequant).
+pub fn matvec_iq2xxs_f32(w: [u8], abs_off: u64, rows: u64, cols: u64, x: [f32], mut y: [f32]) {
+    let blocks: u64 = cols / 256u64
+    let rb: u64 = blocks * IQ2XXS_BLOCK_BYTES
+    let tmp: [f32; 256] = [0.0f32; 256]
+    for r in 0..rows {
+        let row_off: u64 = abs_off + r * rb
+        let acc: f32 = 0.0f32
+        for bi in 0..blocks {
+            let off: u64 = row_off + bi * IQ2XXS_BLOCK_BYTES
+            let blk: [u8] = w[off..off + IQ2XXS_BLOCK_BYTES]
+            dequant_block_iq2xxs(blk, mut tmp, 0u64)
+            for j in 0..256u64 {
+                acc += tmp[j] * x[bi * 256u64 + j]
+            }
+        }
+        y[r] = acc
+    }
+}
+
+fn main_err(msg: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("qwen4_kern: $msg")
+    1u8
+}
+
+fn read_f32_file(path: str) -> Option<Vec<u8>> needs { std.sys.Fs } {
+    try {
+        .Some(std.sys.Fs.read_os(std.path.OsPath.from_str(path))?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+}
+
+/// Step-2 check: matvec MODEL OFFSET ROWS COLS XFILE REFFILE Q5K|IQ2XXS
+/// XFILE is f32 [cols], REFFILE is f32 [rows] produced by llama.cpp dequant + f32 dot.
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args: Vec<str> = std.os.args()
+    if args.len() != 7u64 {
+        std.sys.Stdio.eprintln("usage: qwen4_kern MODEL OFFSET ROWS COLS XFILE REFFILE Q5K|IQ2XXS")
+        return 2u8
+    }
+    let model_path: str = args[0]
+    let offset: u64 = std.num.parse_u64(args[1]) ?? 0u64
+    let rows: u64 = std.num.parse_u64(args[2]) ?? 0u64
+    let cols: u64 = std.num.parse_u64(args[3]) ?? 0u64
+    let kind: str = args[6]
+    if rows == 0u64 || rows > 4096u64 || cols == 0u64 || cols % 256u64 != 0u64 {
+        return main_err("bad rows/cols")
+    }
+    let map_opt: Option<std.ReadMap> = try {
+        .Some(std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(model_path))?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    let map: std.ReadMap = match move map_opt { .Some(m) => move m, .None => return main_err("mmap failed") }
+    defer {
+        let _ = try { std.ReadMap.close(move map)?; true } catch { std.os.Errno { .. } => false }
+        ()
+    }
+    let all: [u8] = std.ReadMap.view_of(map)
+    let xb_opt: Option<Vec<u8>> = read_f32_file(args[4])
+    let xb: Vec<u8> = match move xb_opt { .Some(v) => move v, .None => return main_err("read x failed") }
+    let xbw: [u8] = xb.view_of()
+    if xbw.len != cols * 4u64 { return main_err("x size") }
+    let rb_opt: Option<Vec<u8>> = read_f32_file(args[5])
+    let rb: Vec<u8> = match move rb_opt { .Some(v) => move v, .None => return main_err("read ref failed") }
+    let rbw: [u8] = rb.view_of()
+    if rbw.len != rows * 4u64 { return main_err("ref size") }
+    let xv: Vec<f32> = Vec.with_capacity<f32>(cols)
+    for i in 0..cols { xv.push(f32_at(xbw, i * 4u64)) }
+    let x: [f32] = xv.view_of()
+    let yarr: [f32; 4096] = [0.0f32; 4096]
+    if kind == "Q5K" {
+        let need: u64 = rows * (cols / 256u64) * Q5K_BLOCK_BYTES
+        if offset > all.len || need > all.len - offset { return main_err("slice outside file") }
+        matvec_q5k_f32(all, offset, rows, cols, x, mut yarr)
+        let max_err: f32 = 0.0f32
+        let max_ref: f32 = 0.0f32
+        for r in 0..rows {
+            let rv: f32 = f32_at(rbw, r * 4u64)
+            let dv: f32 = std.f32.abs(yarr[r] - rv)
+            if dv > max_err { max_err = dv }
+            let ar: f32 = std.f32.abs(rv)
+            if ar > max_ref { max_ref = ar }
+        }
+        let out: str = "kind: Q5K\nrows: "
+        out.push_u64(rows)
+        out.push(" cols: ")
+        out.push_u64(cols)
+        out.push("\nmax_abs_err: $max_err\nmax_abs_ref: $max_ref\n")
+        try { std.sys.Stdio.write_out(out)?; 0u8 } catch { std.sys.IoError { .. } => main_err("write") }
+    } else if kind == "IQ2XXS" {
+        let need: u64 = rows * (cols / 256u64) * IQ2XXS_BLOCK_BYTES
+        if offset > all.len || need > all.len - offset { return main_err("slice outside file") }
+        matvec_iq2xxs_f32(all, offset, rows, cols, x, mut yarr)
+        let max_err: f32 = 0.0f32
+        let max_ref: f32 = 0.0f32
+        for r in 0..rows {
+            let rv: f32 = f32_at(rbw, r * 4u64)
+            let dv: f32 = std.f32.abs(yarr[r] - rv)
+            if dv > max_err { max_err = dv }
+            let ar: f32 = std.f32.abs(rv)
+            if ar > max_ref { max_ref = ar }
+        }
+        let out: str = "kind: IQ2XXS\nrows: "
+        out.push_u64(rows)
+        out.push(" cols: ")
+        out.push_u64(cols)
+        out.push("\nmax_abs_err: $max_err\nmax_abs_ref: $max_ref\n")
+        try { std.sys.Stdio.write_out(out)?; 0u8 } catch { std.sys.IoError { .. } => main_err("write") }
+    } else {
+        main_err("kind must be Q5K or IQ2XXS")
+    }
+}
