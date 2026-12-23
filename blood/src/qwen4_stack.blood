@@ -22,6 +22,39 @@ fn tensor_mt(m: bl.model.Model, all: [u8], name: str) -> (u64, u32) {
     }
 }
 
+fn dump_f32_slice(path: str, a: [f32], off: u64, n: u64) needs { std.sys.Fs } {
+    let b: Vec<u8> = Vec.with_capacity<u8>(n * 4u64)
+    for i in 0..n { b.push_u32_le(a[off + i].to_bits()) }
+    let _: bool = try {
+        std.sys.Fs.write_os(std.path.OsPath.from_str(path), b)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    ()
+}
+
+fn dump_f32(path: str, a: [f32], n: u64) needs { std.sys.Fs } {
+    dump_f32_slice(path, a, 0u64, n)
+}
+
+fn dump_f32_one(path: str, v: f32) needs { std.sys.Fs } {
+    let a: [f32; 1] = [v]
+    dump_f32(path, a, 1u64)
+}
+
+fn dump_ids(path: str, ids: [u64], n: u64) needs { std.sys.Fs } {
+    let b: Vec<u8> = Vec.with_capacity<u8>(n * 4u64)
+    for i in 0..n { b.push_u32_le(ids[i].to_u32()) }
+    let _: bool = try {
+        std.sys.Fs.write_os(std.path.OsPath.from_str(path), b)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    ()
+}
+
 fn rms_norm_plain(x: [f32], xoff: u64, n: u64, eps: f32, mut out: [f32], ooff: u64) {
     let ss: f64 = 0.0f64
     for i in 0..n {
@@ -65,24 +98,32 @@ fn mv_q80(m: bl.model.Model, all: [u8], name: str, rows: u64, cols: u64, q8: [i8
 
 /// Hyper-connection mixer: produces mixed[2048] and inject[4].
 /// Head mixer uses output_hc_* tensors with Q8_0 weights and no inject.
-fn hc_mix(m: bl.model.Model, all: [u8], il: u64, is_ffn: bool, is_head: bool, hc: Vec<f32>, mut mixed: Vec<f32>, mut inject: Vec<f32>) {
+fn hc_mix(m: bl.model.Model, all: [u8], il: u64, is_ffn: bool, is_head: bool, hc: Vec<f32>, mut mixed: Vec<f32>, mut inject: Vec<f32>, sdir: str)  needs { std.sys.Fs } {
+    let do_dump: bool = sdir.len > 0u64 && !is_head && (il == 1u64 || il == 2u64)
+    let stag: str = if is_ffn { "ffn" } else { "attn" }
     let norm_x: [f32; 8192] = [0.0f32; 8192]
     let hv: [f32] = hc.view_of()
     for s in 0..4u64 {
         rms_norm_plain(hv, s * 2048u64, 2048u64, EPS, mut norm_x, s * 2048u64)
     }
+    if do_dump { dump_f32("$sdir/l${il}_${stag}_norm.bin", norm_x, 8192u64) }
     let wname: str = if is_head { "output_hc_norm.weight" } else if is_ffn { "blk.$il.hc_ffn_norm.weight" } else { "blk.$il.hc_attn_norm.weight" }
     let dname: str = if is_head { "output_hc_down.weight" } else if is_ffn { "blk.$il.hc_ffn_down_inject.weight" } else { "blk.$il.hc_attn_down_inject.weight" }
     let uname: str = if is_head { "output_hc_up.weight" } else if is_ffn { "blk.$il.hc_ffn_up.weight" } else { "blk.$il.hc_attn_up.weight" }
     let (wn, _twn) = tensor_mt(m, all, wname)
     let hc_norm: [f32; 8192] = [0.0f32; 8192]
     for i in 0..8192u64 { hc_norm[i] = norm_x[i] * f32_at(all, wn + 4u64 * i) }
+    if do_dump { dump_f32("$sdir/l${il}_${stag}_hc_norm.bin", hc_norm, 8192u64) }
     let qd0: [f32; 256] = [0.0f32; 256]
     let q80: [i8; 8192] = [0i8; 8192]
     bl.qwen4kern.quant_q8_0(hc_norm, 0u64, 8192u64, mut qd0, mut q80)
     let lo_inject: [f32; 260] = [0.0f32; 260]
     mv_q80(m, all, dname, 260u64, 8192u64, q80, qd0, mut lo_inject)
     for h in 0..4u64 { inject[h] = lo_inject[256u64 + h] * 0.25f32 }
+    if do_dump {
+        let iv: [f32] = inject.view_of()
+        dump_f32("$sdir/l${il}_${stag}_hc_inject.bin", iv, 4u64)
+    }
     let lo: [f32; 256] = [0.0f32; 256]
     for i in 0..256u64 { lo[i] = bl.qwen4kern.silu(lo_inject[i] * 0.25f32) }
     let hc_gate: [f32; 8192] = [0.0f32; 8192]
@@ -98,12 +139,17 @@ fn hc_mix(m: bl.model.Model, all: [u8], il: u64, is_ffn: bool, is_head: bool, hc
         bl.qwen4kern.quant_q8_k(lo, 0u64, 256u64, mut qd1, mut q81, mut bs1)
         mv_q8k(m, all, uname, 8192u64, 256u64, q81, qd1, bs1, mut hc_gate)
     }
+    if do_dump { dump_f32("$sdir/l${il}_${stag}_hc_gate.bin", hc_gate, 8192u64) }
     for i in 0..2048u64 {
         let acc: f32 = 0.0f32
         for s in 0..4u64 {
             acc += hc_norm[s * 2048u64 + i] * bl.qwen4kern.sigmoid(hc_gate[s * 2048u64 + i])
         }
         mixed[i] = acc * 0.25f32
+    }
+    if do_dump {
+        let mv: [f32] = mixed.view_of()
+        dump_f32("$sdir/l${il}_${stag}_hc_mixed.bin", mv, 2048u64)
     }
 }
 
@@ -159,7 +205,8 @@ fn iq4nl_val(idx: u64) -> i32 {
 }
 
 /// PLE update at layer 1: adds gated value and dilated conv to all 4 streams.
-fn apply_ple(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, curtok: u64, ctx1: u64, ctx2: u64, mut ple_hist: Vec<f32>, mut hc: Vec<f32>) {
+fn apply_ple(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, curtok: u64, ctx1: u64, ctx2: u64, mut ple_hist: Vec<f32>, mut hc: Vec<f32>, sdir: str)  needs { std.sys.Fs } {
+    let do_dump: bool = sdir.len > 0u64
     let ple_ml0: u64 = 23703573157769u64
     let ple_ml1: u64 = 20109073645365u64
     let ple_ml2: u64 = 8052911324071u64
@@ -174,6 +221,7 @@ fn apply_ple(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, curtok: u6
         dequant_row_iq4nl(all2, ple_row_off, 4u64, mut tmp_row)
         for j in 0..128u64 { ple_emb[h * 128u64 + j] = tmp_row[j] }
     }
+    if do_dump { dump_f32("$sdir/l1_ple_embd.bin", ple_emb, 2048u64) }
     let emb_bf16: [u16; 2048] = [0u16; 2048]
     bl.qwen4kern.quant_bf16_row(ple_emb, 0u64, 2048u64, mut emb_bf16)
     let w_ple_key: u64 = tensor_mt(m, all, "blk.1.ple_key.weight").0
@@ -211,12 +259,14 @@ fn apply_ple(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, curtok: u6
         let sign: f32 = if sv > 0.0f32 { 1.0f32 } else if sv < 0.0f32 { -1.0f32 } else { 0.0f32 }
         ple_gate[st] = bl.qwen4kern.sigmoid(sign * mag)
     }
+    if do_dump { dump_f32("$sdir/l1_ple_gate.bin", ple_gate, 4u64) }
     let ple_gated: [f32; 8192] = [0.0f32; 8192]
     for st in 0..4u64 {
         for j in 0..2048u64 {
             ple_gated[st * 2048u64 + j] = ple_value[j] * ple_gate[st]
         }
     }
+    if do_dump { dump_f32("$sdir/l1_ple_gated.bin", ple_gated, 8192u64) }
     let ple_norm_conv: [f32; 8192] = [0.0f32; 8192]
     for st in 0..4u64 {
         rms_norm_plain(ple_gated, st * 2048u64, 2048u64, EPS, mut ple_norm_conv, st * 2048u64)
@@ -235,6 +285,7 @@ fn apply_ple(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, curtok: u6
             + w2 * ple_hist[6u64 * 8192u64 + c] + w3 * ple_norm_conv[c]
         ple_conv[c] = bl.qwen4kern.silu(v)
     }
+    if do_dump { dump_f32("$sdir/l1_ple_conv_out.bin", ple_conv, 8192u64) }
     for t in 0..8u64 {
         for c in 0..8192u64 {
             ple_hist[t * 8192u64 + c] = ple_hist[(t + 1u64) * 8192u64 + c]
@@ -250,7 +301,8 @@ fn apply_ple(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, curtok: u6
 }
 
 /// Recurrent attention (gated delta net) for one layer/token.
-fn run_recr_attn(m: bl.model.Model, all: [u8], il: u64, slot: u64, x: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut lin_out: Vec<f32>) {
+fn run_recr_attn(m: bl.model.Model, all: [u8], il: u64, slot: u64, x: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut lin_out: Vec<f32>, sdir: str)  needs { std.sys.Fs } {
+    let do_dump: bool = sdir.len > 0u64 && (il == 1u64 || il == 2u64)
     let xv: [f32] = x.view_of()
     let w_qkvz: str = "blk.$il.attn_qkv_gate.weight"
     let w_ba: str = "blk.$il.ssm_beta_alpha.weight"
@@ -260,22 +312,33 @@ fn run_recr_attn(m: bl.model.Model, all: [u8], il: u64, slot: u64, x: Vec<f32>, 
     bl.qwen4kern.quant_q8_k(xv, 0u64, 2048u64, mut qd2, mut q8k2, mut bs2)
     let qkvz: [f32; 12288] = [0.0f32; 12288]
     mv_q8k(m, all, w_qkvz, 12288u64, 2048u64, q8k2, qd2, bs2, mut qkvz)
+    if do_dump { dump_f32("$sdir/l${il}_qkvz.bin", qkvz, 12288u64) }
     let qd3: [f32; 64] = [0.0f32; 64]
     let q80_3: [i8; 2048] = [0i8; 2048]
     bl.qwen4kern.quant_q8_0(xv, 0u64, 2048u64, mut qd3, mut q80_3)
     let ba: [f32; 64] = [0.0f32; 64]
     mv_q80(m, all, w_ba, 64u64, 2048u64, q80_3, qd3, mut ba)
+    if do_dump { dump_f32("$sdir/l${il}_beta_alpha.bin", ba, 64u64) }
     let beta_raw: [f32; 32] = [0.0f32; 32]
     let alpha_raw: [f32; 32] = [0.0f32; 32]
     for h in 0..32u64 { beta_raw[h] = ba[h]; alpha_raw[h] = ba[32u64 + h] }
     let dt_w: u64 = tensor_mt(m, all, "blk.$il.ssm_dt.bias").0
     let a_w: u64 = tensor_mt(m, all, "blk.$il.ssm_a").0
     let beta_sig: [f32; 32] = [0.0f32; 32]
+    let a_sp: [f32; 32] = [0.0f32; 32]
     let gate: [f32; 32] = [0.0f32; 32]
     for h in 0..32u64 {
         beta_sig[h] = bl.qwen4kern.sigmoid(beta_raw[h])
         let sp: f32 = bl.qwen4kern.softplus(alpha_raw[h] + f32_at(all, dt_w + 4u64 * h))
+        a_sp[h] = sp
         gate[h] = sp * f32_at(all, a_w + 4u64 * h)
+    }
+    if do_dump {
+        dump_f32("$sdir/l${il}_beta.bin", beta_raw, 32u64)
+        dump_f32("$sdir/l${il}_alpha.bin", alpha_raw, 32u64)
+        dump_f32("$sdir/l${il}_beta_sigmoid.bin", beta_sig, 32u64)
+        dump_f32("$sdir/l${il}_a_softplus.bin", a_sp, 32u64)
+        dump_f32("$sdir/l${il}_gate.bin", gate, 32u64)
     }
     let w_conv: u64 = tensor_mt(m, all, "blk.$il.ssm_conv1d.weight").0
     let conv_raw: [f32; 8192] = [0.0f32; 8192]
@@ -289,6 +352,7 @@ fn run_recr_attn(m: bl.model.Model, all: [u8], il: u64, slot: u64, x: Vec<f32>, 
             + v2 * f32_at(all, w_conv + 4u64 * (c * 4u64 + 2u64))
             + qkvz[c] * f32_at(all, w_conv + 4u64 * (c * 4u64 + 3u64))
     }
+    if do_dump { dump_f32("$sdir/l${il}_conv_raw.bin", conv_raw, 8192u64) }
     for c in 0..8192u64 {
         conv_hist[cbase + c] = conv_hist[cbase + 8192u64 + c]
         conv_hist[cbase + 8192u64 + c] = conv_hist[cbase + 16384u64 + c]
@@ -296,11 +360,17 @@ fn run_recr_attn(m: bl.model.Model, all: [u8], il: u64, slot: u64, x: Vec<f32>, 
     }
     let conv_silu: [f32; 8192] = [0.0f32; 8192]
     for c in 0..8192u64 { conv_silu[c] = bl.qwen4kern.silu(conv_raw[c]) }
+    if do_dump { dump_f32("$sdir/l${il}_conv_silu.bin", conv_silu, 8192u64) }
     let q_conv: [f32; 2048] = [0.0f32; 2048]
     let k_conv: [f32; 2048] = [0.0f32; 2048]
     let v_conv: [f32; 4096] = [0.0f32; 4096]
     for i in 0..2048u64 { q_conv[i] = conv_silu[i]; k_conv[i] = conv_silu[2048u64 + i] }
     for i in 0..4096u64 { v_conv[i] = conv_silu[4096u64 + i] }
+    if do_dump {
+        dump_f32("$sdir/l${il}_q_conv.bin", q_conv, 2048u64)
+        dump_f32("$sdir/l${il}_k_conv.bin", k_conv, 2048u64)
+        dump_f32("$sdir/l${il}_v_conv.bin", v_conv, 4096u64)
+    }
     let q_norm: [f32; 2048] = [0.0f32; 2048]
     let k_norm: [f32; 2048] = [0.0f32; 2048]
     for h in 0..16u64 {
@@ -319,8 +389,16 @@ fn run_recr_attn(m: bl.model.Model, all: [u8], il: u64, slot: u64, x: Vec<f32>, 
             k_norm[h * 128u64 + j] = k_conv[h * 128u64 + j] * ik
         }
     }
+    if do_dump {
+        dump_f32("$sdir/l${il}_q_conv_predelta.bin", q_norm, 2048u64)
+        dump_f32("$sdir/l${il}_k_conv_predelta.bin", k_norm, 2048u64)
+    }
     let attn_out: [f32; 4096] = [0.0f32; 4096]
     let sbase_layer: u64 = slot * 524288u64
+    if do_dump {
+        let sv: [f32] = states.view_of()
+        dump_f32_slice("$sdir/l${il}_state_pre.bin", sv, sbase_layer, 524288u64)
+    }
     for h in 0..32u64 {
         let hk: u64 = h % 16u64
         let eg: f32 = std.f32.exp(gate[h])
@@ -352,7 +430,13 @@ fn run_recr_attn(m: bl.model.Model, all: [u8], il: u64, slot: u64, x: Vec<f32>, 
             attn_out[h * 128u64 + j] = sum * scale
         }
     }
+    if do_dump {
+        let sv: [f32] = states.view_of()
+        dump_f32_slice("$sdir/l${il}_new_state.bin", sv, sbase_layer, 524288u64)
+        dump_f32("$sdir/l${il}_attn_output.bin", attn_out, 4096u64)
+    }
     let ssm_norm_w: u64 = tensor_mt(m, all, "blk.$il.ssm_norm.weight").0
+    let gated_norm_plain: [f32; 4096] = [0.0f32; 4096]
     let final_out: [f32; 4096] = [0.0f32; 4096]
     for h in 0..32u64 {
         let ss: f64 = 0.0f64
@@ -364,10 +448,16 @@ fn run_recr_attn(m: bl.model.Model, all: [u8], il: u64, slot: u64, x: Vec<f32>, 
         let sc: f32 = 1.0f32 / std.f32.sqrt(mean + EPS)
         for j in 0..128u64 {
             let r: f32 = attn_out[h * 128u64 + j] * sc
+            gated_norm_plain[h * 128u64 + j] = r
             let wv: f32 = f32_at(all, ssm_norm_w + 4u64 * j)
             let zval: f32 = qkvz[8192u64 + h * 128u64 + j]
             final_out[h * 128u64 + j] = r * wv * bl.qwen4kern.sigmoid(zval)
         }
+    }
+    if do_dump {
+        dump_f32("$sdir/l${il}_gated_norm_plain.bin", gated_norm_plain, 4096u64)
+        dump_f32_slice("$sdir/l${il}_z.bin", qkvz, 8192u64, 4096u64)
+        dump_f32("$sdir/l${il}_final_output.bin", final_out, 4096u64)
     }
     let qd4: [f32; 16] = [0.0f32; 16]
     let q8k4: [i8; 4096] = [0i8; 4096]
@@ -375,6 +465,10 @@ fn run_recr_attn(m: bl.model.Model, all: [u8], il: u64, slot: u64, x: Vec<f32>, 
     bl.qwen4kern.quant_q8_k(final_out, 0u64, 4096u64, mut qd4, mut q8k4, mut bs4)
     let w_ssmout: str = "blk.$il.ssm_out.weight"
     mv_q8k(m, all, w_ssmout, 2048u64, 4096u64, q8k4, qd4, bs4, mut lin_out)
+    if do_dump {
+        let lv: [f32] = lin_out.view_of()
+        dump_f32("$sdir/l${il}_linear_attn_out.bin", lv, 2048u64)
+    }
 }
 
 /// IM-RoPE for text tokens: equivalent to NeoX rope on the first 64 dims.
@@ -552,11 +646,13 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
 }
 
 /// MoE + shared expert FFN for one layer/token.
-fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<f32>) {
+fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<f32>, sdir: str)  needs { std.sys.Fs } {
+    let do_dump: bool = sdir.len > 0u64 && (il == 1u64 || il == 2u64)
     let xv: [f32] = x.view_of()
     let w_ginp: u64 = tensor_mt(m, all, "blk.$il.ffn_gate_inp.weight").0
     let moe_logits: [f32; 256] = [0.0f32; 256]
     bl.qwen4kern.matvec_f32(all, w_ginp, 256u64, 2048u64, xv, mut moe_logits)
+    if do_dump { dump_f32("$sdir/l${il}_moe_logits.bin", moe_logits, 256u64) }
     let mx: f32 = moe_logits[0]
     for e in 0..256u64 { if moe_logits[e] > mx { mx = moe_logits[e] } }
     let probs: [f32; 256] = [0.0f32; 256]
@@ -567,6 +663,7 @@ fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<
         psum += ev
     }
     for e in 0..256u64 { probs[e] = probs[e] / psum }
+    if do_dump { dump_f32("$sdir/l${il}_moe_probs.bin", probs, 256u64) }
     let ids: [u64; 8] = [0u64; 8]
     let used: [u32; 256] = [0u32; 256]
     for k in 0..8u64 {
@@ -581,12 +678,19 @@ fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<
         used[best] = 1u32
         ids[k] = best
     }
+    if do_dump { dump_ids("$sdir/l${il}_moe_topk.bin", ids, 8u64) }
     let wsum: f32 = 0.0f32
     let wsel: [f32; 8] = [0.0f32; 8]
     for k in 0..8u64 { wsel[k] = probs[ids[k]]; wsum += wsel[k] }
     let wclamp: f32 = if wsum < 6.103515625e-5f32 { 6.103515625e-5f32 } else { wsum }
     let wnorm: [f32; 8] = [0.0f32; 8]
     for k in 0..8u64 { wnorm[k] = wsel[k] / wclamp }
+    if do_dump {
+        dump_f32("$sdir/l${il}_moe_weights.bin", wsel, 8u64)
+        dump_f32_one("$sdir/l${il}_moe_weights_sum.bin", wsum)
+        dump_f32_one("$sdir/l${il}_moe_weights_sum_clamped.bin", wclamp)
+        dump_f32("$sdir/l${il}_moe_weights_norm.bin", wnorm, 8u64)
+    }
     let qd_r: [f32; 8] = [0.0f32; 8]
     let q8_r: [i8; 2048] = [0i8; 2048]
     let bs_r: [i16; 128] = [0i16; 128]
@@ -595,6 +699,11 @@ fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<
     let w_up_exps: u64 = tensor_mt(m, all, "blk.$il.ffn_up_exps.weight").0
     let w_down_exps: u64 = tensor_mt(m, all, "blk.$il.ffn_down_exps.weight").0
     let moe_out: [f32; 2048] = [0.0f32; 2048]
+    let moe_gate_all: [f32; 4096] = [0.0f32; 4096]
+    let moe_up_all: [f32; 4096] = [0.0f32; 4096]
+    let moe_hid_all: [f32; 4096] = [0.0f32; 4096]
+    let moe_down_all: [f32; 16384] = [0.0f32; 16384]
+    let moe_weighted_all: [f32; 16384] = [0.0f32; 16384]
     for k in 0..8u64 {
         let e: u64 = ids[k]
         let g_out: [f32; 512] = [0.0f32; 512]
@@ -613,7 +722,12 @@ fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<
             bl.qwen4kern.matvec_iq2xxs_q8(all, w_up_exps + eb, 512u64, 2048u64, q8_r, qd_r, bs_r, mut u_out)
         }
         let hid: [f32; 512] = [0.0f32; 512]
-        for i in 0..512u64 { hid[i] = bl.qwen4kern.silu(g_out[i]) * u_out[i] }
+        for i in 0..512u64 {
+            moe_gate_all[k * 512u64 + i] = g_out[i]
+            moe_up_all[k * 512u64 + i] = u_out[i]
+            hid[i] = bl.qwen4kern.silu(g_out[i]) * u_out[i]
+            moe_hid_all[k * 512u64 + i] = hid[i]
+        }
         let qd_h: [f32; 2] = [0.0f32; 2]
         let q8_h: [i8; 512] = [0i8; 512]
         let bsh: [i16; 32] = [0i16; 32]
@@ -624,7 +738,19 @@ fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<
         } else {
             bl.qwen4kern.matvec_iq2xs_q8(all, w_down_exps + e * 303104u64, 2048u64, 512u64, q8_h, qd_h, bsh, mut down)
         }
-        for i in 0..2048u64 { moe_out[i] = moe_out[i] + wnorm[k] * down[i] }
+        for i in 0..2048u64 {
+            moe_down_all[k * 2048u64 + i] = down[i]
+            moe_weighted_all[k * 2048u64 + i] = wnorm[k] * down[i]
+            moe_out[i] = moe_out[i] + wnorm[k] * down[i]
+        }
+    }
+    if do_dump {
+        dump_f32("$sdir/l${il}_moe_gate.bin", moe_gate_all, 4096u64)
+        dump_f32("$sdir/l${il}_moe_up.bin", moe_up_all, 4096u64)
+        dump_f32("$sdir/l${il}_moe_hid.bin", moe_hid_all, 4096u64)
+        dump_f32("$sdir/l${il}_moe_down.bin", moe_down_all, 16384u64)
+        dump_f32("$sdir/l${il}_moe_weighted.bin", moe_weighted_all, 16384u64)
+        dump_f32("$sdir/l${il}_moe_out.bin", moe_out, 2048u64)
     }
     let sg: [f32; 512] = [0.0f32; 512]
     let su: [f32; 512] = [0.0f32; 512]
@@ -632,6 +758,11 @@ fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<
     mv_q8k(m, all, "blk.$il.ffn_up_shexp.weight", 512u64, 2048u64, q8_r, qd_r, bs_r, mut su)
     let shid: [f32; 512] = [0.0f32; 512]
     for i in 0..512u64 { shid[i] = bl.qwen4kern.silu(sg[i]) * su[i] }
+    if do_dump {
+        dump_f32("$sdir/l${il}_ffn_gate.bin", sg, 512u64)
+        dump_f32("$sdir/l${il}_ffn_up.bin", su, 512u64)
+        dump_f32("$sdir/l${il}_ffn_swiglu.bin", shid, 512u64)
+    }
     let qd_sh: [f32; 2] = [0.0f32; 2]
     let q8_sh: [i8; 512] = [0i8; 512]
     let bshs: [i16; 32] = [0i16; 32]
@@ -641,7 +772,19 @@ fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<
     let w_sginp: u64 = tensor_mt(m, all, "blk.$il.ffn_gate_inp_shexp.weight").0
     let sgate: f32 = bl.qwen4kern.dot_row_f32(all, w_sginp, 2048u64, xv, 0u64)
     let ssig: f32 = bl.qwen4kern.sigmoid(sgate)
-    for i in 0..2048u64 { ffn_out[i] = moe_out[i] + ffn_shexp[i] * ssig }
+    let shexp_gated: [f32; 2048] = [0.0f32; 2048]
+    for i in 0..2048u64 {
+        shexp_gated[i] = ffn_shexp[i] * ssig
+        ffn_out[i] = moe_out[i] + shexp_gated[i]
+    }
+    if do_dump {
+        dump_f32("$sdir/l${il}_ffn_shexp.bin", ffn_shexp, 2048u64)
+        dump_f32_one("$sdir/l${il}_shared_expert_gate.bin", sgate)
+        dump_f32_one("$sdir/l${il}_shared_expert_gate_sigmoid.bin", ssig)
+        dump_f32("$sdir/l${il}_ffn_shexp_gated.bin", shexp_gated, 2048u64)
+        let fv: [f32] = ffn_out.view_of()
+        dump_f32("$sdir/l${il}_ffn_out.bin", fv, 2048u64)
+    }
 }
 
 fn load_f32(path: str) -> Vec<f32> needs { std.sys.Fs } {
@@ -666,27 +809,35 @@ fn max_diff_file(path: str, a: [f32], n: u64) -> f32 needs { std.sys.Fs } {
     mx
 }
 
-fn process_layer(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, il: u64, pos: u64, curtok: u64, ctx1: u64, ctx2: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, dump: bool, dumpdir: str, tokstep: u64, mut ad: [f32; 40]) -> f32 needs { std.sys.Fs } {
+fn process_layer(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, il: u64, pos: u64, curtok: u64, ctx1: u64, ctx2: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, dump: bool, dumpdir: str, sdir: str, tokstep: u64, mut ad: [f32; 40]) -> f32 needs { std.sys.Fs } {
     if il == 1u64 {
-        apply_ple(m, all, all2, ple_base, curtok, ctx1, ctx2, mut ple_hist, mut res)
+        apply_ple(m, all, all2, ple_base, curtok, ctx1, ctx2, mut ple_hist, mut res, sdir)
     }
     let hc_mixed: Vec<f32> = Vec.filled<f32>(2048u64, 0.0f32)
     let inject: Vec<f32> = Vec.filled<f32>(4u64, 0.0f32)
-    hc_mix(m, all, il, false, false, res, mut hc_mixed, mut inject)
+    hc_mix(m, all, il, false, false, res, mut hc_mixed, mut inject, sdir)
     let lin_out: Vec<f32> = Vec.filled<f32>(2048u64, 0.0f32)
     if (il % 4u64) == 3u64 {
-        run_full_attn(m, all, il, pos, hc_mixed, mut kv_k, mut kv_v, mut lin_out, dump, dumpdir, tokstep, mut ad)
+        run_full_attn(m, all, il, pos, hc_mixed, mut kv_k, mut kv_v, mut lin_out, dump && sdir.len == 0u64, dumpdir, tokstep, mut ad)
     } else {
         let slot: u64 = il - il / 4u64
-        run_recr_attn(m, all, il, slot, hc_mixed, mut states, mut conv_hist, mut lin_out)
+        run_recr_attn(m, all, il, slot, hc_mixed, mut states, mut conv_hist, mut lin_out, sdir)
     }
     hc_combine(mut res, lin_out, inject)
+    if sdir.len > 0u64 && (il == 1u64 || il == 2u64) {
+        let rv: [f32] = res.view_of()
+        dump_f32("$sdir/l${il}_hc_combine_attn.bin", rv, 8192u64)
+    }
     let ffn_mixed: Vec<f32> = Vec.filled<f32>(2048u64, 0.0f32)
     let inject_f: Vec<f32> = Vec.filled<f32>(4u64, 0.0f32)
-    hc_mix(m, all, il, true, false, res, mut ffn_mixed, mut inject_f)
+    hc_mix(m, all, il, true, false, res, mut ffn_mixed, mut inject_f, sdir)
     let ffn_out: Vec<f32> = Vec.filled<f32>(2048u64, 0.0f32)
-    run_ffn(m, all, il, ffn_mixed, mut ffn_out)
+    run_ffn(m, all, il, ffn_mixed, mut ffn_out, sdir)
     hc_combine(mut res, ffn_out, inject_f)
+    if sdir.len > 0u64 && (il == 1u64 || il == 2u64) {
+        let rv: [f32] = res.view_of()
+        dump_f32("$sdir/l${il}_l_last.bin", rv, 8192u64)
+    }
     if dump {
         let rv: [f32] = res.view_of()
         let rp: str = "$dumpdir/t$tokstep/l_last-$il.bin"
@@ -695,19 +846,19 @@ fn process_layer(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, il: u6
     0.0f32
 }
 
-fn run_token(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, row_bytes: u64, tok: u64, pos: u64, ctx1: u64, ctx2: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut logits: Vec<f32>, dump: bool, dumpdir: str, tokstep: u64, mut layer_diffs: [f32; 80], mut ad: [f32; 40]) needs { std.sys.Fs } {
+fn run_token(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, row_bytes: u64, tok: u64, pos: u64, ctx1: u64, ctx2: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut logits: Vec<f32>, dump: bool, dumpdir: str, sdir: str, tokstep: u64, mut layer_diffs: [f32; 80], mut ad: [f32; 40]) needs { std.sys.Fs } {
     let emb: [f32; 2048] = [0.0f32; 2048]
     dequant_row_iq4nl(all, m.tabs[ti] + tok * row_bytes, 64u64, mut emb)
     for s in 0..4u64 {
         for i in 0..2048u64 { res[s * 2048u64 + i] = emb[i] }
     }
     for il in 0..40u64 {
-        let e: f32 = process_layer(m, all, all2, ple_base, il, pos, tok, ctx1, ctx2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, dump, dumpdir, tokstep, mut ad)
+        let e: f32 = process_layer(m, all, all2, ple_base, il, pos, tok, ctx1, ctx2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, dump, dumpdir, sdir, tokstep, mut ad)
         if dump { layer_diffs[tokstep * 40u64 + il] = e }
     }
     let result_norm: Vec<f32> = Vec.filled<f32>(2048u64, 0.0f32)
     let dummy_inj: Vec<f32> = Vec.filled<f32>(4u64, 0.0f32)
-    hc_mix(m, all, 0u64, false, true, res, mut result_norm, mut dummy_inj)
+    hc_mix(m, all, 0u64, false, true, res, mut result_norm, mut dummy_inj, "")
     let rv: [f32] = result_norm.view_of()
     let qd: [f32; 8] = [0.0f32; 8]
     let q8: [i8; 2048] = [0i8; 2048]
@@ -859,6 +1010,10 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let res: Vec<f32> = Vec.filled<f32>(8192u64, 0.0f32)
     let logits: Vec<f32> = Vec.filled<f32>(nv, 0.0f32)
     let eos: u64 = 248044u64
+    let stage_base: str = match std.sys.Env.var("Q4_STAGE_DIR") {
+        .Some(v) => v,
+        .None => "",
+    }
     let out: str = ""
     if mode == "LAYERS" {
         let ldiffs: [f32; 80] = [0.0f32; 80]
@@ -867,7 +1022,8 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         for step in 0..2u64 {
             let curtok: u64 = tids[step]
             let c1: u64 = if step == 0u64 { eos } else { tids[0] }
-            run_token(m, all, all2, ple_base, ti, row_bytes, curtok, step, c1, eos, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, true, prefix, step, mut ldiffs, mut ad0)
+            let sdir: str = if stage_base.len > 0u64 { "$stage_base/t$step" } else { "" }
+            run_token(m, all, all2, ple_base, ti, row_bytes, curtok, step, c1, eos, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, true, prefix, sdir, step, mut ldiffs, mut ad0)
         }
         out.push("layer_max_abs_hidden_diff token0 token1 max\n")
         let first_bad: i32 = -1i32
@@ -886,7 +1042,7 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         for step in 0..2u64 {
             let curtok: u64 = tids[step]
             let c1: u64 = if step == 0u64 { eos } else { tids[0] }
-            run_token(m, all, all2, ple_base, ti, row_bytes, curtok, step, c1, eos, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, true, prefix, step, mut ldiffs, mut ad)
+            run_token(m, all, all2, ple_base, ti, row_bytes, curtok, step, c1, eos, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, true, prefix, "", step, mut ldiffs, mut ad)
         }
         let names: [str; 15] = ["input_hc_mixed", "q_proj", "k_proj", "v_proj", "q_norm", "k_norm", "q_rope", "k_rope", "kq_raw", "softmax_probs", "softmax_denom", "value_sum", "gate_sigmoid", "attn_gated", "attn_output"]
         out.push("attn3_stage_error token0 token1\n")
@@ -913,7 +1069,7 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         let tok: u64 = ids64[i]
         let c1: u64 = if i == 0u64 { eos } else { ids64[i - 1u64] }
         let c2: u64 = if i < 2u64 { eos } else { ids64[i - 2u64] }
-        run_token(m, all, all2, ple_base, ti, row_bytes, tok, i, c1, c2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, false, prefix, 0u64, mut ldummy, mut adummy)
+        run_token(m, all, all2, ple_base, ti, row_bytes, tok, i, c1, c2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, false, prefix, "", 0u64, mut ldummy, mut adummy)
     }
     let lv: [f32] = logits.view_of()
     let b_ids: [i32; 5] = [0i32; 5]
@@ -941,7 +1097,7 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         for step in 1..decode_steps + 1u64 {
             let tok: u64 = gen[step - 1u64]
             let prev2: u64 = if step == 1u64 { ids64[np - 1u64] } else { gen[step - 2u64] }
-            run_token(m, all, all2, ple_base, ti, row_bytes, tok, np + step - 1u64, gen[step - 1u64], prev2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, false, prefix, 0u64, mut ldummy, mut adummy)
+            run_token(m, all, all2, ple_base, ti, row_bytes, tok, np + step - 1u64, gen[step - 1u64], prev2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, false, prefix, "", 0u64, mut ldummy, mut adummy)
             let gv: [f32] = logits.view_of()
             let g_ids: [i32; 5] = [0i32; 5]
             let g_vals: [f32; 5] = [0.0f32; 5]
