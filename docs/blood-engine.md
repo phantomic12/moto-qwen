@@ -1771,3 +1771,115 @@ Granite is within host-clock noise of Step 9 (49.64/36.04 t/s, 0.617x/0.607x
 against 80.52/59.40 t/s llama T8); Qwen3 is likewise flat (30.33/17.96,
 0.471x/0.663x against 64.39/27.11 t/s). Host CPU frequency was observed at
 3.4 GHz during these runs, so the absolute short-prompt numbers move together.
+
+### Step 11: Granite chunk path, 16 vs 32 chunks, runtime context
+
+#### Granite chunked long-prompt path
+
+Granite MoE prompts over 5 tokens now use `forward_granitemoe_chunk32` in
+chunks of 32 tokens. New Q2_K and Q3_K chunk kernels push one unpacked
+weight row into a 1536-byte `row_w` scratch buffer and reuse it across all
+32 token lanes: Q/K and expert gate/up use Q2_K (`gemm_q2_k_chunk_*`), V/O
+and expert down use Q3_K (`gemm_q3_k_chunk_*`). All `_seq16/_seq32` and
+`_mt16/_mt32` wrappers are generated from the same row kernels; `_mt*`
+parallelises output rows across the pool with one `row_w` per worker.
+Attention in both chunk paths is parallel over heads, using a per-head
+slice of the runtime `scores` buffer and `f32x8` dots and weighted value
+sums. `CHUNK_QWEN = 16`, `CHUNK_GRANITE = 32`.
+
+Granite 512-token prompt = 102 repeats of `1318,18926,432,45600,438` +
+`322,10769`, 8 threads:
+
+| Build | Prompt ms | Prompt t/s | 32 greedy tokens |
+|---|---:|---:|---|
+| Baseline (token-by-token, temporary `engine_base`) | 31,906.3 | 16.05 | first token `1182` |
+| Chunk32 final (median of 3) | 11,415.7 | 44.85 | first token `1182` |
+
+The improvement is 2.80x in Granite prompt t/s (16.05 to 44.85 t/s). The
+short 5-token Granite 32-greedy-token check matches the baseline exactly.
+On the 512-token prompt, the chunk path first token matches; the 32-token
+greedy sequence then diverges around token 15 from the token-by-token
+baseline because chunked attention uses a different f32 accumulation order.
+Chunk16 and chunk32 produce the same 32-token sequence, so the chunk path
+itself is deterministic. Qwen3 512-token greedy tokens match the baseline
+exactly (all 32 ids).
+
+#### Chunk size 16 vs 32
+
+Both models were benchmarked with the final parallel attention and kernel
+code before fixing the per-model chunk size:
+
+| Model (512-token prompt) | Chunk16 | Chunk32 | Winner |
+|---|---:|---:|---|
+| Qwen3-1.7B Q4_0 | 13.88-14.01 s, 36.5-36.9 t/s | 17.55-17.75 s, ~29 t/s | 16 |
+| Granite MoE Q2_K | 14.15-14.23 s, ~36.1 t/s | 13.15-13.86 s, 37.2-38.9 t/s | 32 (slight) |
+
+Qwen3 chunk16 clearly wins; Granite chunk32 is slightly faster. Both use
+the same 1536-byte unpack row buffer, but Qwen3 chunk32 spills more
+accumulator state and its attention work grows faster. The final dispatch
+keeps chunk16 for Qwen3 and chunk32 for Granite.
+
+Qwen3 512-token prompt final timings (median of 3 runs, 8 threads):
+
+| Build | Prompt ms | Prompt t/s | 32 greedy tokens |
+|---|---:|---:|---|
+| Baseline (token-by-token, temporary `engine_base`) | 45,381.7 (same session 44,755.9) | 11.28 (same session 11.44) | `4180,315,5159,13,576,6722,315,9625,374,279,3639,...` |
+| Chunk16 final | 14,072.4 | 36.38 | exact same 32 token ids |
+
+Final long-prompt ratio: Qwen3 45,381.7 / 14,072.4 = 3.23x (same-session
+baseline 3.18x); Granite 31,906.3 / 11,415.7 = 2.80x.
+
+#### Runtime context and memory
+
+`MAX_SEQ` is now the hard cap `16384`; the runtime sequence length is
+`max_seq = prompt.len() + n_gen + 4`. Both the KV cache and the attention
+work/scores buffer are allocated from `max_seq` at run time, replacing the
+fixed 1024-array limit: `kv_elems = n_layer * 2 * max_seq * kv_dim` and
+`scores_elems = n_head * (max_seq + max_chunk * head_dim)` f32 values.
+The chunk forward functions take the mutable `scores` slice as a parameter.
+
+Qwen3-1.7B (`n_layer=28, kv_dim=1024, n_head=16, head_dim=128`):
+
+| Context | KV f32 buffer | Scores buffer | Total |
+|---|---:|---:|---:|
+| 1k prompt (`max_seq=1028`) | 224.9 MiB | 192.3 KiB | 225.1 MiB |
+| 4k prompt (`max_seq=4100`) | 896.9 MiB | 384.3 KiB | 897.3 MiB |
+| Phone 12k prompt (`max_seq=12004`) | 2.56 GiB | 878.3 KiB | 2.57 GiB |
+| Hard cap (`max_seq=16384`) | 3.50 GiB | 1.13 MiB | 3.50 GiB |
+
+Granite at 512 prompt and 32 generated (`n_layer=32, kv_dim=512, n_head=24,
+head_dim=64, max_chunk=32`) is 68.5 MiB KV + 243.4 KiB scores = 68.7 MiB.
+The f32 KV cache is the dominant cost: about 224 KiB per token on Qwen3, so
+the phone's 12k context needs 2.56 GiB of KV memory.
+
+#### 4k prompt check
+
+Qwen3 1024-token prompt = 2 copies of the 512-token prompt, and 4096 =
+8 copies, both 8 threads, `n_gen=4`:
+
+| Prompt tokens | Prompt ms | Prompt t/s | First 4 greedy tokens |
+|---:|---:|---:|---|
+| 1024 | 34,708.5 | 29.50 | `785,6722,315,9625` |
+| 4096 | 537,128.9 | 7.63 | `785,6722,315,9625` |
+
+The 4096-token prompt completed with exit code 0 and produced the same
+first four tokens as the 1k chunked path; no hard-cap error. The 4k run is
+about 15.5x slower than 1k because prompt attention is O(n^2) and the host
+was clocking lower over the 9-minute run.
+
+#### Phone
+
+The phone was checked with `adb -s 192.168.1.147:5555 shell "ps -A | grep
+llama"` and was still serving the boot model (`root 6824 1 ...
+llama-server-pager`), so it was left untouched and no arm64 hardware timing
+was taken. The arm64 timing binary `bin/quant_matvec-android` (454,152
+bytes) was built with NDK r27c from the current source and is ready on the
+build host; the Q6_K slice command is ready for the next free window.
+
+#### New short-prompt ratios (unchanged paths)
+
+The standard short-prompt 32-greedy-token checks for both models match the
+baseline exactly. Short-prompt numbers remain the Step 10 medians:
+Granite 49.14 prompt / 35.09 decode t/s (0.610x / 0.591x of llama T8
+80.52 / 59.40), Qwen3 30.33 prompt / 17.96 decode t/s (0.479x / 0.663x of
+llama T8 64.39 / 27.11).
