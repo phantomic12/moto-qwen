@@ -259,3 +259,107 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         std.sys.IoError { .. } => main_err("stdout write failed"),
     }
 }
+
+/// Dequantize `blocks` contiguous IQ1_S blocks into `out` (blocks * 256 f32).
+@overflow(wrap)
+pub fn dequant_blocks(iq: [u8], abs_off: u64, blocks: u64, mut out: [f32])
+    requires abs_off + blocks * IQ1S_BLOCK_BYTES <= iq.len && blocks * 256u64 <= out.len {
+    for bi in 0..blocks {
+        let blk: u64 = abs_off + bi * IQ1S_BLOCK_BYTES
+        let d: f32 = std.f16.from_bits(std.bytes.load_u16_le(iq, blk)).to_f32()
+        let qs_off: u64 = blk + 2u64
+        let qh_off: u64 = blk + 34u64
+        for ib in 0..8u64 {
+            let qh: u32 = std.bytes.load_u16_le(iq, qh_off + 2u64 * ib).to_u32()
+            let dl: f32 = d * (2.0f32 * ((qh >> 12u32) & 7u32).to_f32() + 1.0f32)
+            let delta: f32 = if (qh & 0x8000u32) != 0u32 { -IQ1S_DELTA } else { IQ1S_DELTA }
+            let q4: u32 = std.bytes.load_u32_le(iq, qs_off + 4u64 * ib)
+            for l in 0..4u64 {
+                let idx: u64 = (((q4 >> (8u32 * l.to_u32())) & 0xFFu32) | (((qh >> (3u32 * l.to_u32())) & 7u32) << 8u32)).to_u64()
+                let g: u64 = GRID[idx]
+                for j in 0..8u64 {
+                    let gv: i32 = ((g >> (8u64 * j)) & 0xFFu64).to_i32()
+                    let gs: i8 = gv.to_i8()
+                    out[bi * 256u64 + ib * 32u64 + l * 8u64 + j] = dl * (gs.to_f32() + delta)
+                }
+            }
+        }
+    }
+}
+
+/// IQ1_S x q8_K dot with bsum16 (16 i16 per 256-block) from quant_q8_k.
+@overflow(wrap)
+pub fn dot_row_bsum16(
+    iq: [u8], q8i: [i8], qd: [f32], bsum16: [i16], row_off: u64, blocks: u64,
+) -> f32 {
+    let sumf: f32 = 0.0f32
+    let zero = std.simd.i32x8.splat(0i32)
+    let ones = std.simd.u8x32.splat(1u8)
+    let wbuf: [u8; 32] = [0u8; 32]
+    let bsblk: [i32; 8] = [0i32; 8]
+    for bi in 0..blocks {
+        let blkq: [u8] = iq[row_off + bi * IQ1S_BLOCK_BYTES .. row_off + bi * IQ1S_BLOCK_BYTES + 50u64]
+        let qs: [u8] = blkq[2u64..34u64]
+        let qh: [u8] = blkq[34u64..50u64]
+        let q8b: u64 = bi * 256u64
+        let q8blk: [i8] = q8i[q8b..q8b + 256u64]
+        for ib in 0..8u64 {
+            bsblk[ib] = bsum16[bi * 16u64 + 2u64 * ib].to_i32() + bsum16[bi * 16u64 + 2u64 * ib + 1u64].to_i32()
+        }
+        let sumi = zero
+        let bsum_ls: i32 = 0i32
+        let sumi1: i32 = 0i32
+        for ib in 0..8u64 {
+            let (p, bcorr, dcorr) = ib_maddubs(blkq, qs, qh, q8blk, 0u64, bsblk, ib, mut wbuf, ones)
+            sumi = std.simd.i32x8.wrapping_add(sumi, p)
+            bsum_ls += bcorr
+            sumi1 += dcorr
+        }
+        let isum: i32 = std.simd.i32x8.reduce_add(sumi) - bsum_ls
+        let d: f32 = std.f16.from_bits(std.bytes.load_u16_le(blkq, 0u64)).to_f32()
+        sumf += d * qd[bi] * (isum.to_f32() + IQ1S_DELTA * sumi1.to_f32())
+    }
+    sumf
+}
+
+@overflow(wrap)
+pub fn dot_row_bsum16_tok(
+    iq: [u8], q8i: [i8], qd: [f32], bsum16: [i16], row_off: u64, blocks: u64, tok: u64,
+) -> f32 {
+    let qlen: u64 = blocks * 256u64
+    let blen: u64 = blocks * 16u64
+    let q8t: [i8] = q8i[tok * qlen .. tok * qlen + qlen]
+    let qdt: [f32] = qd[tok * blocks .. tok * blocks + blocks]
+    let bst: [i16] = bsum16[tok * blen .. tok * blen + blen]
+    dot_row_bsum16(iq, q8t, qdt, bst, row_off, blocks)
+}
+
+/// Chunk16 block GEMM for IQ1_S x q8_K, same shape as gemm_q4_0_16:
+/// output y[row * 16 + tok].
+pub fn gemm_iq1s_16_mt(
+    iq: [u8], abs_off: u64, rows: u64, blocks: u64,
+    q8i: [i8], qd: [f32], bsum16: [i16], mut y: [f32],
+) needs { std.tasks.Tasks }
+    requires abs_off + rows * blocks * IQ1S_BLOCK_BYTES <= iq.len && 16u64 * blocks * 256u64 <= q8i.len && 16u64 * blocks <= qd.len && 16u64 * blocks * 16u64 <= bsum16.len && rows * 16u64 <= y.len {
+    let rb: u64 = blocks * IQ1S_BLOCK_BYTES
+    std.tasks.par_for_chunks_mut<f32>(mut y, 256u64, |ci: u64, mut ch: [f32]| -> () {
+        let r0: u64 = ci * 16u64
+        let nr: u64 = ch.len / 16u64
+        for rr in 0..nr {
+            let r: u64 = r0 + rr
+            if r < rows {
+                let row_off: u64 = abs_off + r * rb
+                for t in 0..16u64 {
+                    ch[rr * 16u64 + t] = dot_row_bsum16_tok(iq, q8i, qd, bsum16, row_off, blocks, t)
+                }
+            }
+        }
+    })
+}
+
+pub fn gemm_iq1s_16_row(
+    iq: [u8], row_off: u64, blocks: u64,
+    q8i: [i8], qd: [f32], bsum16: [i16], tok: u64,
+) -> f32 {
+    dot_row_bsum16_tok(iq, q8i, qd, bsum16, row_off, blocks, tok)
+}

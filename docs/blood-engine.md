@@ -1965,3 +1965,27 @@ Short-prompt ratios remain the Step 10 medians (unchanged batch paths): Granite 
 - Command: `BLOOD_THREADS=4 /data/local/tmp/engine-android2 /data/local/tmp/models/Qwen3-1.7B-Q4_0.gguf <P512> 8` (shared-phone).
 - Result: prefill 512 tokens 34,057.6 ms = 15.03 t/s; decode 7 tokens 1,061.1 ms = 6.60 t/s; peak RSS 1,073,568 kB (~1.049 GB); gen ids `4180,315,5159,13,576,6722,315,9625` (matches host prefix). Pager still PID 6824 after the run; MemAvailable 2,567,056 kB.
 - Host comparison (8 threads, same binary/model): prefill 512 tokens 21,904.6 ms = 23.37 t/s (profiled n_gen2 run 21,566.2 ms = 23.74 t/s); decode 31 tokens 5,369.0 ms = 5.77 t/s (profiled decode 1 token 5.91 t/s); peak host RSS 1,078,348 kB. Phone prefill is ~0.64x host prefill; phone decode was 6.60 t/s vs host 5.77-5.91 t/s in these shared runs (different n_gen and device noise).
+
+## q8_0 block-scale kernel speedup and IQ1_S support (2026-12-23)
+
+### q8_0 KV block-scale math once per block
+- Qwen K dot in `attention_chunk_q8_fma` and `attention_chunk_q8_online` now accumulates the int8 K dot in f32 lanes per 32-value block, then applies the block scale once (`acc += dot_block * scale`). V loads raw int8 values and multiplies by `weight * block_scale` once per block/token. The scalar batch/decode path keeps the old per-value arithmetic so P5 stays exact.
+- P5 32/32 ids match f32 KV: `12095,13,576,6722,315,279,3639,4180,374,6515,11,422,727,13,576,6722,315,279,3639,15072,374,7148,13,576,6722,315,279,3639,4180,315,5159,374`.
+- Q512 32/32 ids match f32 KV (`4180,315,5159,13,576,6722,315,9625,374,279,3639` repeated). Prompt 18,210.4 ms / 28.12 t/s (was 21,904.6 ms / 23.37 t/s; f32 baseline 18,233.3 ms / 28.08 t/s).
+- Q1k prompt 1,022 tokens: 37,489.9 ms / 27.26 t/s (was 42,301.1 ms / 24.16 t/s). It is still below f32 KV: f32 baseline 31,827.6 ms / 32.17 t/s, so q8 is +5,662 ms (+17.8%) and -4.91 t/s (-15.3%).
+
+### IQ1_S dequant, matvec and chunk16 kernels
+- Added `dequant_blocks` / `dequant_row_iq1s` (grid table, `2*ls+1` scale, `delta = +/-0.125`, sign bit 0x8000), `dot_row_bsum16`, and `gemm_iq1s_16_mt` (chunk16 output layout `y[row*16+tok]`, same shape as `gemm_q4_0_16`) plus `matvec_iq1s_q8_mt` in `blood/src/iq1s_matvec.blood` and `blood/src/kern.blood`.
+- Dequant reference harness `blood/ref/iq1s_dequant_ref.c` calls llama.cpp `dequantize_row_iq1_s`. On the first 8 blocks (2048 values) of shard 1 tensor 459 (`blk.0.ffn_gate_exps.weight`, offset 359,859,296), max abs error = 0.0 (bit-exact, grid and signs included).
+- Host bench `iq1s_hostbench` (512 rows x 8 blocks = 512x2048 slice, 8 threads, existing q8_K bytes):
+  - small matvec: 68,817 ns / matvec, 2.98 GB/s, max abs err 2.384e-7.
+  - chunk16 matvec: 773,621 ns / 16-token pass, 48,351 ns / token, max abs err 2.384e-7.
+
+### Tiny IQ1_S MoE host demo
+- `blood/ref/tiny_moe_iq1s.py`: 2 layers, 4 experts, top-2 routing, hidden 32, vocab 32, f32 router/RMS norm/head; expert rows are real 50-byte IQ1_S blocks and real Q4_0 blocks made from the same dequantized floats; routed expert slices are streamed with seek/read from per-layer files. Expert file size per layer: IQ1_S 19,200 B, Q4_0 6,912 B.
+- 128-token prompt, seed 12345: IQ1_S first 8 tokens `19,21,19,21,19,21,19,21`; Q4_0 first 8 tokens `19,21,19,21,19,21,19,21`; same = true. The demo is token-wise routing only (no attention, tokenizer or GGUF architecture).
+
+### Still needed for Blood to serve Qwen4-35B-A3B IQ1_S on the phone
+- Qwen4 architecture binding in `bl.model`/engine: Qwen4 metadata/roles, engram (11.52 GB), expert tensors per layer, tokenizer paths, and shard 1/2 model loading.
+- Wire IQ1_S dispatch (`dequant_row_iq1s`, `matvec_iq1s_q8_mt`, `gemm_iq1s_16_mt`) into the real mixed-tensor forward and chunk path for prompts >8 tokens, including router/top-8, expert pager streaming and engram cache.
+- Rebuild/test the full path on host and then shared phone against llama.cpp token parity and measured prefill/decode memory.

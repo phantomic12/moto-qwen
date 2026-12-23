@@ -179,6 +179,10 @@ fn kv_q8_load8(kvq: [i8], kvs: [f32], idx: u64, mut out: [f32]) {
     for j in 0..8u64 { out[j] = kvq[idx + j].to_f32() * d }
 }
 
+fn kv_q8_load8_raw(kvq: [i8], idx: u64, mut out: [f32]) {
+    for j in 0..8u64 { out[j] = kvq[idx + j].to_f32() }
+}
+
 fn attention_chunk_q8_fma(
     q: [f32], kvq: [i8], kvsc: [f32], mut ao: [f32], mut scores: [f32], scale: f32,
     il: u64, pos0: u64, n_tok: u64, max_seq: u64,
@@ -212,12 +216,14 @@ fn attention_chunk_q8_fma(
                     let idx0: u64 = kb + blk * 32u64
                     let bi: u64 = idx0 / 32u64
                     let d: f32 = kvsc[bi]
+                    let dotb = std.simd.f32x8.splat(0.0f32)
                     for j in 0..32u64 {
                         let i: u64 = blk * 32u64 + j
                         let qv = std.simd.f32x8.load_slice(qtile, i * 8u64)
-                        let kvv = std.simd.f32x8.splat(kvq[idx0 + j].to_f32() * d)
-                        acc = std.simd.f32x8.fma(qv, kvv, acc)
+                        let kvv = std.simd.f32x8.splat(kvq[idx0 + j].to_f32())
+                        dotb = std.simd.f32x8.fma(qv, kvv, dotb)
                     }
+                    acc = std.simd.f32x8.fma(dotb, std.simd.f32x8.splat(d), acc)
                 }
                 let av: [f32; 8] = std.simd.f32x8.to_array(acc)
                 for l in 0..qn {
@@ -246,16 +252,29 @@ fn attention_chunk_q8_fma(
                     scores[sb + u] = scores[sb + u] / ssum
                 }
                 let vtmp: [f32; 8] = [0.0f32; 8]
-                for k in 0..hc8 {
-                    let acc = std.simd.f32x8.splat(0.0f32)
+                for blk in 0..hb {
+                    let ablk: u64 = ab + blk * 32u64
+                    let a0 = std.simd.f32x8.splat(0.0f32)
+                    let a1 = std.simd.f32x8.splat(0.0f32)
+                    let a2 = std.simd.f32x8.splat(0.0f32)
+                    let a3 = std.simd.f32x8.splat(0.0f32)
                     for u in 0..(kpos + 1u64) {
-                        let vb: u64 = ((il * 2u64 + 1u64) * max_seq + u) * kv_dim + hk * head_dim
-                        kv_q8_load8(kvq, kvsc, vb + k * 8u64, mut vtmp)
-                        let wtv = std.simd.f32x8.splat(scores[sb + u])
-                        let vv = std.simd.f32x8.load_slice(vtmp, 0u64)
-                        acc = std.simd.f32x8.fma(wtv, vv, acc)
+                        let vb: u64 = ((il * 2u64 + 1u64) * max_seq + u) * kv_dim + hk * head_dim + blk * 32u64
+                        let wd: f32 = scores[sb + u] * kvsc[vb / 32u64]
+                        let wv = std.simd.f32x8.splat(wd)
+                        kv_q8_load8_raw(kvq, vb, mut vtmp)
+                        a0 = std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(vtmp, 0u64), a0)
+                        kv_q8_load8_raw(kvq, vb + 8u64, mut vtmp)
+                        a1 = std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(vtmp, 0u64), a1)
+                        kv_q8_load8_raw(kvq, vb + 16u64, mut vtmp)
+                        a2 = std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(vtmp, 0u64), a2)
+                        kv_q8_load8_raw(kvq, vb + 24u64, mut vtmp)
+                        a3 = std.simd.f32x8.fma(wv, std.simd.f32x8.load_slice(vtmp, 0u64), a3)
                     }
-                    std.simd.f32x8.store_slice(acc, mut ao, ab + k * 8u64)
+                    std.simd.f32x8.store_slice(a0, mut ao, ablk)
+                    std.simd.f32x8.store_slice(a1, mut ao, ablk + 8u64)
+                    std.simd.f32x8.store_slice(a2, mut ao, ablk + 16u64)
+                    std.simd.f32x8.store_slice(a3, mut ao, ablk + 24u64)
                 }
             }
             q0 += qn
@@ -310,12 +329,14 @@ fn attention_chunk_q8_online(
                         let idx0: u64 = kb + blk * 32u64
                         let bi: u64 = idx0 / 32u64
                         let d: f32 = kvsc[bi]
+                        let dotb = std.simd.f32x8.splat(0.0f32)
                         for j in 0..32u64 {
                             let i: u64 = blk * 32u64 + j
                             let qv = std.simd.f32x8.load_slice(qtile, i * 8u64)
-                            let kvv = std.simd.f32x8.splat(kvq[idx0 + j].to_f32() * d)
-                            acc = std.simd.f32x8.fma(qv, kvv, acc)
+                            let kvv = std.simd.f32x8.splat(kvq[idx0 + j].to_f32())
+                            dotb = std.simd.f32x8.fma(qv, kvv, dotb)
                         }
+                        acc = std.simd.f32x8.fma(dotb, std.simd.f32x8.splat(d), acc)
                     }
                     let dots: [f32; 8] = std.simd.f32x8.to_array(acc)
                     for l in 0..qn {
@@ -340,21 +361,21 @@ fn attention_chunk_q8_online(
                     }
                     let vb: u64 = ((il * 2u64 + 1u64) * max_seq + u) * kv_dim + hk * head_dim
                     for k in 0..hc8 {
-                        kv_q8_load8(kvq, kvsc, vb + k * 8u64, mut vtmp)
+                        let idxv: u64 = vb + k * 8u64
+                        kv_q8_load8_raw(kvq, idxv, mut vtmp)
                         let vv = std.simd.f32x8.load_slice(vtmp, 0u64)
+                        let dk: f32 = kvsc[idxv / 32u64]
                         for l in 0..qn {
                             if act[l] {
                                 let noff: u64 = l * head_dim + k * 8u64
                                 let nv = std.simd.f32x8.load_slice(num, noff)
-                                // recompute scale op per lane below
-                                let vv0 = vv
+                                let wv = std.simd.f32x8.splat(pf[l] * dk)
                                 if fac[l] != 1.0f32 {
-                                    // replace nv with scaled
                                     let nvs = std.simd.f32x8.mul(nv, std.simd.f32x8.splat(fac[l]))
-                                    let nvf = std.simd.f32x8.fma(std.simd.f32x8.splat(pf[l]), vv0, nvs)
+                                    let nvf = std.simd.f32x8.fma(wv, vv, nvs)
                                     std.simd.f32x8.store_slice(nvf, mut num, noff)
                                 } else {
-                                    let nvf = std.simd.f32x8.fma(std.simd.f32x8.splat(pf[l]), vv0, nv)
+                                    let nvf = std.simd.f32x8.fma(wv, vv, nv)
                                     std.simd.f32x8.store_slice(nvf, mut num, noff)
                                 }
                             }
@@ -520,6 +541,7 @@ fn forward_qwen3(
         kv_q8_write_at(mut kvq, mut kvsc, vbase, v, 0u64, kv_dim)
         let scale: f32 = 1.0f32 / std.f32.sqrt(head_dim.to_f32())
         let group: u64 = n_head / n_head_kv
+        let hb: u64 = head_dim / 32u64
         for h in 0..n_head {
             let hk: u64 = h / group
             let qb: u64 = h * head_dim
@@ -742,6 +764,7 @@ fn forward_qwen3_batch(
         }
         let scale: f32 = 1.0f32 / std.f32.sqrt(head_dim.to_f32())
         let group: u64 = n_head / n_head_kv
+        let hb: u64 = head_dim / 32u64
         for t in 0..n_tok {
             for h in 0..n_head {
                 let hk: u64 = h / group

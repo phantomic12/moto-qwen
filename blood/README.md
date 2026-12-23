@@ -283,3 +283,16 @@ All numbers are from the Fedora box above. See `docs/blood-engine.md`,
 section "9. Measured results (Blood v0.0.19-dev, Fedora)", for the full
 tables and the safe-API gap list, and section 10 for the Step 2 engine and
 pager results.
+
+### IQ1_S dequant + host bench + tiny MoE demo
+
+```sh
+$B build bl.iq1shost.main --release -o bin/iq1s_hostbench
+clang -O2 -I /home/yoav/blood/llama.cpp/ggml/include ref/iq1s_dequant_ref.c   -L /home/yoav/blood/llama-build/bin -lggml-cpu -lggml-base -lm -lpthread -ldl   -Wl,-rpath,/home/yoav/blood/llama-build/bin -o bin/iq1s_dequant_ref
+./bin/iq1s_dequant_ref $M 359859296 8 data/deq_ref.bin
+./bin/iq1s_hostbench $M 359859296 512 8 data/q8.bin data/y_ref.bin data/deq_ref.bin
+python3 ref/tiny_moe_iq1s.py 12345
+```
+
+`iq1s_hostbench` reports dequant max abs error and times the small matvec
+(`matvec_iq1s_q8_mt`) and the chunk16 matvec (`gemm_iq1s_16_mt`).

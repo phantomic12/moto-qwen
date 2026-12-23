@@ -4725,3 +4725,34 @@ pub fn dequant_row_q6k(w: [u8], abs_off: u64, blocks: u64, mut out: [f32]) {
         }
     }
 }
+
+/// IQ1_S row dequantization (256 values per 50-byte block).
+pub fn dequant_row_iq1s(w: [u8], abs_off: u64, blocks: u64, mut out: [f32]) {
+    bl.iq1s.dequant_blocks(w, abs_off, blocks, mut out)
+}
+
+/// IQ1_S x q8_K chunk16 block GEMM (output y[row * 16 + tok]).
+pub fn gemm_iq1s_16(
+    w: [u8], abs_off: u64, rows: u64, blocks: u64,
+    q8: [i8], qd: [f32], bsum16: [i16], mut y: [f32],
+) needs { std.tasks.Tasks } {
+    bl.iq1s.gemm_iq1s_16_mt(w, abs_off, rows, blocks, q8, qd, bsum16, mut y)
+}
+
+/// IQ1_S x q8_K single-token matvec (multi-threaded rows).
+pub fn matvec_iq1s_q8_mt(
+    w: [u8], abs_off: u64, rows: u64, blocks: u64,
+    q8: [i8], qd: [f32], bsum16: [i16], mut y: [f32],
+) needs { std.tasks.Tasks } {
+    let rb: u64 = blocks * 50u64
+    std.tasks.par_for_chunks_mut<f32>(mut y, 16u64, |ci: u64, mut ch: [f32]| -> () {
+        let r0: u64 = ci * 16u64
+        let nr: u64 = ch.len
+        for rr in 0..nr {
+            let r: u64 = r0 + rr
+            if r < rows {
+                ch[rr] = bl.iq1s.dot_row_bsum16(w, q8, qd, bsum16, abs_off + r * rb, blocks)
+            }
+        }
+    })
+}
