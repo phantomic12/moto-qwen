@@ -1,15 +1,22 @@
-/// Qwen4 stage-one forward scaffold, read-only mapped GGUF.
+/// Qwen4 forward pass, read-only mapped GGUF.
 ///
-/// Usage: qwen4_forward SHARD1 SHARD2 ROLE TOKEN_ID
-/// Implemented role: embed (IQ4_NL token embedding row lookup).
-/// Other roles stop before the state-space layer until the delta-net design
-/// decision is made. Shard 2 (the PLE n-gram table) is not mapped.
+/// Usage: qwen4_forward SHARD1 SHARD2 ROLE TOKEN_ID [DUMPDIR]
+/// Roles:
+///   embed   - IQ4_NL token embedding row lookup
+///   layer0  - scalar layer 0 attention/recurrent step against llama.cpp dumps
 namespace bl.qwen4forward
 
 const MAX_EMBD: u64 = 2048u64
+const HC: u64 = 4u64
+const HC_DIM: u64 = 8192u64
+const EPS: f32 = 0.000001f32
 
 fn fp16_at(b: [u8], at: u64) -> f32 {
     std.f16.from_bits(std.bytes.load_u16_le(b, at)).to_f32()
+}
+
+fn f32_at(b: [u8], at: u64) -> f32 {
+    std.f32.from_bits(std.bytes.load_u32_le(b, at))
 }
 
 fn iq4nl_val(idx: u64) -> i32 {
@@ -49,21 +56,66 @@ fn dequant_row_iq4nl(w: [u8], abs_off: u64, blocks: u64, mut out: [f32]) {
     }
 }
 
+fn tensor_off(m: bl.model.Model, all: [u8], name: str) -> u64 {
+    match bl.model.find_tensor(m, all, name) {
+        .Some(ti) => m.tabs[ti],
+        .None => 0u64,
+    }
+}
+
+fn max_diff_file(path: str, a: [f32], n: u64) -> f32 needs { std.sys.Fs } {
+    let vo: Option<Vec<u8>> = try {
+        .Some(std.sys.Fs.read_os(std.path.OsPath.from_str(path))?)
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
+    let v: Vec<u8> = match move vo {
+        .Some(x) => move x,
+        .None => return 999.0f32,
+    }
+    let b: [u8] = v.view_of()
+    if b.len < n * 4u64 { return 998.0f32 }
+    let mx: f32 = 0.0f32
+    for i in 0..n {
+        let rv: f32 = f32_at(b, i * 4u64)
+        let d: f32 = std.f32.abs(a[i] - rv)
+        if d > mx { mx = d }
+    }
+    mx
+}
+
+fn max_diff_vec(path: str, a: Vec<f32>, n: u64) -> f32 needs { std.sys.Fs } {
+    let av: [f32] = a.view_of()
+    max_diff_file(path, av, n)
+}
+
+fn rms_norm_plain(x: [f32], xoff: u64, n: u64, eps: f32, mut out: [f32], ooff: u64) {
+    let ss: f64 = 0.0f64
+    for i in 0..n {
+        let v: f32 = x[xoff + i]
+        ss += v.to_f64() * v.to_f64()
+    }
+    let mean: f32 = (ss / n.to_f64()).to_f32()
+    let scale: f32 = 1.0f32 / std.f32.sqrt(mean + eps)
+    for i in 0..n {
+        out[ooff + i] = x[xoff + i] * scale
+    }
+}
+
 fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let args: Vec<str> = std.os.args()
-    if args.len() != 4u64 {
-        std.sys.Stdio.eprintln("usage: qwen4_forward SHARD1 SHARD2 ROLE TOKEN_ID")
+    if args.len() != 4u64 && args.len() != 5u64 {
+        std.sys.Stdio.eprintln("usage: qwen4_forward SHARD1 SHARD2 ROLE TOKEN_ID [DUMPDIR]")
         return 2u8
     }
     let role: str = args[2]
     let tok: u64 = std.num.parse_u64(args[3]) ?? 0u64
-    if role != "embed" {
-        std.sys.Stdio.eprintln("qwen4_forward: stopped before layer0: state-space delta-net step needs a design decision")
-        return 3u8
-    }
+    let dumpdir: str = if args.len() == 5u64 { args[4] } else { "" }
     let map_opt: Option<std.ReadMap> = try {
         .Some(std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(args[0]))?)
-    } catch { std.sys.IoError { .. } => .None }
+    } catch {
+        std.sys.IoError { .. } => .None
+    }
     let map: std.ReadMap = match move map_opt {
         .Some(v) => move v,
         .None => {
@@ -105,29 +157,268 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     }
     let row_bytes: u64 = bl.model.row_bytes(ty, cols)
     let abs_off: u64 = m.tabs[ti] + tok * row_bytes
-    let x: [f32; 2048] = [0.0f32; 2048]
-    dequant_row_iq4nl(all, abs_off, cols / 32u64, mut x)
-    let sum: f32 = 0.0f32
-    let sumsq: f32 = 0.0f32
-    for i in 0..cols {
-        sum += x[i]
-        sumsq += x[i] * x[i]
-    }
-    let out: str = "role: embed\n"
-    out.push("tensor: token_embd.weight type: IQ4_NL rows: $rows cols: $cols\n")
-    out.push("token_id: $tok row_bytes: $row_bytes file_offset: $abs_off\n")
-    out.push("first8:")
-    for i in 0..8u64 { out.push(" ${x[i]}") }
-    out.push("\nsum: $sum sumsq: $sumsq\n")
-    out.push("shard2: not mapped (PLE n-gram table excluded from stage1)\n")
-    out.push("next_role: layer0_ssm not implemented; next piece is layer0 state-space step\n")
-    try {
-        std.sys.Stdio.write_out(out)?
-        0u8
-    } catch {
-        std.sys.IoError { .. } => {
-            std.sys.Stdio.eprintln("qwen4_forward: stdout write failed")
-            1u8
-        },
+    let emb: [f32; 2048] = [0.0f32; 2048]
+    dequant_row_iq4nl(all, abs_off, cols / 32u64, mut emb)
+
+    if role == "embed" {
+        let sum: f32 = 0.0f32
+        let sumsq: f32 = 0.0f32
+        for i in 0..cols {
+            sum += emb[i]
+            sumsq += emb[i] * emb[i]
+        }
+        let out: str = "role: embed\n"
+        out.push("tensor: token_embd.weight type: IQ4_NL rows: $rows cols: $cols\n")
+        out.push("token_id: $tok row_bytes: $row_bytes file_offset: $abs_off\n")
+        out.push("first8:")
+        for i in 0..8u64 { out.push(" ${emb[i]}") }
+        out.push("\nsum: $sum sumsq: $sumsq\n")
+        out.push("shard2: not mapped (PLE n-gram table excluded from stage1)\n")
+        out.push("next_role: layer0_ssm not implemented; next piece is layer0 state-space step\n")
+        try {
+            std.sys.Stdio.write_out(out)?
+            0u8
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("qwen4_forward: stdout write failed")
+                1u8
+            },
+        }
+    } else if role == "layer0" {
+        let ll: str = "blk.0."
+        let res_hc: [f32; 8192] = [0.0f32; 8192]
+        for s in 0..4u64 {
+            for i in 0..2048u64 { res_hc[s * 2048u64 + i] = emb[i] }
+        }
+        // ---- HC mix 1 (attention) ----
+        let norm_x: [f32; 8192] = [0.0f32; 8192]
+        for s in 0..4u64 {
+            rms_norm_plain(res_hc, s * 2048u64, 2048u64, EPS, mut norm_x, s * 2048u64)
+        }
+        let e_norm: f32 = max_diff_file("$dumpdir/t0_000_norm-0.bin", norm_x, 8192u64)
+        let hc_norm_w: u64 = tensor_off(m, all, "blk.0.hc_attn_norm.weight")
+        let hc_norm: [f32; 8192] = [0.0f32; 8192]
+        for i in 0..8192u64 { hc_norm[i] = norm_x[i] * f32_at(all, hc_norm_w + 4u64 * i) }
+        let e_hcnorm: f32 = max_diff_file("$dumpdir/t0_001_hc_norm-0.bin", hc_norm, 8192u64)
+        // hc_attn_down_inject: Q8_0 [8192 cols, 260 rows]
+        let w_di: u64 = tensor_off(m, all, "blk.0.hc_attn_down_inject.weight")
+        let qd0_8192: [f32; 256] = [0.0f32; 256]
+        let q8_0_8192: [i8; 8192] = [0i8; 8192]
+        bl.qwen4kern.quant_q8_0(hc_norm, 0u64, 8192u64, mut qd0_8192, mut q8_0_8192)
+        let lo_inject: [f32; 260] = [0.0f32; 260]
+        bl.qwen4kern.matvec_q8_0_q8(all, w_di, 260u64, 8192u64, q8_0_8192, qd0_8192, mut lo_inject)
+        let inject: [f32; 4] = [0.0f32; 4]
+        for h in 0..4u64 { inject[h] = lo_inject[256u64 + h] * 0.25f32 }
+        let e_inject: f32 = max_diff_file("$dumpdir/t0_032_hc_inject-0.bin", inject, 4u64)
+        let lo: [f32; 256] = [0.0f32; 256]
+        for i in 0..256u64 { lo[i] = bl.qwen4kern.silu(lo_inject[i] * 0.25f32) }
+        // hc_attn_up: Q4_K [256 cols, 8192 rows]
+        let w_up: u64 = tensor_off(m, all, "blk.0.hc_attn_up.weight")
+        let qd1: [f32; 1] = [0.0f32; 1]
+        let q8k1: [i8; 256] = [0i8; 256]
+        let bs1: [i16; 16] = [0i16; 16]
+        bl.qwen4kern.quant_q8_k(lo, 0u64, 256u64, mut qd1, mut q8k1, mut bs1)
+        let hc_gate: [f32; 8192] = [0.0f32; 8192]
+        bl.qwen4kern.matvec_q4k_q8(all, w_up, 8192u64, 256u64, q8k1, qd1, bs1, mut hc_gate)
+        let e_hcgate: f32 = max_diff_file("$dumpdir/t0_003_hc_gate-0.bin", hc_gate, 8192u64)
+        let hc_mixed: [f32; 2048] = [0.0f32; 2048]
+        for i in 0..2048u64 {
+            let acc: f32 = 0.0f32
+            for s in 0..4u64 {
+                let g: f32 = bl.qwen4kern.sigmoid(hc_gate[s * 2048u64 + i])
+                acc += hc_norm[s * 2048u64 + i] * g
+            }
+            hc_mixed[i] = acc * 0.25f32
+        }
+        let e_hcmixed: f32 = max_diff_file("$dumpdir/t0_005_hc_mixed-0.bin", hc_mixed, 2048u64)
+        // ---- QKVZ and beta/alpha ----
+        let w_qkvz: u64 = tensor_off(m, all, "blk.0.attn_qkv_gate.weight")
+        let qd2: [f32; 8] = [0.0f32; 8]
+        let q8k2: [i8; 2048] = [0i8; 2048]
+        let bs2: [i16; 128] = [0i16; 128]
+        bl.qwen4kern.quant_q8_k(hc_mixed, 0u64, 2048u64, mut qd2, mut q8k2, mut bs2)
+        let qkvz: [f32; 12288] = [0.0f32; 12288]
+        bl.qwen4kern.matvec_q4k_q8(all, w_qkvz, 12288u64, 2048u64, q8k2, qd2, bs2, mut qkvz)
+        let e_qkvz: f32 = max_diff_file("$dumpdir/t0_006_linear_attn_qkvz-0.bin", qkvz, 12288u64)
+        let w_ba: u64 = tensor_off(m, all, "blk.0.ssm_beta_alpha.weight")
+        let qd3: [f32; 64] = [0.0f32; 64]
+        let q80_3: [i8; 2048] = [0i8; 2048]
+        bl.qwen4kern.quant_q8_0(hc_mixed, 0u64, 2048u64, mut qd3, mut q80_3)
+        let ba: [f32; 64] = [0.0f32; 64]
+        bl.qwen4kern.matvec_q8_0_q8(all, w_ba, 64u64, 2048u64, q80_3, qd3, mut ba)
+        let e_ba: f32 = max_diff_file("$dumpdir/t0_016_beta_alpha-0.bin", ba, 64u64)
+        let beta_raw: [f32; 32] = [0.0f32; 32]
+        let alpha_raw: [f32; 32] = [0.0f32; 32]
+        for h in 0..32u64 { beta_raw[h] = ba[h]; alpha_raw[h] = ba[32u64 + h] }
+        let e_alpha: f32 = max_diff_file("$dumpdir/t0_017_alpha-0.bin", alpha_raw, 32u64)
+        let e_beta: f32 = max_diff_file("$dumpdir/t0_021_beta-0.bin", beta_raw, 32u64)
+        let dt_w: u64 = tensor_off(m, all, "blk.0.ssm_dt.bias")
+        let a_w: u64 = tensor_off(m, all, "blk.0.ssm_a")
+        let beta_sig: [f32; 32] = [0.0f32; 32]
+        let a_softplus: [f32; 32] = [0.0f32; 32]
+        let gate: [f32; 32] = [0.0f32; 32]
+        for h in 0..32u64 {
+            beta_sig[h] = bl.qwen4kern.sigmoid(beta_raw[h])
+            let sp: f32 = bl.qwen4kern.softplus(alpha_raw[h] + f32_at(all, dt_w + 4u64 * h))
+            a_softplus[h] = sp
+            gate[h] = sp * f32_at(all, a_w + 4u64 * h)
+        }
+        let e_betasig: f32 = max_diff_file("$dumpdir/t0_022_beta_sigmoid-0.bin", beta_sig, 32u64)
+        let e_softplus: f32 = max_diff_file("$dumpdir/t0_018_a_softplus-0.bin", a_softplus, 32u64)
+        let e_gate: f32 = max_diff_file("$dumpdir/t0_019_gate-0.bin", gate, 32u64)
+        // ---- conv1d over q|k|v ----
+        let w_conv: u64 = tensor_off(m, all, "blk.0.ssm_conv1d.weight")
+        let conv_raw: [f32; 8192] = [0.0f32; 8192]
+        for c in 0..8192u64 {
+            // token 0: previous 3 values are zero, only current qkv value contributes
+            conv_raw[c] = qkvz[c] * f32_at(all, w_conv + 4u64 * (c * 4u64 + 3u64))
+        }
+        let e_convraw: f32 = max_diff_file("$dumpdir/t0_009_conv_output_raw-0.bin", conv_raw, 8192u64)
+        let conv_silu: [f32; 8192] = [0.0f32; 8192]
+        for c in 0..8192u64 { conv_silu[c] = bl.qwen4kern.silu(conv_raw[c]) }
+        let e_convsilu: f32 = max_diff_file("$dumpdir/t0_010_conv_output_silu-0.bin", conv_silu, 8192u64)
+        let q_conv: [f32; 2048] = [0.0f32; 2048]
+        let k_conv: [f32; 2048] = [0.0f32; 2048]
+        let v_conv: [f32; 4096] = [0.0f32; 4096]
+        for i in 0..2048u64 { q_conv[i] = conv_silu[i]; k_conv[i] = conv_silu[2048u64 + i] }
+        for i in 0..4096u64 { v_conv[i] = conv_silu[4096u64 + i] }
+        let e_qconv: f32 = max_diff_file("$dumpdir/t0_011_q_conv-0.bin", q_conv, 2048u64)
+        let e_kconv: f32 = max_diff_file("$dumpdir/t0_013_k_conv-0.bin", k_conv, 2048u64)
+        let q_norm: [f32; 2048] = [0.0f32; 2048]
+        let k_norm: [f32; 2048] = [0.0f32; 2048]
+        for h in 0..16u64 {
+            let s: f32 = 0.0f32
+            let sk: f32 = 0.0f32
+            for j in 0..128u64 {
+                let qv: f32 = q_conv[h * 128u64 + j]
+                let kv: f32 = k_conv[h * 128u64 + j]
+                s += qv * qv
+                sk += kv * kv
+            }
+            let iq: f32 = 1.0f32 / std.f32.sqrt(s + EPS)
+            let ik: f32 = 1.0f32 / std.f32.sqrt(sk + EPS)
+            for j in 0..128u64 {
+                q_norm[h * 128u64 + j] = q_conv[h * 128u64 + j] * iq
+                k_norm[h * 128u64 + j] = k_conv[h * 128u64 + j] * ik
+            }
+        }
+        let e_qnorm: f32 = max_diff_file("$dumpdir/t0_012_q_conv_predelta-0.bin", q_norm, 2048u64)
+        let e_knorm: f32 = max_diff_file("$dumpdir/t0_014_k_conv_predelta-0.bin", k_norm, 2048u64)
+        let e_vnorm: f32 = max_diff_file("$dumpdir/t0_015_v_conv_predelta-0.bin", v_conv, 4096u64)
+        // ---- delta net step ----
+        // state layout is [head 32][row j=value 128][col i=key 128], flat index (h*128+j)*128+i
+        let state: Vec<f32> = Vec.filled<f32>(524288u64, 0.0f32)
+        let e_state0: f32 = max_diff_vec("$dumpdir/t0_023_state_predelta-0.bin", state, 524288u64)
+        let attn_out: [f32; 4096] = [0.0f32; 4096]
+        for h in 0..32u64 {
+            let hk: u64 = h % 16u64
+            let eg: f32 = std.f32.exp(gate[h])
+            let bh: f32 = beta_sig[h]
+            let sbase: u64 = h * 16384u64
+            for k in 0..16384u64 { state[sbase + k] = state[sbase + k] * eg }
+            let delta: [f32; 128] = [0.0f32; 128]
+            for j in 0..128u64 {
+                let sum: f32 = 0.0f32
+                let ro: u64 = sbase + j * 128u64
+                for i in 0..128u64 {
+                    sum += state[ro + i] * k_norm[hk * 128u64 + i]
+                }
+                delta[j] = (v_conv[h * 128u64 + j] - sum) * bh
+            }
+            for j in 0..128u64 {
+                let ro: u64 = sbase + j * 128u64
+                for i in 0..128u64 {
+                    state[ro + i] = state[ro + i] + delta[j] * k_norm[hk * 128u64 + i]
+                }
+            }
+            let scale: f32 = 1.0f32 / std.f32.sqrt(128.0f32)
+            for j in 0..128u64 {
+                let sum: f32 = 0.0f32
+                let ro: u64 = sbase + j * 128u64
+                for i in 0..128u64 {
+                    sum += state[ro + i] * q_norm[hk * 128u64 + i]
+                }
+                attn_out[h * 128u64 + j] = sum * scale
+            }
+        }
+        let e_newstate: f32 = max_diff_vec("$dumpdir/t0_024_new_state-0.bin", state, 524288u64)
+        let e_attnout: f32 = max_diff_file("$dumpdir/t0_026_attn_output-0.bin", attn_out, 4096u64)
+        // ---- gated RMSNorm, ssm_out, HC combine ----
+        let norm_g: [f32; 4096] = [0.0f32; 4096]
+        let ssm_norm_w: u64 = tensor_off(m, all, "blk.0.ssm_norm.weight")
+        let final_out: [f32; 4096] = [0.0f32; 4096]
+        for h in 0..32u64 {
+            let ss: f64 = 0.0f64
+            for j in 0..128u64 {
+                let vv: f32 = attn_out[h * 128u64 + j]
+                ss += vv.to_f64() * vv.to_f64()
+            }
+            let mean: f32 = (ss / 128.0f64).to_f32()
+            let sc: f32 = 1.0f32 / std.f32.sqrt(mean + EPS)
+            for j in 0..128u64 {
+                let r: f32 = attn_out[h * 128u64 + j] * sc
+                norm_g[h * 128u64 + j] = r
+                let wv: f32 = f32_at(all, ssm_norm_w + 4u64 * j)
+                let zval: f32 = qkvz[8192u64 + h * 128u64 + j]
+                final_out[h * 128u64 + j] = r * wv * bl.qwen4kern.sigmoid(zval)
+            }
+        }
+        let e_normg: f32 = max_diff_file("$dumpdir/t0_027_norm-0.bin", norm_g, 4096u64)
+        let e_final: f32 = max_diff_file("$dumpdir/t0_030_final_output-0.bin", final_out, 4096u64)
+        let w_ssmout: u64 = tensor_off(m, all, "blk.0.ssm_out.weight")
+        let qd4: [f32; 16] = [0.0f32; 16]
+        let q8k4: [i8; 4096] = [0i8; 4096]
+        let bs4: [i16; 256] = [0i16; 256]
+        bl.qwen4kern.quant_q8_k(final_out, 0u64, 4096u64, mut qd4, mut q8k4, mut bs4)
+        let lin_out: [f32; 2048] = [0.0f32; 2048]
+        bl.qwen4kern.matvec_q4k_q8(all, w_ssmout, 2048u64, 4096u64, q8k4, qd4, bs4, mut lin_out)
+        let e_linout: f32 = max_diff_file("$dumpdir/t0_031_linear_attn_out-0.bin", lin_out, 2048u64)
+        let hc_comb: [f32; 8192] = [0.0f32; 8192]
+        for s in 0..4u64 {
+            let w: f32 = 2.0f32 * bl.qwen4kern.sigmoid(inject[s])
+            for i in 0..2048u64 {
+                hc_comb[s * 2048u64 + i] = res_hc[s * 2048u64 + i] + lin_out[i] * w
+            }
+        }
+        let e_hccomb: f32 = max_diff_file("$dumpdir/t0_033_hc_combine-0.bin", hc_comb, 8192u64)
+        let out: str = "role: layer0 attention token $tok\n"
+        out.push("stage norm-0: $e_norm\n")
+        out.push("stage hc_norm-0: $e_hcnorm\n")
+        out.push("stage hc_gate-0: $e_hcgate\n")
+        out.push("stage hc_mixed-0: $e_hcmixed\n")
+        out.push("stage hc_inject-0: $e_inject\n")
+        out.push("stage qkvz-0: $e_qkvz\n")
+        out.push("stage beta_alpha-0: $e_ba\n")
+        out.push("stage beta-0: $e_beta\n")
+        out.push("stage beta_sigmoid-0: $e_betasig\n")
+        out.push("stage alpha-0: $e_alpha\n")
+        out.push("stage a_softplus-0: $e_softplus\n")
+        out.push("stage gate-0: $e_gate\n")
+        out.push("stage conv_output_raw-0: $e_convraw\n")
+        out.push("stage conv_output_silu-0: $e_convsilu\n")
+        out.push("stage q_conv-0: $e_qconv\n")
+        out.push("stage k_conv-0: $e_kconv\n")
+        out.push("stage q_conv_predelta-0: $e_qnorm\n")
+        out.push("stage k_conv_predelta-0: $e_knorm\n")
+        out.push("stage v_conv_predelta-0: $e_vnorm\n")
+        out.push("stage state_predelta-0: $e_state0\n")
+        out.push("stage new_state-0: $e_newstate\n")
+        out.push("stage attn_output-0: $e_attnout\n")
+        out.push("stage norm-0(gated): $e_normg\n")
+        out.push("stage final_output-0: $e_final\n")
+        out.push("stage linear_attn_out-0: $e_linout\n")
+        out.push("stage hc_combine-0: $e_hccomb\n")
+        try {
+            std.sys.Stdio.write_out(out)?
+            0u8
+        } catch {
+            std.sys.IoError { .. } => {
+                std.sys.Stdio.eprintln("qwen4_forward: stdout write failed")
+                1u8
+            },
+        }
+    } else {
+        std.sys.Stdio.eprintln("qwen4_forward: unknown role $role")
+        3u8
     }
 }

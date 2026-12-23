@@ -101,10 +101,12 @@ pub fn quant_q8_0(x: [f32], xoff: u64, cols: u64, mut qd: [f32], mut q8: [i8]) {
             if av > amax { amax = av }
         }
         let d: f32 = amax / 127.0f32
-        let id: f32 = if d != 0.0f32 { 1.0f32 / d } else { 0.0f32 }
+        let id: f32 = if amax != 0.0f32 { 127.0f32 / amax } else { 0.0f32 }
         qd[bi] = std.f32.to_f16(d).to_f32()
         for j in 0..32u64 {
-            let q: i32 = std.f32.round(x[base + j] * id).to_i32()
+            let v: f32 = x[base + j] * id
+            let magic: f32 = if v >= 0.0f32 { 8388608.0f32 } else { -8388608.0f32 }
+            let q: i32 = ((v + magic) - magic).to_i32()
             q8[bi * 32u64 + j] = q.to_i8()
         }
     }
