@@ -581,7 +581,20 @@ fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<
     for i in 0..2048u64 { ffn_out[i] = moe_out[i] + ffn_shexp[i] * ssig }
 }
 
-fn process_layer(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, il: u64, pos: u64, curtok: u64, ctx1: u64, ctx2: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>) {
+fn max_diff_file(path: str, a: [f32], n: u64) -> f32 needs { std.sys.Fs } {
+    let b: Vec<u8> = read_bytes(path)
+    let bv: [u8] = b.view_of()
+    if b.len() < n * 4u64 { return 999.0f32 }
+    let mx: f32 = 0.0f32
+    for i in 0..n {
+        let rv: f32 = f32_at(bv, i * 4u64)
+        let d: f32 = std.f32.abs(a[i] - rv)
+        if d > mx { mx = d }
+    }
+    mx
+}
+
+fn process_layer(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, il: u64, pos: u64, curtok: u64, ctx1: u64, ctx2: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, dump: bool, dumpdir: str, tokstep: u64) -> f32 needs { std.sys.Fs } {
     if il == 1u64 {
         apply_ple(m, all, all2, ple_base, curtok, ctx1, ctx2, mut ple_hist, mut res)
     }
@@ -602,16 +615,23 @@ fn process_layer(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, il: u6
     let ffn_out: Vec<f32> = Vec.filled<f32>(2048u64, 0.0f32)
     run_ffn(m, all, il, ffn_mixed, mut ffn_out)
     hc_combine(mut res, ffn_out, inject_f)
+    if dump {
+        let rv: [f32] = res.view_of()
+        let rp: str = "$dumpdir/t$tokstep/l_last-$il.bin"
+        return max_diff_file(rp, rv, 8192u64)
+    }
+    0.0f32
 }
 
-fn run_token(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, row_bytes: u64, tok: u64, pos: u64, ctx1: u64, ctx2: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut logits: Vec<f32>) {
+fn run_token(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, row_bytes: u64, tok: u64, pos: u64, ctx1: u64, ctx2: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut logits: Vec<f32>, dump: bool, dumpdir: str, tokstep: u64, mut layer_diffs: [f32; 80]) needs { std.sys.Fs } {
     let emb: [f32; 2048] = [0.0f32; 2048]
     dequant_row_iq4nl(all, m.tabs[ti] + tok * row_bytes, 64u64, mut emb)
     for s in 0..4u64 {
         for i in 0..2048u64 { res[s * 2048u64 + i] = emb[i] }
     }
     for il in 0..40u64 {
-        process_layer(m, all, all2, ple_base, il, pos, tok, ctx1, ctx2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v)
+        let e: f32 = process_layer(m, all, all2, ple_base, il, pos, tok, ctx1, ctx2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, dump, dumpdir, tokstep)
+        if dump { layer_diffs[tokstep * 40u64 + il] = e }
     }
     let result_norm: Vec<f32> = Vec.filled<f32>(2048u64, 0.0f32)
     let dummy_inj: Vec<f32> = Vec.filled<f32>(4u64, 0.0f32)
@@ -768,6 +788,31 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let logits: Vec<f32> = Vec.filled<f32>(nv, 0.0f32)
     let eos: u64 = 248044u64
     let out: str = ""
+    if mode == "LAYERS" {
+        let ldiffs: [f32; 80] = [0.0f32; 80]
+        let tids: [u64; 2] = [9419u64, 11u64]
+        for step in 0..2u64 {
+            let curtok: u64 = tids[step]
+            let c1: u64 = if step == 0u64 { eos } else { tids[0] }
+            run_token(m, all, all2, ple_base, ti, row_bytes, curtok, step, c1, eos, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, true, prefix, step, mut ldiffs)
+        }
+        out.push("layer_max_abs_hidden_diff token0 token1 max\n")
+        let first_bad: i32 = -1i32
+        for il in 0..40u64 {
+            let e0: f32 = ldiffs[il]
+            let e1: f32 = ldiffs[40u64 + il]
+            let em: f32 = if e0 > e1 { e0 } else { e1 }
+            out.push("layer $il: $e0 $e1 $em\n")
+            if first_bad < 0i32 && em > 0.01f32 { first_bad = il.to_i32() }
+        }
+        out.push("first_layer_over_1e-2: $first_bad\n")
+        try {
+            std.sys.Stdio.write_out(out)?
+            0u8
+        } catch {
+            std.sys.IoError { .. } => 1u8,
+        }
+    } else {
     out.push("mode: $mode prompt_tokens: $np\n")
     // compare tokenization against llama.cpp reference tokens
     let ref_tb: Vec<u8> = read_bytes("${prefix}_tokens.bin")
@@ -780,12 +825,13 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     out.push("prompt_ids:")
     for i in 0..np { out.push(" ${ids64[i]}") }
     out.push("\n")
+    let ldummy: [f32; 80] = [0.0f32; 80]
     // prompt processing
     for i in 0..np {
         let tok: u64 = ids64[i]
         let c1: u64 = if i == 0u64 { eos } else { ids64[i - 1u64] }
         let c2: u64 = if i < 2u64 { eos } else { ids64[i - 2u64] }
-        run_token(m, all, all2, ple_base, ti, row_bytes, tok, i, c1, c2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits)
+        run_token(m, all, all2, ple_base, ti, row_bytes, tok, i, c1, c2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, false, prefix, 0u64, mut ldummy)
     }
     let lv: [f32] = logits.view_of()
     let b_ids: [i32; 5] = [0i32; 5]
@@ -813,7 +859,7 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         for step in 1..decode_steps + 1u64 {
             let tok: u64 = gen[step - 1u64]
             let prev2: u64 = if step == 1u64 { ids64[np - 1u64] } else { gen[step - 2u64] }
-            run_token(m, all, all2, ple_base, ti, row_bytes, tok, np + step - 1u64, gen[step - 1u64], prev2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits)
+            run_token(m, all, all2, ple_base, ti, row_bytes, tok, np + step - 1u64, gen[step - 1u64], prev2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, false, prefix, 0u64, mut ldummy)
             let gv: [f32] = logits.view_of()
             let g_ids: [i32; 5] = [0i32; 5]
             let g_vals: [f32; 5] = [0.0f32; 5]
@@ -846,6 +892,7 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             if gen[k] == ref_ids[k].to_u64() { match_n += 1u64 }
         }
         out.push("\nid_matches: $match_n/${decode_steps + 1u64}\n")
+    }
     }
     try {
         std.sys.Stdio.write_out(out)?

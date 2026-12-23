@@ -102,6 +102,9 @@ pub fn quant_q8_0(x: [f32], xoff: u64, cols: u64, mut qd: [f32], mut q8: [i8]) {
             let av: f32 = std.f32.abs(x[base + j])
             if av > amax { amax = av }
         }
+        // llama.cpp x86 inference quantize_row_q8_0 uses vroundps nearest-even
+        // with id = 127 / amax. (quantize_row_q8_0_ref uses roundf half-away
+        // and id = 1/d; that reference path is not the inference path.)
         let d: f32 = amax / 127.0f32
         let id: f32 = if amax != 0.0f32 { 127.0f32 / amax } else { 0.0f32 }
         qd[bi] = std.f32.to_f16(d).to_f32()

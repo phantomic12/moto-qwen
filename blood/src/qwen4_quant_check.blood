@@ -1,0 +1,94 @@
+/// Quantizer byte dumper for the Blood vs llama.cpp harness.
+/// Usage: qwen4_quant_check q80|q8k INPUT_F32_BIN
+/// Prints packed llama.cpp block bytes as decimal numbers.
+namespace bl.qwen4qcheck
+
+fn u16_lo(v: u16) -> u32 { (v & 255u16).to_u32() }
+fn u16_hi(v: u16) -> u32 { (v >> 8u16).to_u32() }
+
+pub fn main() -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env } {
+    let args: Vec<str> = std.os.args()
+    if args.len() != 2u64 {
+        std.sys.Stdio.eprintln("usage: qwen4_quant_check q80|q8k INPUT_F32_BIN")
+        return 2u8
+    }
+    let mode: str = args[0]
+    let raw_opt: Option<Vec<u8>> = try {
+        .Some(std.sys.Fs.read_os(std.path.OsPath.from_str(args[1]))?)
+    } catch { std.sys.IoError { .. } => .None }
+    let raw: Vec<u8> = match move raw_opt {
+        .Some(v) => move v,
+        .None => { std.sys.Stdio.eprintln("cannot read input"); return 1u8 },
+    }
+    let rb: [u8] = raw.view_of()
+    let nf: u64 = raw.len() / 4u64
+    let x: Vec<f32> = Vec.with_capacity<f32>(nf)
+    for i in 0..nf {
+        x.push(std.f32.from_bits(std.bytes.load_u32_le(rb, i * 4u64)))
+    }
+    let xv: [f32] = x.view_of()
+    let out: Vec<u8> = Vec.with_capacity<u8>(64u64)
+    if mode == "q80" {
+        if nf % 32u64 != 0u64 { return 1u8 }
+        let nb: u64 = nf / 32u64
+        let qd: [f32; 4096] = [0.0f32; 4096]
+        let q8: [i8; 131072] = [0i8; 131072]
+        bl.qwen4kern.quant_q8_0(xv, 0u64, nf, mut qd, mut q8)
+        for bi in 0..nb {
+            let bits: u16 = std.f32.to_f16(qd[bi]).to_bits()
+            let lo: u32 = u16_lo(bits)
+            let hi: u32 = u16_hi(bits)
+            out.push(lo.to_u8())
+            out.push(hi.to_u8())
+            for j in 0..32u64 {
+                let v: i32 = q8[bi * 32u64 + j].to_i32()
+                let u: i32 = if v < 0i32 { v + 256i32 } else { v }
+                out.push(u.to_u32().to_u8())
+            }
+        }
+    } else if mode == "q8k" {
+        if nf % 256u64 != 0u64 { return 1u8 }
+        let nb: u64 = nf / 256u64
+        let qd: [f32; 512] = [0.0f32; 512]
+        let q8: [i8; 131072] = [0i8; 131072]
+        let bs: [i16; 8192] = [0i16; 8192]
+        bl.qwen4kern.quant_q8_k(xv, 0u64, nf, mut qd, mut q8, mut bs)
+        for bi in 0..nb {
+            let dbits: u32 = qd[bi].to_bits()
+            out.push((dbits & 255u32).to_u8())
+            out.push(((dbits >> 8u32) & 255u32).to_u8())
+            out.push(((dbits >> 16u32) & 255u32).to_u8())
+            out.push(((dbits >> 24u32) & 255u32).to_u8())
+            for j in 0..256u64 {
+                let v: i32 = q8[bi * 256u64 + j].to_i32()
+                let u: i32 = if v < 0i32 { v + 256i32 } else { v }
+                out.push(u.to_u32().to_u8())
+            }
+            for j in 0..16u64 {
+                let s: i32 = bs[bi * 16u64 + j].to_i32()
+                let u: u32 = if s < 0i32 { (s + 65536i32).to_u32() } else { s.to_u32() }
+                out.push((u & 255u32).to_u8())
+                out.push(((u >> 8u32) & 255u32).to_u8())
+            }
+        }
+    } else {
+        return 2u8
+    }
+    let text: Vec<u8> = Vec.with_capacity<u8>(out.len() * 4u64 + 16u64)
+    for i in 0..out.len() {
+        let v: u32 = out[i].to_u32()
+        if v >= 100u32 { text.push((48u32 + v / 100u32).to_u8()) }
+        if v >= 10u32 {
+            let d2: u32 = if v >= 100u32 { (v / 10u32) % 10u32 } else { v / 10u32 }
+            text.push((48u32 + d2).to_u8())
+        }
+        text.push((48u32 + (v % 10u32)).to_u8())
+        text.push(10u8)
+    }
+    try {
+        std.sys.Stdio.write_out(text.view_of())?
+        0u8
+    } catch {
+        std.sys.IoError { .. } => 1u8,
+    }
+}

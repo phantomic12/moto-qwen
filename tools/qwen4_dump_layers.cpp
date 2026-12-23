@@ -1,0 +1,72 @@
+// Dump per-layer final hidden state (l_last-N) for tokens with F32 KV cache.
+// Usage: qwen4_dump_layers MODEL OUTDIR TOKEN [TOKEN...]
+#include "llama.h"
+#include "ggml.h"
+#include "ggml-backend.h"
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+#include <sys/stat.h>
+
+struct State { std::string outdir; int tokidx; };
+
+static bool cb_eval(struct ggml_tensor * t, bool ask, void * ud) {
+    auto * st = (State *) ud;
+    if (!t) return true;
+    const char * n = ggml_get_name(t);
+    if (!n || strncmp(n, "l_last-", 7) != 0 || strstr(n, "reshaped")) return ask ? false : true;
+    if (ask) return true;
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/t%d/%s.bin", st->outdir.c_str(), st->tokidx, n);
+    size_t nb = ggml_nbytes(t);
+    std::vector<unsigned char> buf(nb);
+    ggml_backend_tensor_get(t, buf.data(), 0, nb);
+    FILE * f = fopen(path, "wb");
+    if (!f) { fprintf(stderr, "cannot write %s\n", path); exit(1); }
+    fwrite(buf.data(), 1, nb, f);
+    fclose(f);
+    return true;
+}
+
+int main(int argc, char ** argv) {
+    if (argc < 4) { fprintf(stderr, "usage: %s MODEL OUTDIR TOKEN...\n", argv[0]); return 2; }
+    const char * model_path = argv[1];
+    const char * outdir = argv[2];
+    std::vector<llama_token> toks;
+    for (int i = 3; i < argc; ++i) toks.push_back((llama_token) atoi(argv[i]));
+    mkdir(outdir, 0755);
+    for (int i = 0; i < (int) toks.size(); ++i) {
+        char d[1024]; snprintf(d, sizeof(d), "%s/t%d", outdir, i); mkdir(d, 0755);
+    }
+    llama_backend_init();
+    llama_model_params mp = llama_model_default_params();
+    mp.n_gpu_layers = 0;
+    llama_model * model = llama_model_load_from_file(model_path, mp);
+    if (!model) { fprintf(stderr, "model load failed\n"); return 1; }
+    llama_context_params cp = llama_context_default_params();
+    cp.n_ctx = 64;
+    cp.n_batch = 16;
+    cp.n_ubatch = 16;
+    cp.n_threads = 4;
+    cp.n_threads_batch = 4;
+    cp.type_k = GGML_TYPE_F32;
+    cp.type_v = GGML_TYPE_F32;
+    State st{std::string(outdir), 0};
+    cp.cb_eval = cb_eval;
+    cp.cb_eval_user_data = &st;
+    llama_context * ctx = llama_init_from_model(model, cp);
+    if (!ctx) { fprintf(stderr, "context failed\n"); return 1; }
+    for (int i = 0; i < (int) toks.size(); ++i) {
+        st.tokidx = i;
+        llama_token tok = toks[i];
+        llama_batch batch = llama_batch_get_one(&tok, 1);
+        int rc = llama_decode(ctx, batch);
+        if (rc != 0) { fprintf(stderr, "decode failed rc=%d\n", rc); return 1; }
+    }
+    llama_free(ctx);
+    llama_model_free(model);
+    llama_backend_free();
+    return 0;
+}
