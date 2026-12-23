@@ -489,6 +489,87 @@ paged exact layout + sink 8, chosen `K=128`, `HOT_MB=64`, `-t 8`, `-n 16
 | Spill logical / allocated | 4096.00 MiB / 4026.75 MiB (269,248 spills, 257,728 promotions) |
 | Answer | held: `The launch code for the vault is BANANA-742` |
 
+### Step 4: Qwen4 indexer pooled-K compact buffer (2026-12-23)
+
+New real switch: `LLAMA_KV_PAGED_INDEXER_COMPACT=1` (default off). It applies
+to file-backed Qwen4 indexer K caches (`name_tag="idx_"`, `indexer_kpool_row=2`,
+`indexer_kpool>0`), not to Standard-attention KV. When on, each indexer layer
+gets a compact CPU `q8_0` tensor `cache_idx_pool_lN` with shape
+`[indexer_head_size, ceil(kv_size/kpool)+1024]` (about 12.5 MiB total at 32k
+and 46 MiB at 128k). The pooled-key scatter and the indexer pooled gather use
+the pool ordinal slot instead of the cell id; the raw-key gather still reads
+the file-backed indexer cache, and padded scatter entries get unique unused
+slots. Existing paths are unchanged when the switch is off. New pooled keys
+are written into their compact slot on each pool build; existing slots persist,
+so no full copy/rebuild is needed. Full-storage sequence layout caveat stays as
+in the original pooled view (pools from other streams would need revisiting).
+
+Counter measurement (temporary get_rows counters, removed from the final tree):
+Qwen4 host at `-c 32768` and `-c 131072`, short prompt "Hello", paged K8V4,
+expert pager 2500 MiB, hot 32 + 16 MiB. To measure a full active context without
+prefilling 32k/128k Qwen4 tokens (host prefill is ~1-2 t/s), a temporary
+test-only switch forced the indexer to score the full pool count and spread the
+pool reps across all cache blocks; counters counted distinct 4 KiB file pages
+and source row bytes actually touched by `get_rows`. The force switch and
+counters were removed. Results are per graph token (4 prompt-token evals in
+the run), summed over the 10 Qwen4 QSA/indexer layers:
+
+| Context | Mode | File pages/token | File page bytes/token | Source row bytes/token | Peak RSS KB | Prompt t/s |
+|---|---|---:|---:|---:|---:|---:|
+| 32k | old scattered pooled view | 40,960 | 160 MiB | 10.7 MiB | 3,729,976 | 2.1 |
+| 32k | compact pooled buffer | 0 | 0 | 10.7 MiB | 3,578,684 | 2.1 |
+| 128k | old scattered pooled view | 163,840 | 640 MiB | 42.6 MiB | 4,162,560 | 2.0 |
+| 128k | compact pooled buffer | 0 | 0 | 42.6 MiB | 3,633,296 | 2.1 |
+
+Raw-key gather was 90 rows/token (12.2 KB/token) in both modes. The old
+pooled gather touched one 4 KiB page per 16-token block per layer because q8_0
+pooled keys sit in the second 4 KiB page of each 8 KiB indexer block; at full
+128k that is 640 MiB/token, matching the earlier estimate. With the compact
+buffer, that file read is gone: 640 -> 0 MiB of indexer file pages per token,
+and source pooled-key reads become 44.7 MiB/token of contiguous RAM (about
+93% less than 640 MiB; ~595 MiB/token gone). Peak RSS in the forced full-pool
+runs fell 148 MiB at 32k and 517 MiB at 128k. Prompt t/s was unchanged within
+noise (expert pager/weight traffic dominates these short runs); no speedup is
+claimed from the timing. Answer hold test with normal (unforced) short prompt:
+Qwen4 `Hello` with switch off and on both gave `Hello! How can`; real short
+prompt peak RSS rose 12.4 MiB for the compact buffer at 32k. At full 128k the
+extrapolated net saving is ~594 MiB (46 MiB compact RAM minus 640 MiB file page
+residency), not a full 128k prompt run (too slow on the host).
+
+Attempts (b) prefilter and (c) indexer score cache were evaluated but not
+built as switches. (b) A coarse pooled-key summary would make selection
+approximate and needs a new summary buffer plus exact full-row read for the
+survivors; after (a) the full exact pooled gather is already contiguous RAM
+(42.6 MiB source/token at 128k, 0 file pages), so (b) was rejected rather than
+risk the BANANA/KIWI answers. (c) The indexer score is `dot(q_token, k_pool)`;
+`q_token` changes every token, so a per-block score cannot be reused while
+keys are unchanged. Caching the pooled keys themselves is what (a) does.
+
+### Compact top-K rows equivalence test
+
+Temporary dense+mask comparison switch (removed) used the same Granite Q2_K
+model, prompt, ctx 4096, K8V4+paged, hot 256 MiB, and the same `paged.topk`
+block selection as the compact rows path, but kept the dense mask with -inf
+for unselected blocks. Verified identical final `paged.topk` hashes between
+compact and dense runs at K242 S9.
+
+| Prompt | K | Sink | Compact rows | Dense+mask | Result |
+|---|---:|---:|---|---|---|
+| prompt4k_s (needle in sink) | 32 | 8 | KIWI-91 | KIWI-91 | match |
+| prompt4k_s | 64 | 8 | KIWI-91 | KIWI-91 | match |
+| prompt4k_s | 128 | 4 | KIWI-91 | KIWI-91 | match |
+| prompt4k_s | 242 | 9 | KIWI-91 | KIWI-91 | match |
+| prompt4k (needle mid) | 128 | 8 | filler | filler | match |
+| prompt4k | 242 | 9 | KIWI-9137 | filler | **disagree** |
+
+For the disagreeing K242 S9 case both paths kept the same 242 selected blocks
+and dropped the same 32 cells (blocks 9-10; compact kept 3,858 cells), yet
+compact rows answered `KIWI-9137` while dense+mask answered filler. The bug
+was not isolated to a specific kernel or index in the time available; both
+no-rows and rows dense mask paths agreed with each other, so the compact
+rows path remains unsafe and `LLAMA_KV_PAGED_TOPK` stays off by default and
+must stay off until this is fixed.
+
 ### 128k on phone and Qwen4 fit
 
 At 128k with everything paged, Qwen4 logical KV is 1040 MiB attention K8V4
@@ -496,10 +577,12 @@ plus 340 MiB indexer K, and exact physical layout is 1280 MiB attention +
 640 MiB indexer = 1920 MiB; hot budget is about 48 MiB. At 32k the measured
 paged hot total was 47.82 MiB and peak RSS fell by ~344.6 MiB; scaling the
 default 2.5 GiB pager by that freed RAM gives 2844 MiB and +13 expert slots
-per layer (+520 total) on the host. The phone is not ready yet: the indexer
-still touches all pooled K pages at active full context, and the top-K rows
-path is not yet proven equivalent to dense attention on all prompts. No phone
-test was run. The main remaining risk is the Qwen4 indexer read pattern at
-128k (640 MiB of pooled K read per token unless pooled keys are compacted or
-prefiltered) plus the unproven top-K numerical equivalence.
+per layer (+520 total) on the host. With `LLAMA_KV_PAGED_INDEXER_COMPACT=1`
+the 640 MiB/token pooled-K file-page read at 128k is gone (0 file pages;
+~44.7 MiB/token compact RAM, ~595 MiB/token less read; forced full-pool peak
+RSS saved 517 MiB measured). The main remaining blocker is the unproven
+compact top-K rows path (dissent on prompt4k K242 S9); top-K must stay off.
+Phone test is therefore still not ready: dense paged KV is measured on the
+host, but phone testing of paged KV needs the top-K question settled first.
+No phone test was run and phone was not touched.
 
