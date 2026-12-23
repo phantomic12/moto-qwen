@@ -427,25 +427,79 @@ disk on every dense decode step after the hot window; with dense attention
 all cold blocks are read each token, so this is where top-K sparse selection
 would be needed.
 
-### Step 3: not built
+### Step 3: exact 16-token blocks, Qwen4 indexer paging and top-K blocks
 
-Per the stop rule, top-K sparse block selection was not added. Step 1 holds;
-step 2 works on host for the standard attention cache, but does not meet the
-exact 4 KiB block layout and was not verified on a full 128k prompt. The
-unlinked spill file part already exists from the reused mmap KV code. Qwen4
-hybrid-indexer K (`is_indexer`) is also not paged by this switch; it remains
-in RAM.
+New work is behind env switches, all off by default:
+- Exact layout: when the KV file is used, `n_stream == 1`, V is not transposed
+  and tensors are allocated, each layer stores 16-token K and V blocks in one
+  4 KiB-padded stride (`GGML_TENSOR_FLAG_KV_BLOCK`, block stride in
+  `op_params`). K and V share the block base; the helper
+  `ggml_kv_row_offset()` maps a cell to its block and in-block row. Spill and
+  promote move whole blocks. The old contiguous path is unchanged when the
+  layout is off or not possible.
+- Qwen4 indexer K (`is_indexer`) now uses the same file-backed cache and gets
+  `LLAMA_KV_PAGED_INDEXER_HOT_MB` (default 16 MiB) for its hot budget.
+- Top-K: `LLAMA_KV_PAGED_TOPK=N` selects `LLAMA_KV_PAGED_SINK` sink blocks
+  plus the newest/heat-ranked blocks, and the existing attention-mask rows
+  list is filtered to those cells. `LLAMA_KV_PAGED_DEBUG=1` logged selected
+  block ranges during development.
 
-### 128k on phone and Qwen4 estimate
+Host Granite block sizes: K row 544 B, V row 288 B, one 16-token block is
+13,312 B -> stride 16,384 B (4 pages). Qwen4 attention block is 16,384 B and
+indexer K block is 8,192 B.
 
-From the earlier Qwen4 measurements in `docs/qwen4-35b-phone.md` (section
-11.10): at 8192 cells, F16 attention KV is 160 MiB (20 KiB/token, 10 layers)
-and indexer K is 40 MiB (5 KiB/token). Scaled to 128k (x16): F16 attention KV
-2560 MiB, indexer K 640 MiB. K8V4 scales attention KV by about 0.41, giving
-about 1040 MiB logical attention KV at 128k. With `LLAMA_KV_PAGED` the
-attention KV hot budget is 160 MiB, but the unpaged indexer K alone is still
-about 640 MiB in RAM. Together with weights, recurrent state and compute
-buffer, this still blocks 128k on the phone, and the cold-block dense-read
-cost is not solved without step 3. Not ready for the phone yet. No phone test
-was run.
+Qwen4 32k host runs (K8V4, `HOT_MB=32`, `INDEXER_HOT=16`, `-c 32768`, `-p
+"Hello"`, `-n 4`, `--temp 0 --seed 1`, 4 threads):
+
+| Mode | KV logical | Hot | Peak RSS | Expert slots |
+|---|---:|---:|---:|---:|
+| dense K8V4, 2500 MiB pager | 345 MiB attention | - | 4,032,052 KB | 90/layer (3600) |
+| paged, 2500 MiB pager | 480 MiB (320 attn + 160 idx) | 31.88 + 15.94 = 47.82 MiB | 3,679,200 KB | 90/layer (3600) |
+| paged, 2844 MiB pager | 480 MiB | 47.82 MiB | 3,684,852 KB | 103/layer (4120, +520) |
+
+Paged 32k freed 352,852 KB (~344.6 MiB) peak RSS and output `Hello! How can`
+matched dense. With the freed RAM the pager cache grew from 2500 to 2844 MiB
+and 13 more expert slots per layer fit (520 total). Caveat: the Qwen4
+indexer scores all pooled rows each token, so at full 32k/128k all indexer
+pages are touched in the active path. Paging saves allocated RAM for unused
+cells and makes the layout exact, but the indexer scoring read cost remains
+until a compact pooled-K tensor or a prefilter before the full indexer score
+is added. Indexer logical K is 160 MiB at 32k and 640 MiB at 128k.
+
+Granite top-K quality on a 4k-token prompt with the needle inside the sink
+blocks (`SINK=8`, `HOT_MB=256`, no spills): `K=64` and `K=128` both answered
+`The vault code is KIWI-91`; prompt/gen speed on that host run was 119.0/25.6
+t/s (K=64) and 93.8/17.5 t/s (K=128). On a 4k prompt with the needle in the
+middle, deleting filler blocks inside a dense mask flipped the greedy answer
+for some blocks and not others (`DROP=10` filler, `DROP=17` KIWI); the compact
+rows path gave a different greedy answer from dense+mask on the same attended
+cell set for one fragile case. Top-K selection and masking are implemented,
+but this path is not yet proven numerically equivalent to dense attention on
+all prompts.
+
+Full 128k Granite prompt (128,837 tokens including chat template), K8V4 +
+paged exact layout + sink 8, chosen `K=128`, `HOT_MB=64`, `-t 8`, `-n 16
+--temp 0 --seed 1`, spill dir `/home/yoav/kvspill` (disk):
+
+| Metric | Result |
+|---|---:|
+| Prompt | 128,837 tokens at 91.61 t/s (1406.4 s) |
+| Generation | 16 tokens at 15.35 t/s |
+| Peak RSS | 1,434,104 KB (~1400 MiB) |
+| Spill logical / allocated | 4096.00 MiB / 4026.75 MiB (269,248 spills, 257,728 promotions) |
+| Answer | held: `The launch code for the vault is BANANA-742` |
+
+### 128k on phone and Qwen4 fit
+
+At 128k with everything paged, Qwen4 logical KV is 1040 MiB attention K8V4
+plus 340 MiB indexer K, and exact physical layout is 1280 MiB attention +
+640 MiB indexer = 1920 MiB; hot budget is about 48 MiB. At 32k the measured
+paged hot total was 47.82 MiB and peak RSS fell by ~344.6 MiB; scaling the
+default 2.5 GiB pager by that freed RAM gives 2844 MiB and +13 expert slots
+per layer (+520 total) on the host. The phone is not ready yet: the indexer
+still touches all pooled K pages at active full context, and the top-K rows
+path is not yet proven equivalent to dense attention on all prompts. No phone
+test was run. The main remaining risk is the Qwen4 indexer read pattern at
+128k (640 MiB of pooled K read per token unless pooled keys are compacted or
+prefiltered) plus the unproven top-K numerical equivalence.
 

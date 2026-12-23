@@ -1,3 +1,27 @@
+diff --git a/ggml/include/ggml.h b/ggml/include/ggml.h
+index 9a824d401..55e61090d 100644
+--- a/ggml/include/ggml.h
++++ b/ggml/include/ggml.h
+@@ -501,6 +501,7 @@ extern "C" {
+         GGML_TENSOR_FLAG_PARAM   =  4, // ...contains trainable parameters
+         GGML_TENSOR_FLAG_LOSS    =  8, // ...defines loss for numerical optimization (multiple loss tensors add up)
+         GGML_TENSOR_FLAG_COMPUTE = 16, // ...must be computed
++        GGML_TENSOR_FLAG_KV_BLOCK = 32, // ...KV rows use 16-token blocks padded to 4 KiB pages
+     };
+ 
+     enum ggml_tri_type {
+@@ -1619,6 +1620,11 @@ extern "C" {
+     //   ne3 % ne12 == 0
+     //
+     // return view(a)
++    // Byte offset of row `row` inside a KV tensor with GGML_TENSOR_FLAG_KV_BLOCK.
++    // Returns row*row_bytes for ordinary tensors. For block tensors op_params[0] = block tokens,
++    // op_params[1] = block stride bytes, op_params[2] = byte offset of this tensor inside a block.
++    GGML_API size_t ggml_kv_row_offset(const struct ggml_tensor * t, int64_t row, size_t row_bytes);
++
+     GGML_API struct ggml_tensor * ggml_set_rows(
+             struct ggml_context * ctx,
+             struct ggml_tensor  * a,  // destination
 diff --git a/ggml/src/ggml-cpu/CMakeLists.txt b/ggml/src/ggml-cpu/CMakeLists.txt
 index 24f11e8fb..44d292d8c 100644
 --- a/ggml/src/ggml-cpu/CMakeLists.txt
@@ -1809,6 +1833,147 @@ index dc1a34978..77084bd7f 100644
      ggml_compute_forward_mul_mat_id_scale(params, dst);
  }
  
+diff --git a/ggml/src/ggml-cpu/ops.cpp b/ggml/src/ggml-cpu/ops.cpp
+index eccb836ab..2a207032b 100644
+--- a/ggml/src/ggml-cpu/ops.cpp
++++ b/ggml/src/ggml-cpu/ops.cpp
+@@ -5452,7 +5452,7 @@ static void ggml_compute_forward_get_rows_q(
+         GGML_ASSERT(i01 >= 0 && i01 < ne01);
+ 
+         dequantize_row_q(
+-                (const void *) ((char *) src0->data + i01*nb01 + i11*nb02 + i12*nb03),
++                (const void *) ((char *) src0->data + ggml_kv_row_offset(src0, i01, nb01) + i11*nb02 + i12*nb03),
+                      (float *) ((char *)  dst->data + i10*nb1  + i11*nb2  + i12*nb3), nc);
+     }
+ }
+@@ -5493,7 +5493,7 @@ static void ggml_compute_forward_get_rows_f16(
+         GGML_ASSERT(i01 >= 0 && i01 < ne01);
+ 
+         ggml_cpu_fp16_to_fp32(
+-            (const ggml_fp16_t*) ((char *) src0->data + i01*nb01 + i11*nb02 + i12*nb03),
++            (const ggml_fp16_t*) ((char *) src0->data + ggml_kv_row_offset(src0, i01, nb01) + i11*nb02 + i12*nb03),
+                        (float *) ((char *)  dst->data + i10*nb1  + i11*nb2  + i12*nb3), nc);
+     }
+ }
+@@ -5534,7 +5534,7 @@ static void ggml_compute_forward_get_rows_bf16(
+         GGML_ASSERT(i01 >= 0 && i01 < ne01);
+ 
+         ggml_cpu_bf16_to_fp32(
+-            (const ggml_bf16_t *) ((char *) src0->data + i01*nb01 + i11*nb02 + i12*nb03),
++            (const ggml_bf16_t *) ((char *) src0->data + ggml_kv_row_offset(src0, i01, nb01) + i11*nb02 + i12*nb03),
+                         (float *) ((char *)  dst->data + i10*nb1  + i11*nb2  + i12*nb3), nc);
+     }
+ }
+@@ -5576,7 +5576,7 @@ static void ggml_compute_forward_get_rows_f32(
+ 
+         ggml_vec_cpy_f32(nc,
+                 (float *) ((char *)  dst->data + i10*nb1  + i11*nb2  + i12*nb3),
+-                (float *) ((char *) src0->data + i01*nb01 + i11*nb02 + i12*nb03));
++                (float *) ((char *) src0->data + ggml_kv_row_offset(src0, i01, nb01) + i11*nb02 + i12*nb03));
+     }
+ }
+ 
+@@ -5704,11 +5704,11 @@ static void ggml_compute_forward_set_rows_impl(
+                 if constexpr (std::is_same_v<src_t, float>) {
+                     from_float(
+                             (const float *) ((char *) src0->data +  i*nb01 + i02*nb02 + i03*nb03),
+-                                            ((char *)  dst->data + i1*nb1  + i02*nb2  + i03*nb3), nc);
++                                            ((char *)  dst->data + ggml_kv_row_offset(dst, i1, nb1) + i02*nb2  + i03*nb3), nc);
+                 } else if constexpr (std::is_same_v<src_t, ggml_fp16_t>) {
+                     if (dst->type == GGML_TYPE_F16) {
+                         memcpy(
+-                                            ((char *)  dst->data + i1*nb1  + i02*nb2  + i03*nb3),
++                                            ((char *)  dst->data + ggml_kv_row_offset(dst, i1, nb1) + i02*nb2  + i03*nb3),
+                                             ((char *) src0->data +  i*nb01 + i02*nb02 + i03*nb03),
+                                             rs);
+                     } else {
+@@ -5717,12 +5717,12 @@ static void ggml_compute_forward_set_rows_impl(
+                                 (const ggml_fp16_t *) ((char *) src0->data + i*nb01 + i02*nb02 + i03*nb03),
+                                 wdata, nc);
+                         from_float(wdata,
+-                                ((char *) dst->data + i1*nb1 + i02*nb2 + i03*nb3), nc);
++                                ((char *) dst->data + ggml_kv_row_offset(dst, i1, nb1) + i02*nb2 + i03*nb3), nc);
+                     }
+                 } else if constexpr (std::is_same_v<src_t, ggml_bf16_t>) {
+                     if (dst->type == GGML_TYPE_BF16) {
+                         memcpy(
+-                                            ((char *)  dst->data + i1*nb1  + i02*nb2  + i03*nb3),
++                                            ((char *)  dst->data + ggml_kv_row_offset(dst, i1, nb1) + i02*nb2  + i03*nb3),
+                                             ((char *) src0->data +  i*nb01 + i02*nb02 + i03*nb03),
+                                             rs);
+                     } else {
+@@ -5731,7 +5731,7 @@ static void ggml_compute_forward_set_rows_impl(
+                                 (const ggml_bf16_t *) ((char *) src0->data + i*nb01 + i02*nb02 + i03*nb03),
+                                 wdata, nc);
+                         from_float(wdata,
+-                                ((char *) dst->data + i1*nb1 + i02*nb2 + i03*nb3), nc);
++                                ((char *) dst->data + ggml_kv_row_offset(dst, i1, nb1) + i02*nb2 + i03*nb3), nc);
+                     }
+                 } else {
+                     GGML_ABORT("src0->type = %d (%s) not supported", src0->type, ggml_type_name(src0->type));
+@@ -9083,7 +9083,7 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
+ 
+             float s; // KQ value
+ 
+-            const char * k_data = (const char *) k->data + (ik1*nbk1 + ik2*nbk2 + ik3*nbk3);
++            const char * k_data = (const char *) k->data + (ggml_kv_row_offset(k, ik1, nbk1) + ik2*nbk2 + ik3*nbk3);
+             kq_vec_dot(DK, &s, 0, k_data, 0, Q_q, 0, 1);
+ 
+             s = s*scale; // scale KQ value
+@@ -9099,7 +9099,7 @@ static void ggml_compute_forward_flash_attn_ext_f16_one_chunk(
+             float ms = 1.0f; // upon new higher max val, scale VKQ and KQ sum with this value
+             float vs = 1.0f; // post-softmax KQ value, expf(s - M)
+ 
+-            const char * v_data = ((const char *) v->data + (ik1*nbv1 + iv2*nbv2 + iv3*nbv3));
++            const char * v_data = ((const char *) v->data + (ggml_kv_row_offset(v, ik1, nbv1) + iv2*nbv2 + iv3*nbv3));
+ 
+             if (s > M) {
+                 // s is new maximum, ms < 1.0f, vs == expf(s - s) == 1.0f
+@@ -9364,7 +9364,7 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
+             // Pack K tile transposed: K_f32[dk][kv] so KV_TILE is contiguous (SIMD dim)
+             // Zero-pad the last tile so the GEMM always operates on KV_TILE_SZ columns
+             for (int tk = 0; tk < kv_tile; tk++) {
+-                const char * k_data = (const char *)k->data + kv_row(ic + tk)*nbk1 + ik2*nbk2 + ik3*nbk3;
++                const char * k_data = (const char *)k->data + ggml_kv_row_offset(k, kv_row(ic + tk), nbk1) + ik2*nbk2 + ik3*nbk3;
+                 if (k_type == GGML_TYPE_F16) {
+                     const ggml_fp16_t * k_f16 = (const ggml_fp16_t *)k_data;
+                     for (int64_t dk = 0; dk < DK; dk++) {
+@@ -9441,7 +9441,7 @@ static void ggml_compute_forward_flash_attn_ext_tiled(
+             // V accumulation: VKQ32 += softmax(KQ) * V
+             // Pack V tile to contiguous F32, zero-padded
+             for (int tk = 0; tk < kv_tile; tk++) {
+-                const char * v_data = (const char *)v->data + kv_row(ic + tk)*nbv1 + iv2*nbv2 + iv3*nbv3;
++                const char * v_data = (const char *)v->data + ggml_kv_row_offset(v, kv_row(ic + tk), nbv1) + iv2*nbv2 + iv3*nbv3;
+                 if (v_type == GGML_TYPE_F16) {
+                     ggml_cpu_fp16_to_fp32((const ggml_fp16_t *)v_data, V32 + tk * DV, DV);
+                 } else if (v_type == GGML_TYPE_F32) {
+@@ -9881,7 +9881,7 @@ static void ggml_compute_forward_flash_attn_back_f32(
+ 
+                     ggml_vec_dot_f32(neq0,
+                             S + i1, 0,
+-                            (float *) ((char *) k->data + (ik1*nbk1 + ik2*nbk2 + ik3*nbk3)), 0,
++                            (float *) ((char *) k->data + (ggml_kv_row_offset(k, ik1, nbk1) + ik2*nbk2 + ik3*nbk3)), 0,
+                             (float *) ((char *) q->data + (iq1*nbq1 + iq2*nbq2 + iq3*nbq3)), 0, 1);
+                 }
+ 
+@@ -9990,7 +9990,7 @@ static void ggml_compute_forward_flash_attn_back_f32(
+                 for (int64_t ic = 0; ic < D; ++ic) {
+                     ggml_vec_mad_f32(masked_begin,
+                             S,
+-                             (float *) ((char *) v->data + (          ic*nbv1  + iv2*nbv2 + iv3*nbv3)),
++                             (float *) ((char *) v->data + (ggml_kv_row_offset(v, ic, nbv1) + iv2*nbv2 + iv3*nbv3)),
+                             *(float *) ((char *) d->data + (ic*nbd0 + id1*nbd1 + id2*nbd2 + id3*nbd3)));
+                 }
+ 
+@@ -10020,7 +10020,7 @@ static void ggml_compute_forward_flash_attn_back_f32(
+                 for (int64_t ic = 0; ic < masked_begin; ++ic) {
+                     ggml_vec_mad_f32(D,
+                             (float *) ((char *) grad_q  + (iq1*nbgq1 + iq2*nbgq2  + iq3*nbgq3)),
+-                            (float *) ((char *) k->data + (ic*nbk1   + ik2*nbk2   + ik3*nbk3)),
++                            (float *) ((char *) k->data + (ggml_kv_row_offset(k, ic, nbk1) + ik2*nbk2   + ik3*nbk3)),
+                             S[ic]);
+                 }
+ 
 diff --git a/ggml/src/ggml-cpu/tiled/tiled.cpp b/ggml/src/ggml-cpu/tiled/tiled.cpp
 index 16465ac66..11703ad88 100644
 --- a/ggml/src/ggml-cpu/tiled/tiled.cpp
@@ -1930,11 +2095,34 @@ index 6f3e8dc13..65ae6d280 100644
  
  #ifdef __cplusplus
  }
+diff --git a/ggml/src/ggml.c b/ggml/src/ggml.c
+index 741da34e4..40a08c00b 100644
+--- a/ggml/src/ggml.c
++++ b/ggml/src/ggml.c
+@@ -2046,6 +2046,18 @@ struct ggml_tensor * ggml_format_name(struct ggml_tensor * tensor, const char *
+     return tensor;
+ }
+ 
++size_t ggml_kv_row_offset(const struct ggml_tensor * t, int64_t row, size_t row_bytes) {
++    const struct ggml_tensor * base = t->view_src ? t->view_src : t;
++    if ((base->flags & GGML_TENSOR_FLAG_KV_BLOCK) == 0) {
++        return (size_t) row * row_bytes;
++    }
++    const int32_t bt = base->op_params[0];
++    const size_t stride = (size_t) (uint32_t) base->op_params[1];
++    const size_t off = (size_t) (uint32_t) base->op_params[2];
++    GGML_ASSERT(bt > 0 && stride >= (size_t) bt * row_bytes);
++    return ((size_t) row / bt) * stride + off + ((size_t) row % bt) * row_bytes;
++}
++
+ struct ggml_tensor * ggml_view_tensor(
+         struct ggml_context * ctx,
+         struct ggml_tensor  * src) {
 diff --git a/src/llama-context.cpp b/src/llama-context.cpp
-index 45c5670a5..498bb6799 100644
+index 45c5670a5..604d4338a 100644
 --- a/src/llama-context.cpp
 +++ b/src/llama-context.cpp
-@@ -4934,6 +4934,32 @@ llama_context * llama_init_from_model(
+@@ -4934,6 +4934,39 @@ llama_context * llama_init_from_model(
          return nullptr;
      }
  
@@ -1961,6 +2149,13 @@ index 45c5670a5..498bb6799 100644
 +            const char * paged_dir = getenv("LLAMA_KV_PAGED_DIR");
 +            params.kv_offload_dir = (paged_dir != nullptr && paged_dir[0] != '\0') ? paged_dir : "/tmp";
 +            LLAMA_LOG_INFO("%s: LLAMA_KV_PAGED enabled: file-backed KV in %s\n", __func__, params.kv_offload_dir);
++            const char * kv_topk = getenv("LLAMA_KV_PAGED_TOPK");
++            if (kv_topk != nullptr && atoi(kv_topk) > 0 && model->arch != LLM_ARCH_QWEN4EXP) {
++                if (!params.kv_unified) {
++                    LLAMA_LOG_INFO("%s: LLAMA_KV_PAGED_TOPK enabled: forcing unified KV cache for top-K rows\n", __func__);
++                    params.kv_unified = true;
++                }
++            }
 +        }
 +    }
 +
@@ -1968,10 +2163,134 @@ index 45c5670a5..498bb6799 100644
          LLAMA_LOG_ERROR("%s: n_batch and n_ubatch cannot both be zero\n", __func__);
          return nullptr;
 diff --git a/src/llama-kv-cache.cpp b/src/llama-kv-cache.cpp
-index ecd14c68d..e9cd687f1 100644
+index ecd14c68d..01c008e43 100644
 --- a/src/llama-kv-cache.cpp
 +++ b/src/llama-kv-cache.cpp
-@@ -463,6 +463,8 @@ llama_kv_cache::llama_kv_cache(
+@@ -17,6 +17,7 @@
+ #if defined(__linux__) || defined(__APPLE__)
+ #include <fcntl.h>
+ #include <sys/mman.h>
++#include <sys/stat.h>
+ #include <unistd.h>
+ #endif
+ 
+@@ -68,6 +69,8 @@ static void ggml_gen_hadamard(ggml_tensor * tensor) {
+ // llama_kv_cache
+ //
+ 
++static constexpr uint32_t paged_block_tokens = 16;
++
+ llama_kv_cache::llama_kv_cache(
+         const llama_model & model,
+                      bool   no_alloc,
+@@ -173,6 +176,7 @@ llama_kv_cache::llama_kv_cache(
+     // keep the K/V of the sparse attention layers in a file in mmap_dir, mapped to host memory
+     // a no-alloc load picks the same layers, so --fit sees them in host memory and reserves the same graphs
+     const char * file_dir = (other || mmap_dir == nullptr || mmap_dir[0] == '\0') ? nullptr : mmap_dir;
++    const bool paged_exact_possible = file_dir != nullptr && !no_alloc && n_stream == 1 && !v_trans;
+     ggml_context_ptr ctx_file;
+ 
+     for (uint32_t il = 0; il < n_layer; il++) {
+@@ -235,7 +239,8 @@ llama_kv_cache::llama_kv_cache(
+ 
+         LLAMA_LOG_DEBUG("%s: layer %3d: dev = %s\n", __func__, il, dev_name);
+ 
+-        const bool in_file = file_dir != nullptr && !is_indexer && name_tag[0] == '\0' &&
++        const bool in_file = file_dir != nullptr &&
++                             (name_tag[0] == '\0' || strcmp(name_tag, "idx_") == 0) &&
+                              (filter_mmap == nullptr || filter_mmap(il));
+ 
+         ggml_context * ctx = nullptr;
+@@ -266,6 +271,22 @@ llama_kv_cache::llama_kv_cache(
+         has_k && ggml_format_name(k, "cache_%sk_l%d", name_tag, il);
+         has_v && ggml_format_name(v, "cache_%sv_l%d", name_tag, il);
+ 
++        if (in_file && paged_exact_possible) {
++            const size_t row_k = ggml_row_size(k->type, k->ne[0]);
++            const size_t row_v = v ? ggml_row_size(v->type, v->ne[0]) : 0;
++            const size_t block_stride = GGML_PAD(paged_block_tokens * (row_k + row_v), 4096);
++            k->flags |= GGML_TENSOR_FLAG_KV_BLOCK;
++            k->op_params[0] = paged_block_tokens;
++            k->op_params[1] = (int32_t) block_stride;
++            k->op_params[2] = 0;
++            if (v) {
++                v->flags |= GGML_TENSOR_FLAG_KV_BLOCK;
++                v->op_params[0] = paged_block_tokens;
++                v->op_params[1] = (int32_t) block_stride;
++                v->op_params[2] = (int32_t) (paged_block_tokens * row_k);
++            }
++        }
++
+         std::vector<ggml_tensor *> k_stream;
+         std::vector<ggml_tensor *> v_stream;
+ 
+@@ -316,10 +337,27 @@ llama_kv_cache::llama_kv_cache(
+ #else
+         const size_t page = 4096;
+ 
++        const bool paged_exact = paged_exact_possible && ctx_file &&
++            std::any_of(layers.begin(), layers.end(), [&](const auto & l) {
++                return (l.k->flags & GGML_TENSOR_FLAG_KV_BLOCK) != 0;
++            });
++
+         size_t size = 0;
+-        for (ggml_tensor * t = ggml_get_first_tensor(ctx_file.get()); t; t = ggml_get_next_tensor(ctx_file.get(), t)) {
+-            if (t->view_src == nullptr) {
+-                size += GGML_PAD(ggml_nbytes(t), page);
++        if (paged_exact) {
++            std::set<const ggml_tensor *> counted;
++            const size_t n_blocks_pad = (kv_size + paged_block_tokens - 1)/paged_block_tokens;
++            for (const auto & layer : layers) {
++                if (!kv_file_layers.count(layer.il) || !layer.k || counted.count(layer.k)) {
++                    continue;
++                }
++                counted.insert(layer.k);
++                size += n_blocks_pad * (size_t) (uint32_t) layer.k->op_params[1];
++            }
++        } else {
++            for (ggml_tensor * t = ggml_get_first_tensor(ctx_file.get()); t; t = ggml_get_next_tensor(ctx_file.get(), t)) {
++                if (t->view_src == nullptr) {
++                    size += GGML_PAD(ggml_nbytes(t), page);
++                }
+             }
+         }
+ 
+@@ -348,10 +386,30 @@ llama_kv_cache::llama_kv_cache(
+         ggml_backend_buffer_t buf = ggml_backend_cpu_buffer_from_ptr(kv_file->addr, size);
+ 
+         size_t offs = 0;
+-        for (ggml_tensor * t = ggml_get_first_tensor(ctx_file.get()); t; t = ggml_get_next_tensor(ctx_file.get(), t)) {
+-            if (t->view_src == nullptr) {
+-                ggml_backend_tensor_alloc(buf, t, (char *) kv_file->addr + offs);
+-                offs += GGML_PAD(ggml_nbytes(t), page);
++        if (paged_exact) {
++            std::set<const ggml_tensor *> done;
++            const size_t n_blocks_pad = (kv_size + paged_block_tokens - 1)/paged_block_tokens;
++            for (const auto & layer : layers) {
++                if (!kv_file_layers.count(layer.il) || !layer.k || done.count(layer.k)) {
++                    continue;
++                }
++                done.insert(layer.k);
++                ggml_tensor * k = layer.k;
++                ggml_tensor * v = layer.v;
++                const size_t stride = (size_t) (uint32_t) k->op_params[1];
++                // K and V of a layer share the same 16-token block base; V starts at op_params[2]
++                ggml_backend_tensor_alloc(buf, k, (char *) kv_file->addr + offs);
++                if (v) {
++                    ggml_backend_tensor_alloc(buf, v, (char *) kv_file->addr + offs);
++                }
++                offs += n_blocks_pad * stride;
++            }
++        } else {
++            for (ggml_tensor * t = ggml_get_first_tensor(ctx_file.get()); t; t = ggml_get_next_tensor(ctx_file.get(), t)) {
++                if (t->view_src == nullptr) {
++                    ggml_backend_tensor_alloc(buf, t, (char *) kv_file->addr + offs);
++                    offs += GGML_PAD(ggml_nbytes(t), page);
++                }
+             }
+         }
+         for (ggml_tensor * t = ggml_get_first_tensor(ctx_file.get()); t; t = ggml_get_next_tensor(ctx_file.get(), t)) {
+@@ -463,6 +521,8 @@ llama_kv_cache::llama_kv_cache(
  
      init_rotation(name_tag);
  
@@ -1980,16 +2299,26 @@ index ecd14c68d..e9cd687f1 100644
      const char * LLAMA_KV_CACHE_DEBUG = getenv("LLAMA_KV_CACHE_DEBUG");
      debug = LLAMA_KV_CACHE_DEBUG ? atoi(LLAMA_KV_CACHE_DEBUG) : 0;
  }
-@@ -569,6 +571,320 @@ llama_kv_cache::kv_file_map::~kv_file_map() {
+@@ -569,6 +629,524 @@ llama_kv_cache::kv_file_map::~kv_file_map() {
  #endif
  }
  
 +llama_kv_cache::~llama_kv_cache() {
 +    if (paged.enabled) {
-+        LLAMA_LOG_INFO("%s: KV paged summary: block=%u tokens, %u blocks/layer, hot_budget=%.2f MiB, hot_max=%.2f MiB, spills=%llu, promotions=%llu\n",
-+                __func__, paged.block_tokens, paged.n_blocks, paged.budget_bytes/(1024.0*1024.0), paged.hot_bytes/(1024.0*1024.0),
++        LLAMA_LOG_INFO("%s: KV paged summary: block=%u tokens, %u blocks/layer, exact=%d, topk=%u blocks, hot_budget=%.2f MiB, hot_max=%.2f MiB, spills=%llu blocks, promotions=%llu blocks\n",
++                __func__, paged.block_tokens, paged.n_blocks, paged.exact ? 1 : 0, paged.topk_blocks,
++                paged.budget_bytes/(1024.0*1024.0), paged.hot_bytes/(1024.0*1024.0),
 +                (unsigned long long) paged.spills, (unsigned long long) paged.promotions);
 +    }
++#if defined(__linux__) || defined(__APPLE__)
++    if (kv_file && kv_file->fd >= 0) {
++        struct stat st;
++        if (fstat(kv_file->fd, &st) == 0) {
++            LLAMA_LOG_INFO("%s: KV paged spill file: logical=%.2f MiB, allocated=%.2f MiB\n",
++                    __func__, st.st_size/(1024.0*1024.0), (double) st.st_blocks*512.0/(1024.0*1024.0));
++        }
++    }
++#endif
 +}
 +
 +void llama_kv_cache::paged_init() {
@@ -1998,36 +2327,55 @@ index ecd14c68d..e9cd687f1 100644
 +    if (env == nullptr || atoi(env) == 0) {
 +        return;
 +    }
-+    if (other || is_indexer || !kv_file || layers.empty()) {
++    if (other || !kv_file || layers.empty()) {
 +        return;
 +    }
 +
 +    paged = kv_paged_state{};
 +    paged.enabled = true;
-+    paged.block_tokens = 16;
++    paged.block_tokens = paged_block_tokens;
 +    paged.kv_size = get_size();
 +    paged.n_blocks = (paged.kv_size + paged.block_tokens - 1)/paged.block_tokens;
 +
 +    const char * e_hot  = getenv("LLAMA_KV_PAGED_HOT_MB");
 +    const char * e_tok  = getenv("LLAMA_KV_PAGED_HOT_TOKENS");
 +    const char * e_sink = getenv("LLAMA_KV_PAGED_SINK");
++    const char * e_topk = getenv("LLAMA_KV_PAGED_TOPK");
++    const char * e_ihot = getenv("LLAMA_KV_PAGED_INDEXER_HOT_MB");
 +
 +    long   hot_mb     = e_hot  ? atol(e_hot)  : 160;
 +    long   hot_tokens = e_tok  ? atol(e_tok)  : 0;
 +    long   sink_blocks = e_sink ? atol(e_sink) : 4;
++    long   topk_blocks = e_topk ? atol(e_topk) : 0;
++    long   indexer_hot = e_ihot ? atol(e_ihot) : 0;
 +    if (hot_mb <= 0) {
 +        hot_mb = 160;
++    }
++    bool has_v_file = false;
++    for (const auto & layer : layers) {
++        if (kv_file_layers.count(layer.il) && layer.k && layer.v) {
++            has_v_file = true;
++            break;
++        }
++    }
++    if (indexer_hot > 0 && !has_v_file) {
++        hot_mb = indexer_hot;
 +    }
 +    if (sink_blocks < 0) {
 +        sink_blocks = 0;
 +    }
++    if (topk_blocks < 0) {
++        topk_blocks = 0;
++    }
 +
 +    paged.sink_blocks = (uint32_t) sink_blocks;
++    paged.topk_blocks = (uint32_t) std::min<long>(topk_blocks, paged.n_blocks);
 +    paged.budget_bytes = (uint64_t) hot_mb*1024ull*1024ull;
++    paged.topk.assign(paged.n_blocks, 0);
 +
 +    size_t n_cand = 0;
 +    for (const auto & layer : layers) {
-+        if (kv_file_layers.count(layer.il) && layer.k && layer.v) {
++        if (kv_file_layers.count(layer.il) && layer.k) {
 +            n_cand++;
 +        }
 +    }
@@ -2038,51 +2386,69 @@ index ecd14c68d..e9cd687f1 100644
 +
 +    uint64_t actual_hot = 0;
 +    for (const auto & layer : layers) {
-+        if (!kv_file_layers.count(layer.il) || !layer.k || !layer.v) {
++        if (!kv_file_layers.count(layer.il) || !layer.k) {
 +            continue;
 +        }
 +
 +        kv_paged_layer L;
 +        L.il = layer.il;
 +        L.k_base = (const char *) layer.k->data;
-+        L.v_base = (const char *) layer.v->data;
++        L.v_base = layer.v ? (const char *) layer.v->data : nullptr;
 +        L.k_size = ggml_nbytes(layer.k);
-+        L.v_size = ggml_nbytes(layer.v);
++        L.v_size = layer.v ? ggml_nbytes(layer.v) : 0;
 +        L.k_off  = (size_t) (L.k_base - (const char *) kv_file->addr);
-+        L.v_off  = (size_t) (L.v_base - (const char *) kv_file->addr);
++        L.v_off  = layer.v ? (size_t) (L.v_base - (const char *) kv_file->addr) : L.k_off;
 +        L.k_row  = layer.k->nb[1];
-+        L.v_row  = layer.v->nb[1];
-+        L.k_blk  = L.k_row * paged.block_tokens;
-+        L.v_blk  = L.v_row * paged.block_tokens;
++        L.v_row  = layer.v ? layer.v->nb[1] : 0;
++        L.exact  = (layer.k->flags & GGML_TENSOR_FLAG_KV_BLOCK) != 0;
++        if (L.exact) {
++            paged.exact = true;
++            L.blk_stride = (size_t) (uint32_t) layer.k->op_params[1];
++            L.blk_off = L.k_off;
++            L.k_blk = L.blk_stride;
++            L.v_blk = 0;
++            L.shared_blk = layer.v != nullptr;
++        } else {
++            if (!layer.v) {
++                continue;
++            }
++            L.k_blk = L.k_row * paged.block_tokens;
++            L.v_blk = L.v_row * paged.block_tokens;
++        }
 +
 +        uint32_t hb = 1;
++        const uint64_t blk_bytes = (uint64_t) L.k_blk + L.v_blk;
 +        if (hot_tokens > 0) {
 +            hb = (uint32_t) ((hot_tokens + paged.block_tokens - 1)/paged.block_tokens);
 +        } else {
 +            const uint64_t per_layer = paged.budget_bytes / n_cand;
-+            const uint64_t blk_bytes = (uint64_t) L.k_blk + L.v_blk;
 +            if (blk_bytes > 0) {
 +                hb = (uint32_t) std::max<uint64_t>(1, per_layer / blk_bytes);
 +            }
 +        }
++        if (paged.topk_blocks > 0) {
++            hb = std::max<uint32_t>(hb, paged.topk_blocks);
++        }
 +        hb = std::min<uint32_t>(hb, paged.n_blocks);
 +        L.hot_blocks = hb;
 +        L.heat.assign(paged.n_blocks, 0);
++        L.last_use.assign(paged.n_blocks, 0);
 +        L.hot.assign (paged.n_blocks, 0);
 +
-+        actual_hot += (uint64_t) hb * ((uint64_t) L.k_blk + L.v_blk);
++        actual_hot += (uint64_t) hb * blk_bytes;
 +
-+        LLAMA_LOG_INFO("%s: paged layer %u: K %zu B/cell, V %zu B/cell, block %zu B, hot_blocks %u (%.2f MiB)\n",
-+                __func__, L.il, L.k_row, L.v_row, L.k_blk + L.v_blk, L.hot_blocks,
-+                (double) L.hot_blocks*((uint64_t) L.k_blk + L.v_blk)/(1024.0*1024.0));
++        LLAMA_LOG_INFO("%s: paged layer %u: K %zu B/cell, V %zu B/cell, block %zu B%s, hot_blocks %u (%.2f MiB)\n",
++                __func__, L.il, L.k_row, L.v_row, blk_bytes, L.exact ? " (exact)" : "", L.hot_blocks,
++                (double) L.hot_blocks*blk_bytes/(1024.0*1024.0));
 +
 +        paged.layers.push_back(std::move(L));
 +    }
 +
 +    paged.hot_bytes = actual_hot;
 +
-+    LLAMA_LOG_INFO("%s: LLAMA_KV_PAGED enabled: block=%u tokens, %u blocks, layers=%zu, sink=%u blocks, hot_budget=%.2f MiB, hot max=%.2f MiB\n",
-+            __func__, paged.block_tokens, paged.n_blocks, paged.layers.size(), paged.sink_blocks,
++    LLAMA_LOG_INFO("%s: LLAMA_KV_PAGED enabled: block=%u tokens, %u blocks, layers=%zu, exact=%d, sink=%u blocks, topk=%u blocks, hot_budget=%.2f MiB, hot max=%.2f MiB\n",
++            __func__, paged.block_tokens, paged.n_blocks, paged.layers.size(), paged.exact ? 1 : 0,
++            paged.sink_blocks, paged.topk_blocks,
 +            paged.budget_bytes/(1024.0*1024.0), paged.hot_bytes/(1024.0*1024.0));
 +#endif
 +}
@@ -2091,18 +2457,42 @@ index ecd14c68d..e9cd687f1 100644
 +    if (!paged.enabled || paged.layers.empty()) {
 +        return;
 +    }
-+    (void) sinfo;
 +
-+    uint32_t max_used = 0;
-+    for (uint32_t s = 0; s < n_stream; ++s) {
-+        max_used = std::max(max_used, v_cells[s].used_max_p1());
++    // mark the 16-token blocks written by this ubatch: cells for later ubatches may already be reserved
++    uint32_t written_lo = 1u << 30;
++    uint32_t written_hi = 0;
++    for (const auto & idxs : sinfo.idxs) {
++        for (uint32_t c : idxs) {
++            if (c == UINT32_MAX) {
++                continue;
++            }
++            const uint32_t b = c / paged.block_tokens;
++            written_lo = std::min(written_lo, b);
++            written_hi = std::max(written_hi, b);
++        }
 +    }
-+    const uint32_t used_blocks = std::min<uint32_t>(paged.n_blocks, (max_used + paged.block_tokens - 1)/paged.block_tokens);
++    const uint32_t written_end = written_lo <= written_hi ? std::min<uint32_t>(paged.n_blocks, written_hi + 1) : 0;
++    const uint32_t used_blocks = std::max<uint32_t>(paged.written_blocks, written_end);
++    paged.written_blocks = used_blocks;
++    if (written_lo <= written_hi) {
++        for (auto & L : paged.layers) {
++            L.dirty_lo = std::min(L.dirty_lo, written_lo);
++            L.dirty_hi = std::max(L.dirty_hi, written_hi);
++        }
++    }
 +
 +    paged.n_ubatches++;
 +    for (auto & L : paged.layers) {
++        if (written_lo <= written_hi) {
++            const uint32_t w1 = std::min<uint32_t>(written_hi + 1, paged.n_blocks);
++            for (uint32_t b = written_lo; b < w1; ++b) {
++                L.last_use[b] = paged.n_ubatches;
++            }
++        }
 +        for (uint32_t b = 0; b < used_blocks; ++b) {
-+            L.heat[b] += 1;
++            if (L.last_use[b] > 0) {
++                L.heat[b] += 1;
++            }
 +        }
 +    }
 +
@@ -2125,6 +2515,45 @@ index ecd14c68d..e9cd687f1 100644
 +    }
 +}
 +
++void llama_kv_cache::paged_update_topk(uint32_t used) {
++    if (paged.topk_blocks == 0 || paged.layers.empty()) {
++        return;
++    }
++    const auto & heat = paged.layers.front().heat;
++    const auto & last = paged.layers.front().last_use;
++    const uint32_t k = std::min<uint32_t>(paged.topk_blocks, used);
++    const uint32_t sink = std::min<uint32_t>(paged.sink_blocks, k);
++    std::fill(paged.topk.begin(), paged.topk.end(), 0);
++    for (uint32_t b = 0; b < sink; ++b) {
++        paged.topk[b] = 1;
++    }
++    if (k > sink) {
++        std::vector<uint32_t> cand;
++        cand.reserve(used - sink);
++        for (uint32_t b = sink; b < used; ++b) {
++            if (last[b] > 0) {
++                cand.push_back(b);
++            }
++        }
++        auto cmp = [&](uint32_t a, uint32_t b) {
++            if (last[a] != last[b]) {
++                return last[a] > last[b];
++            }
++            if (heat[a] != heat[b]) {
++                return heat[a] > heat[b];
++            }
++            return a > b;
++        };
++        const uint32_t take = std::min<uint32_t>(k - sink, (uint32_t) cand.size());
++        if (take < cand.size()) {
++            std::partial_sort(cand.begin(), cand.begin() + take, cand.end(), cmp);
++        }
++        for (uint32_t i = 0; i < take; ++i) {
++            paged.topk[cand[i]] = 1;
++        }
++    }
++}
++
 +void llama_kv_cache::paged_rebalance() {
 +#if defined(__linux__) || defined(__APPLE__)
 +    if (!paged.enabled || !kv_file || paged.layers.empty()) {
@@ -2135,6 +2564,8 @@ index ecd14c68d..e9cd687f1 100644
 +    const uint32_t bt = paged.block_tokens;
 +    const uint32_t n_blocks = paged.n_blocks;
 +    const uint32_t used = std::min<uint32_t>(paged.used_blocks, n_blocks);
++
++    paged_update_topk(used);
 +
 +    for (auto & L : paged.layers) {
 +        const uint32_t hb = std::min<uint32_t>(L.hot_blocks, used);
@@ -2152,6 +2583,9 @@ index ecd14c68d..e9cd687f1 100644
 +            }
 +            const uint32_t k = hb - sink;
 +            auto cmp = [&](uint32_t a, uint32_t b) {
++                if (L.last_use[a] != L.last_use[b]) {
++                    return L.last_use[a] > L.last_use[b];
++                }
 +                if (L.heat[a] != L.heat[b]) {
 +                    return L.heat[a] > L.heat[b];
 +                }
@@ -2164,6 +2598,95 @@ index ecd14c68d..e9cd687f1 100644
 +            for (uint32_t i = 0; i < take; ++i) {
 +                want[cand[i]] = 1;
 +            }
++        }
++
++        if (L.exact) {
++            // whole 16-token blocks occupy whole 4 KiB pages: spill/promote runs of blocks in batches
++            std::vector<uint8_t> drop_flag(n_blocks, 0);
++            std::vector<uint8_t> promote_flag(n_blocks, 0);
++            for (uint32_t b = 0; b < used; ++b) {
++                const bool was_hot = L.hot[b] != 0;
++                const bool should = want[b] != 0;
++                if (was_hot && !should) {
++                    drop_flag[b] = 1;
++                } else if (!was_hot && should) {
++                    promote_flag[b] = 1;
++                }
++                L.hot[b] = should ? 1 : 0;
++            }
++            for (uint32_t b = used; b < n_blocks; ++b) {
++                if (L.hot[b]) {
++                    drop_flag[b] = 1;
++                    L.hot[b] = 0;
++                }
++            }
++            if (L.dirty_lo <= L.dirty_hi) {
++                const uint32_t b0 = std::min<uint32_t>(L.dirty_lo, used);
++                const uint32_t b1 = std::min<uint32_t>(L.dirty_hi + 1, used);
++                for (uint32_t b = b0; b < b1; ++b) {
++                    if (!L.hot[b]) {
++                        drop_flag[b] = 1;
++                    }
++                }
++                L.dirty_lo = 1u << 30;
++                L.dirty_hi = 0;
++            }
++
++            const size_t stride = L.blk_stride;
++            for (uint32_t b = 0; b < n_blocks; ) {
++                if (!drop_flag[b]) {
++                    ++b;
++                    continue;
++                }
++                uint32_t e = b + 1;
++                while (e < n_blocks && drop_flag[e]) {
++                    ++e;
++                }
++                size_t off = L.blk_off + (size_t) b * stride;
++                size_t len = (size_t) (e - b) * stride;
++                if (off < kv_file->size) {
++                    if (off + len > kv_file->size) {
++                        len = kv_file->size - off;
++                    }
++                    off &= ~(page - 1);
++                    len = (len + (page - 1)) & ~(page - 1);
++                    if (off + len > kv_file->size) {
++                        len = kv_file->size - off;
++                    }
++                    char * addr = (char *) kv_file->addr + off;
++                    msync(addr, len, MS_SYNC);
++                    madvise(addr, len, MADV_DONTNEED);
++#if defined(__linux__)
++                    posix_fadvise(kv_file->fd, (off_t) off, (off_t) len, POSIX_FADV_DONTNEED);
++#endif
++                }
++                paged.spills += (e - b);
++                b = e;
++            }
++            for (uint32_t b = 0; b < n_blocks; ) {
++                if (!promote_flag[b]) {
++                    ++b;
++                    continue;
++                }
++                uint32_t e = b + 1;
++                while (e < n_blocks && promote_flag[e]) {
++                    ++e;
++                }
++                size_t off = L.blk_off + (size_t) b * stride;
++                size_t len = (size_t) (e - b) * stride;
++                if (off < kv_file->size) {
++                    if (off + len > kv_file->size) {
++                        len = kv_file->size - off;
++                    }
++                    for (size_t p = off; p < off + len; p += page) {
++                        volatile unsigned char c = *((volatile unsigned char *) kv_file->addr + p);
++                        (void) c;
++                    }
++                }
++                paged.promotions += (e - b);
++                b = e;
++            }
++            continue;
 +        }
 +
 +        auto blk_range = [&](bool is_k, uint32_t b, size_t & off, size_t & len) {
@@ -2301,7 +2824,43 @@ index ecd14c68d..e9cd687f1 100644
  bool llama_kv_cache::seq_rm(llama_seq_id seq_id, llama_pos p0, llama_pos p1) {
      // TODO: refactor [TAG_KV_CACHE_SHARE_CELLS]
      if (other) {
-@@ -1374,6 +1690,8 @@ void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch &
+@@ -1108,7 +1686,7 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
+                     if (cells.is_empty(i)) {
+                         cur = '.';
+                     } else {
+-                        cur = std::to_string(cells.pos_get(i));
++                        cur = std::to_string(v_cells[0].pos_get(i));
+                     }
+                     const int n = cur.size();
+                     for (int j = 0; j < 5 - n; ++j) {
+@@ -1216,7 +1794,7 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
+                 bool can_use = cells.is_empty(idx);
+ 
+                 if (!can_use && cells.seq_count(idx) == 1) {
+-                    const llama_pos pos_cell = cells.pos_get(idx);
++                    const llama_pos pos_cell = v_cells[0].pos_get(idx);
+ 
+                     // (disabled) causal mask
+                     // note: it's better to purge any "future" tokens beforehand
+@@ -1233,7 +1811,7 @@ llama_kv_cache::slot_info llama_kv_cache::find_slot(const llama_ubatch & ubatch,
+                         }
+                     }
+                 } else if (!can_use && n_swa > 0 && swa_type != LLAMA_SWA_TYPE_NONE) {
+-                    const llama_pos pos_cell = cells.pos_get(idx);
++                    const llama_pos pos_cell = v_cells[0].pos_get(idx);
+                     const auto &    seq_set  = cells.seq_get_all(idx);
+ 
+                     // SWA mask
+@@ -1308,7 +1886,7 @@ void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch &
+             if (!cells.is_empty(idx)) {
+                 // the cell can be shared by several sequences (see find_slot)
+                 const auto &    seq_set = cells.seq_get_all(idx);
+-                const llama_pos pos     = cells.pos_get(idx);
++                const llama_pos pos     = v_cells[0].pos_get(idx);
+ 
+                 for (uint32_t seq_id = 0; seq_id < LLAMA_MAX_SEQ; ++seq_id) {
+                     if (seq_set.test(seq_id)) {
+@@ -1374,6 +1952,8 @@ void llama_kv_cache::apply_ubatch(const slot_info & sinfo, const llama_ubatch &
  
          head = sinfo.idxs[s].back() + 1;
      }
@@ -2310,8 +2869,241 @@ index ecd14c68d..e9cd687f1 100644
  }
  
  bool llama_kv_cache::get_can_shift() const {
+@@ -1381,6 +1961,9 @@ bool llama_kv_cache::get_can_shift() const {
+     if (model.arch == LLM_ARCH_STEP35) {
+         return false;
+     }
++    if (paged.enabled) {
++        return false;
++    }
+     if (hparams.n_pos_per_embd() > 1) {
+         return false;
+     }
+@@ -1552,6 +2135,11 @@ uint32_t llama_kv_cache::get_n_kv_rows(const llama_ubatch & ubatch) const {
+         n_max = std::max(n_max, std::min(n, cells.used_max_p1()));
+     }
+ 
++    if (paged.enabled && paged.topk_blocks > 0) {
++        const uint32_t cap = std::min<uint32_t>(get_size(), paged.topk_blocks * paged.block_tokens);
++        return std::min(std::max(n_pad_cur, GGML_PAD(cap, n_pad_cur)), get_size());
++    }
++
+     // pad like n_kv so that the graph can be reused
+     // never 0, it means that kv_rows are not used (f.ex. the sequences have no cells yet in a cache that shares the cells of another one)
+     return std::min(std::max(n_pad_cur, GGML_PAD(n_max, n_pad_cur)), get_size());
+@@ -1963,7 +2551,7 @@ static void set_input_attn_mask_impl(const args_set_input_attn_mask & args, T *
+                     goto skip;
+                 }
+ 
+-                p0 = cells.pos_get(j);
++                p0 = v_cells[0].pos_get(j);
+ 
+                 if (!alibi) {
+                     if (!prev) {
+@@ -2066,7 +2654,34 @@ void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const
+         const auto & cells = v_cells[0];
+         int32_t * data = (int32_t *) attn_mask.rows->data;
+ 
+-        cells.get_seq_cells(get_kv_rows_slices(*ubatch, n_slices, n_swa, swa_type), data, n_rows);
++        const auto slices = get_kv_rows_slices(*ubatch, n_slices, n_swa, swa_type);
++
++        if (paged.enabled && paged.topk_blocks > 0) {
++            // the full cell list can be longer than the top-K row buffer
++            std::vector<int32_t> all((size_t) n_slices * cells.size(), -1);
++            cells.get_seq_cells(slices, all.data(), cells.size());
++            for (int64_t s = 0; s < n_slices; ++s) {
++                int32_t * row = data + s*n_rows;
++                int64_t keep = 0;
++                for (int64_t j = 0; j < (int64_t) cells.size(); ++j) {
++                    const int32_t cell = all[(size_t) s*cells.size() + j];
++                    if (cell < 0) {
++                        continue;
++                    }
++                    const uint32_t b = (uint32_t) cell / paged.block_tokens;
++                    if (b < paged.n_blocks && paged.topk[b]) {
++                        if (keep < n_rows) {
++                            row[keep++] = cell;
++                        }
++                    }
++                }
++                for (int64_t j = keep; j < n_rows; ++j) {
++                    row[j] = -1;
++                }
++            }
++        } else {
++            cells.get_seq_cells(slices, data, n_rows);
++        }
+     }
+ 
+     // the mask is left unallocated when the graph only stores K/V without attending
+@@ -2121,9 +2736,6 @@ void llama_kv_cache::set_input_attn_mask(const llm_attn_mask & attn_mask, const
+             set_input_attn_mask_impl<float>(args, (float *) dst->data, causal_attn);
+         }
+ 
+-        //const int64_t t_end = ggml_time_us();
+-
+-        //LLAMA_LOG_ERROR("%s: kq mask time: %0.3f ms\n", __func__, (t_end - t_start)/1000.0);
+     }
+ }
+ 
+@@ -2144,7 +2756,7 @@ void llama_kv_cache::set_input_pos_bucket(ggml_tensor * dst, const llama_ubatch
+         for (int i = 0; i < n_tokens; ++i) {
+             for (int j = 0; j < n_kv; ++j) {
+                 // the position when the cells is empty is irrelevant - it will be masked out later in the attention
+-                const llama_pos p0 = cells.is_empty(j) ? -1 : cells.pos_get(j);
++                const llama_pos p0 = cells.is_empty(j) ? -1 : v_cells[0].pos_get(j);
+ 
+                 data[h*(n_kv*n_tokens) + i*n_kv + j] = llama_relative_position_bucket(p0, ubatch->pos[i], hparams.n_rel_attn_bkts, false);
+             }
+@@ -2189,7 +2801,7 @@ void llama_kv_cache::set_input_kpool(ggml_tensor * pool_idxs, ggml_tensor * pool
+         seq_cells.clear();
+         for (uint32_t j = 0; j < n_kv; ++j) {
+             if (!cells.is_empty(j) && cells.seq_has(j, seq_id)) {
+-                seq_cells.emplace_back(cells.pos_get(j), (int32_t) j);
++                seq_cells.emplace_back(v_cells[0].pos_get(j), (int32_t) j);
+             }
+         }
+         if (!std::is_sorted(seq_cells.begin(), seq_cells.end())) {
+@@ -2232,7 +2844,7 @@ void llama_kv_cache::set_input_kpool(ggml_tensor * pool_idxs, ggml_tensor * pool
+     // the pooled key is rotated at the position of its first member, the M-RoPE planes are t, y, x, t
+     std::vector<int32_t> pool_pos_data(n_pool*n_planes, 0);
+     for (size_t k = 0; k < first.size(); ++k) {
+-        const llama_pos t = cells.pos_get(first[k]);
++        const llama_pos t = v_cells[0].pos_get(first[k]);
+         pool_pos_data[k] = t;
+         if (n_planes == 4) {
+             const auto & e = cells.ext_get(first[k]);
+@@ -2284,7 +2896,7 @@ void llama_kv_cache::set_input_relative_pos(ggml_tensor * dst, const llama_ubatc
+     for (uint32_t i = 0; i < ubatch->n_tokens; ++i) {
+         const auto & cells = v_cells.at(seq_to_stream.at(ubatch->seq_id[i][0]));
+         for (int64_t j = 0; j < n_kv; ++j) {
+-            const int64_t distance = cells.is_empty(j) ? -1 : int64_t(ubatch->pos[i]) - cells.pos_get(j);
++            const int64_t distance = cells.is_empty(j) ? -1 : int64_t(ubatch->pos[i]) - v_cells[0].pos_get(j);
+             data[i*n_kv + j] = distance >= 0 && distance < extent ? distance : extent;
+         }
+     }
+@@ -2364,7 +2976,7 @@ void llama_kv_cache::get_cells_in_pos_range(
+         if (cells.is_empty(c) || !cells.seq_has(c, seq_id)) {
+             continue;
+         }
+-        const llama_pos p = cells.pos_get(c);
++        const llama_pos p = v_cells[0].pos_get(c);
+         if (p >= p0 && p < p1) {
+             res.push_back(c);
+         }
+@@ -2558,7 +3170,7 @@ void llama_kv_cache::state_write(llama_io_write_i & io, llama_seq_id seq_id, lla
+ 
+             // check the cell is not SWA-masked
+             if (add_cell && seq_id != -1) {
+-                const bool is_masked = llama_hparams::is_masked_swa(n_swa, swa_type, cells.pos_get(i), cells.seq_pos_max(seq_id));
++                const bool is_masked = llama_hparams::is_masked_swa(n_swa, swa_type, v_cells[0].pos_get(i), cells.seq_pos_max(seq_id));
+ 
+                 add_cell = !is_masked;
+             }
+@@ -2692,7 +3304,7 @@ void llama_kv_cache::state_write_meta(llama_io_write_i & io, const cell_ranges_t
+                 }
+             }
+ 
+-            const llama_pos pos     = cells.pos_get(i);
++            const llama_pos pos     = v_cells[0].pos_get(i);
+             const uint32_t n_seq_id = seq_ids.size();
+ 
+             io.write(&pos,      sizeof(pos));
+@@ -2739,10 +3351,18 @@ void llama_kv_cache::state_write_data(llama_io_write_i & io, const cell_ranges_t
+         io.write(&k_size_row, sizeof(k_size_row));
+ 
+         // Read each range of cells of k_size length and write out
+-        for (const auto & range : cr.data) {
+-            const size_t range_size = range.second - range.first;
+-            const size_t buf_size = range_size * k_size_row;
+-            io.write_tensor(k, range.first * k_size_row, buf_size);
++        if (paged.exact) {
++            for (const auto & range : cr.data) {
++                for (uint32_t i = range.first; i < range.second; ++i) {
++                    io.write((const char *) k->data + ggml_kv_row_offset(k, i, k_size_row), k_size_row);
++                }
++            }
++        } else {
++            for (const auto & range : cr.data) {
++                const size_t range_size = range.second - range.first;
++                const size_t buf_size = range_size * k_size_row;
++                io.write_tensor(k, range.first * k_size_row, buf_size);
++            }
+         }
+     }
+ 
+@@ -2766,10 +3386,18 @@ void llama_kv_cache::state_write_data(llama_io_write_i & io, const cell_ranges_t
+             io.write(&v_size_row, sizeof(v_size_row));
+ 
+             // Read each range of cells of v_size length and write out
+-            for (const auto & range : cr.data) {
+-                const size_t range_size = range.second - range.first;
+-                const size_t buf_size = range_size * v_size_row;
+-                io.write_tensor(v, range.first * v_size_row, buf_size);
++            if (paged.exact) {
++                for (const auto & range : cr.data) {
++                    for (uint32_t i = range.first; i < range.second; ++i) {
++                        io.write((const char *) v->data + ggml_kv_row_offset(v, i, v_size_row), v_size_row);
++                    }
++                }
++            } else {
++                for (const auto & range : cr.data) {
++                    const size_t range_size = range.second - range.first;
++                    const size_t buf_size = range_size * v_size_row;
++                    io.write_tensor(v, range.first * v_size_row, buf_size);
++                }
+             }
+         }
+     } else {
+@@ -2927,7 +3555,7 @@ bool llama_kv_cache::state_read_meta(llama_io_read_i & io, uint32_t strm, uint32
+         GGML_ASSERT(sinfo.idxs[0].size() == cell_count);
+         for (uint32_t i = 0; i < cell_count; ++i) {
+             const uint32_t idx = sinfo.idxs[0][i];
+-            GGML_ASSERT(cells.pos_get(idx) == ubatch.pos[i]);
++            GGML_ASSERT(v_cells[0].pos_get(idx) == ubatch.pos[i]);
+             GGML_ASSERT(cells.seq_has(idx, dest_seq_id));
+         }
+     } else {
+@@ -3071,8 +3699,16 @@ bool llama_kv_cache::state_read_data(llama_io_read_i & io, uint32_t strm, uint32
+             return false;
+         }
+ 
+-        for (const auto & r : runs) {
+-            io.read_tensor(k, (size_t) r.from * k_size_row, (size_t) (r.to - r.from) * k_size_row);
++        if (paged.exact) {
++            for (const auto & r : runs) {
++                for (uint32_t i = r.from; i < r.to; ++i) {
++                    io.read((char *) k->data + ggml_kv_row_offset(k, i, k_size_row), k_size_row);
++                }
++            }
++        } else {
++            for (const auto & r : runs) {
++                io.read_tensor(k, (size_t) r.from * k_size_row, (size_t) (r.to - r.from) * k_size_row);
++            }
+         }
+     }
+ 
+@@ -3105,8 +3741,16 @@ bool llama_kv_cache::state_read_data(llama_io_read_i & io, uint32_t strm, uint32
+                 return false;
+             }
+ 
+-            for (const auto & r : runs) {
+-                io.read_tensor(v, (size_t) r.from * v_size_row, (size_t) (r.to - r.from) * v_size_row);
++            if (paged.exact) {
++                for (const auto & r : runs) {
++                    for (uint32_t i = r.from; i < r.to; ++i) {
++                        io.read((char *) v->data + ggml_kv_row_offset(v, i, v_size_row), v_size_row);
++                    }
++                }
++            } else {
++                for (const auto & r : runs) {
++                    io.read_tensor(v, (size_t) r.from * v_size_row, (size_t) (r.to - r.from) * v_size_row);
++                }
+             }
+         }
+     } else {
 diff --git a/src/llama-kv-cache.h b/src/llama-kv-cache.h
-index 07cd83ea2..28d504527 100644
+index 07cd83ea2..2e36c7c28 100644
 --- a/src/llama-kv-cache.h
 +++ b/src/llama-kv-cache.h
 @@ -123,7 +123,7 @@ public:
@@ -2323,7 +3115,7 @@ index 07cd83ea2..28d504527 100644
  
      // the K/V of layer il are in the file-backed host buffer
      bool layer_in_file(int32_t il) const { return kv_file_layers.count(il) > 0; }
-@@ -352,6 +352,44 @@ private:
+@@ -352,6 +352,56 @@ private:
      std::unique_ptr<kv_file_map> kv_file;
      std::set<int32_t>            kv_file_layers;
  
@@ -2340,34 +3132,59 @@ index 07cd83ea2..28d504527 100644
 +        size_t v_row = 0;
 +        size_t k_blk = 0;
 +        size_t v_blk = 0;
++        bool   exact = false;
++        bool   shared_blk = false;
++        size_t blk_stride = 0;
++        size_t blk_off = 0;
++        uint32_t dirty_lo = 1u << 30;
++        uint32_t dirty_hi = 0;
 +        uint32_t hot_blocks = 0;
 +        std::vector<uint32_t> heat;
++        std::vector<uint32_t> last_use;
 +        std::vector<uint8_t> hot;
 +    };
 +    struct kv_paged_state {
 +        bool enabled = false;
 +        bool ready = false;
++        bool exact = false;
 +        uint32_t block_tokens = 16;
 +        uint32_t sink_blocks = 4;
++        uint32_t topk_blocks = 0;
 +        uint32_t kv_size = 0;
 +        uint32_t n_blocks = 0;
 +        uint32_t used_blocks = 0;
++        uint32_t written_blocks = 0;
 +        uint32_t decode_steps = 0;
 +        uint32_t n_ubatches = 0;
 +        uint64_t spills = 0;
 +        uint64_t promotions = 0;
 +        uint64_t hot_bytes = 0;
 +        uint64_t budget_bytes = 0;
++        std::vector<uint8_t> topk;
 +        std::vector<kv_paged_layer> layers;
 +    };
 +    kv_paged_state paged;
 +    void paged_init();
 +    void paged_rebalance();
++    void paged_update_topk(uint32_t used);
 +    void paged_on_ubatch(const slot_info & sinfo, const llama_ubatch & ubatch);
 +
      // ggml contexts for the KV cache along with the allocated backend buffers:
      llama_memory_bufs ctxs_bufs;
  
+diff --git a/src/llama-memory-hybrid-idx.cpp b/src/llama-memory-hybrid-idx.cpp
+index 0e26705df..7f6921e8c 100644
+--- a/src/llama-memory-hybrid-idx.cpp
++++ b/src/llama-memory-hybrid-idx.cpp
+@@ -70,7 +70,7 @@ llama_memory_hybrid_idx::llama_memory_hybrid_idx(
+         return new llama_kv_cache(
+             model, no_alloc, hparams_idx, type_k, type_v, v_trans, offload, unified,
+             kv_size, n_seq_max, n_swa, swa_type,
+-            nullptr, filter_idx, nullptr, nullptr, "idx_");
++            nullptr, filter_idx, nullptr, nullptr, "idx_", false, attn_mmap_dir, nullptr);
+     }()) {}
+ 
+ llama_memory_context_ptr llama_memory_hybrid_idx::init_batch(llama_batch_allocr & balloc, uint32_t n_ubatch, bool embd_all) {
 diff --git a/src/llama-mmap.cpp b/src/llama-mmap.cpp
 index 5f158b6af..df9cdc7e8 100644
 --- a/src/llama-mmap.cpp
