@@ -1,0 +1,20 @@
+{
+  "url": "http://127.0.0.1:8001/",
+  "turns": [
+    {
+      "turn": 1,
+      "prompt_chars": 21477,
+      "reply": "OK",
+      "seconds": 368,
+      "sample": "2026-12-23 03:26:56\nMemAvailable:     851748 kB\nSwapCached:          784 kB\nSwapTotal:       5609740 kB\nSwapFree:        4826584 kB\n 6674 4094548\noom=-1000\n7.50.065.073 I slot print_timing: id  0 | task 0 | prompt eval time =  367665.34 ms /  4559 tokens (   80.65 ms per token,    12.40 tokens per second)\n7.50.065.102 I slot print_timing: id  0 | task 0 |        eval time =     243.20 ms /     2 tokens (  243.20 ms per token,     4.11 tokens per second)\n7.50.065.105 I slot print_timing: id  0 | task 0 |       total time =  367908.54 ms /  4561 tokens\nLMK_KILLS=0"
+    },
+    {
+      "turn": 2,
+      "prompt_chars": 21477,
+      "reply": "OK",
+      "seconds": 419,
+      "sample": "2026-12-23 03:33:56\nMemAvailable:     681092 kB\nSwapCached:         1216 kB\nSwapTotal:       5609740 kB\nSwapFree:        4659160 kB\n 6674 4351700\noom=-1000\n14.49.939.431 I slot print_timing: id  0 | task 7 | prompt eval time =  418462.27 ms /  4548 tokens (   92.01 ms per token,    10.87 tokens per second)\n14.49.939.441 I slot print_timing: id  0 | task 7 |        eval time =     257.70 ms /     2 tokens (  257.70 ms per token,     3.88 tokens per second)\n14.49.939.443 I slot print_timing: id  0 | task 7 |       total time =  418719.97 ms /  4550 tokens\nLMK_KILLS=0"
+    }
+  ],
+  "screenshot": "tools/boot-ai/proof/memtest-trim.png"
+}

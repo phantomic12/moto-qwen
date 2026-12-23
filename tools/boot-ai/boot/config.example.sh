@@ -7,7 +7,9 @@ LLAMA_BIN=/data/local/tmp/qwen4/bin/llama-server-pager
 LLAMA_MODEL=/data/local/tmp/qwen4/models/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf
 LLAMA_HOST=127.0.0.1
 LLAMA_PORT=8080
-LLAMA_CTX=16384
+# 12288 holds the tested 9.1k-token chat with headroom. 16k is out as a safe
+# default after the 8k chat memory test (trimmed cache still leaves little RAM).
+LLAMA_CTX=12288
 LLAMA_CTK=q4_0
 LLAMA_CTV=q4_0
 LLAMA_THREADS=4
@@ -16,10 +18,11 @@ LLAMA_KV_PAGED=1
 LLAMA_KV_PAGED_INDEXER_COMPACT=1
 LLAMA_KV_PAGED_TOPK=64
 LLAMA_KV_PAGED_SINK=4
-LLAMA_KV_PAGED_HOT_MB=32
-LLAMA_KV_PAGED_INDEXER_HOT_MB=16
+LLAMA_KV_PAGED_HOT_MB=16
+LLAMA_KV_PAGED_INDEXER_HOT_MB=8
 LLAMA_PAGER_LFU=0
-LLAMA_EXPERT_PAGER_MB=2500
+# Trimmed from 2500 after the 8k chat memory test (2000 holds 9.1k with 0 LMK).
+LLAMA_EXPERT_PAGER_MB=2000
 LLAMA_EXPERT_PAGER_POLICY=lru
 LLAMA_EXPERT_PAGER_WORKERS=8
 LLAMA_EXPERT_PAGER_DEBUG=1
@@ -50,6 +53,13 @@ AGENT_PORT=2222
 AGENT_HOME=/data/adb/boot-ai
 SSHD_BIN=/data/local/tmp/boot-ai/bin/dropbear
 SSH_HOST_KEY=/data/adb/boot-ai/ssh_host_key
+
+# Model watchdog: check the server every WATCHDOG_INTERVAL seconds and restart
+# it if it is gone, at most WATCHDOG_MAX restarts in WATCHDOG_WINDOW seconds.
+WATCHDOG=1
+WATCHDOG_INTERVAL=30
+WATCHDOG_MAX=3
+WATCHDOG_WINDOW=3600
 
 # Wait after sys.boot_completed before starting (lets 99-tuning.sh apply).
 START_DELAY=12

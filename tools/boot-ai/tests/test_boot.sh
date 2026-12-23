@@ -167,5 +167,28 @@ check "agenton: sshd started" "$d/calls.log" "dropbear args: .*-F -E -p 2222 -s 
 check "agenton: HOME is agent dir" "$d/calls.log" "HOME=$d/boot-ai"
 check "agenton: log says started" "$d/boot-ai/boot.log" "agent-ssh: started"
 
+# Case 7: watchdog restarts a dead model and logs it.
+run_case watchdog 'WATCHDOG=1 WATCHDOG_INTERVAL=1 WATCHDOG_MAX=3 WATCHDOG_WINDOW=60'
+d="$tmp/run-watchdog"
+check "watchdog: started" "$d/boot-ai/boot.log" "watchdog: started"
+old_pid=$(cat "$d/boot-ai/llama.pid" 2>/dev/null)
+kill "$old_pid" 2>/dev/null
+new_pid=""
+for i in 1 2 3 4 5 6 7 8; do
+  sleep 1
+  p=$(cat "$d/boot-ai/llama.pid" 2>/dev/null)
+  if [ -n "$p" ] && [ "$p" != "$old_pid" ] && kill -0 "$p" 2>/dev/null; then new_pid=$p; break; fi
+done
+if [ -n "$new_pid" ]; then ok "watchdog: model restarted with new pid"; else bad "watchdog: model restarted with new pid"; fi
+check "watchdog: restart logged" "$d/boot-ai/boot.log" "watchdog: model pid $old_pid is gone; restart 1/3"
+check "watchdog: start logged again" "$d/boot-ai/boot.log" "model: started pid $new_pid"
+check "watchdog: restart timestamp saved" "$d/boot-ai/watchdog.restarts" "^[0-9]"
+
+# Case 8: watchdog stays off when WATCHDOG=0.
+run_case nowatchdog 'WATCHDOG=0'
+d="$tmp/run-nowatchdog"
+check "nowatchdog: logged off" "$d/boot-ai/boot.log" "watchdog: off (WATCHDOG=0)"
+if [ -f "$d/boot-ai/watchdog.pid" ]; then bad "nowatchdog: no watchdog pidfile"; else ok "nowatchdog: no watchdog pidfile"; fi
+
 echo "passes=$passes fails=$fails"
 [ "$fails" = 0 ]

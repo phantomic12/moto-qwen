@@ -28,6 +28,10 @@ with Qwen4-35B-A3B UD-IQ1_S and the expert pager (`docs/qwen4-35b-phone.md`).
 | `proof/reboots.txt` | Three repeat cold reboots: timings, hotspot IP, reply, MemAvailable, LMK. |
 | `proof/chat-390-reboot1.png` ... `-3.png` | Phone screenshot at 390x844 after each repeat reboot. |
 | `proof/browser-result-reboot1.json` ... `-3.json` | Browser results for the three repeat reboots. |
+| `proof/memtest-current.json`, `-trim.json` (+`.png`) | 4k/8k page chat memory test, old vs trimmed cache. |
+| `proof/memory-watchdog-failsafe.txt` | Memory table, watchdog test, broken-model fail-safe test and rollback. |
+| `proof/restored-chat.png`, `restored-chat.json` | Reply after restoring the config and rebooting (final config). |
+| `tests/browser_long_chat.mjs` | Two-turn headless Chrome chat test with memory sampling between turns. |
 | `proof/chat-390-phone.png` | Phone screenshot at 390x844 over USB forward (ctx 4096 test). |
 | `proof/browser-result-phone.json` | Phone run browser result (ctx 4096 test). |
 | `proof/chat-390-hotspot.png` | Phone screenshot at 390x844 over the hotspot after a real reboot (ctx 16384). |
@@ -123,7 +127,8 @@ Full details in `proof/phone-run.txt`.
   reached `/healthz`, `/api/status` and `/`. `cmd wifi stop-softap` also works
   (`rc=0`).
 - **Real reboot with `/data/adb/service.d/91-boot-ai.sh` (`99-tuning.sh` kept):**
-  with the final config (`LLAMA_CTX=16384`, hotspot `rtwo-ai` /
+  with the config at that time (`LLAMA_CTX=16384`; the default is now 12288
+  after the memory test, and cache 2000/hot 16/idx_hot 8; hotspot `rtwo-ai` /
   `rtwo-qwen4-ai`, `PROXY_TOKEN=` empty, `AGENT_SSH=0`, `ENABLE_ADB_TCP=1`):
   - reboot 02:48:52 -> Magisk started the script 02:49:19 ->
     `sys.boot_completed=1` 02:49:28 (35 s after reboot) -> 12 s wait ->
@@ -166,17 +171,106 @@ good one.` Screenshots: `proof/chat-390-reboot{1,2,3}.png`. Browser round trip
 `oom_score_adj=-1000`, cmdline has `--reasoning off --no-reasoning-preserve`,
 server `n_ctx_slot=16384`. /healthz `ok`, /api/status `ready`, / 9188 bytes.
 
-**Laptop note:** on reboot 3 the first `netsh wlan connect` got a stale default
-gateway (the reboot-2 IP) and curls timed out. Re-running
-`netsh wlan connect name=rtwo-ai ssid=rtwo-ai` gave the correct gateway and the
-page answered. Retry the join or re-read the gateway; this was a Windows
-association issue, not a phone failure.
+**Laptop note:** Windows keeps the old gateway for a few seconds after
+`netsh wlan connect`. Wait until `netsh wlan show interfaces` shows
+State connected and SSID rtwo-ai, then sleep 5-6 s (or run
+`ipconfig /renew "Wi-Fi"`) before reading the default gateway. If the gateway
+is an old IP from a past boot, do the join again. This was seen on reboot 3 and
+once in the fail-safe test; it is a Windows association issue, not a phone
+failure.
+
+### 2.3 Memory test: how far a chat goes (2026-12-23)
+
+Two real turns through the chat page (headless Chrome at 390x844; page keeps
+the last 8 messages). Each turn has a 270-sentence prompt (21,477 chars, ~4.56k
+tokens). After turn 1 the context is ~4.6k tokens; after turn 2 the page sends
+turn 1 + reply + turn 2, about **9.1k tokens of context** (the server log shows
+turn 2 evaluated 4,548 new tokens; the earlier prefix came from the slot cache).
+`MemAvailable`, swap used, RSS and LMK kills were read from the phone after each
+reply. Full facts: `proof/memory-watchdog-failsafe.txt`.
+
+| Config | Step | Prompt tokens (new) | MemAvailable | Swap used | RSS | LMK kills | Prefill |
+|---|---|---:|---:|---:|---:|---:|---:|
+| old: pager 2500 MiB, hot 32, idx_hot 16 | after 4k | 4,546 | 648,188 KiB | 1,064,516 KiB | 4,466,220 KiB | 0 | 13.54 t/s |
+| old: pager 2500 MiB, hot 32, idx_hot 16 | after 8k | 4,548 | 425,408 KiB | 1,274,948 KiB | 4,671,924 KiB | 0 | 11.82 t/s |
+| **new: pager 2000 MiB, hot 16, idx_hot 8** | after 4k | 4,559 | 851,748 KiB | 783,156 KiB | 4,094,548 KiB | 0 | 12.40 t/s |
+| **new: pager 2000 MiB, hot 16, idx_hot 8** | after 8k | 4,548 | 681,092 KiB | 950,580 KiB | 4,351,700 KiB | 0 | 10.87 t/s |
+
+Reply each turn: `OK` (2 tokens; the prompt asked for one word). Turn time was
+336/385 s for the old config and 368/419 s for the new one (prompt prefill
+dominates).
+
+Result: **the trimmed config is the new default** (`LLAMA_EXPERT_PAGER_MB=2000`,
+`LLAMA_KV_PAGED_HOT_MB=16`, `LLAMA_KV_PAGED_INDEXER_HOT_MB=8`). It holds the
+9.1k-token conversation with 0 LMK kills, gives ~204 MiB more free RAM at 4k and
+~256 MiB more at 8k, and uses ~300-320 MiB less swap. Generation/prefill is
+slightly slower, as expected with a smaller cache.
+
+**16k is out as a safe default.** The tested safe chat length is about 9.1k
+tokens, with ~665 MiB `MemAvailable` left at 8k under the trimmed config. A
+full 16k context leaves much less headroom, and the earlier 16k KV run ended at
+about 0.5 GiB available. `LLAMA_CTX` is now **12288**: it fits the tested 9.1k
+conversation with about 3k headroom. A cancelled partial turn 3 (~11k tokens
+prefilled) held ~690 MiB available with 0 LMK kills and the server survived the
+client cancel, but it was not a completed reply, so 16k is not claimed as safe.
+
+### 2.4 Watchdog (in the boot script)
+
+The boot script starts a watchdog loop (`watchdog.pid`). It checks the model
+pid every **30 s** (`WATCHDOG_INTERVAL`). If the pid is gone, it restarts
+`llama-server-pager` with the same config and writes the restart time to
+`watchdog.restarts`. It allows at most **3 restarts in 3600 s**
+(`WATCHDOG_MAX`, `WATCHDOG_WINDOW`); after that it logs one line and stops
+restarting until the window clears. A fresh boot clears `watchdog.restarts`.
+Every start and restart is logged in `boot.log`; `started.log` is refreshed
+after a restart. `WATCHDOG=0` turns it off.
+
+Real test on the phone (`proof/memory-watchdog-failsafe.txt`):
+
+- `kill -9` model pid 6674 -> 03:43:16 `watchdog: model pid 6674 is gone;
+  restart 1/3 in 3600s` -> new pid 8300, `/api/status` ready.
+- kill 8300 -> restart 2/3 -> pid 8660, ready. kill 8660 -> restart 3/3 ->
+  pid 9016, ready.
+- kill 9016 -> 03:45:50 `watchdog: model pid 9016 is gone but restart limit
+  reached (3/3 in 3600s); not restarting`; no new pid after 40 s.
+
+### 2.5 Real fail-safe test (broken model path, USB connected)
+
+Rollback plan before the test: the good config was saved on the Fedora box
+(`/tmp/rtwo-final2-config.sh`). Over USB adb: push it, copy it over
+`/data/local/tmp/boot-ai/config.sh`, then `adb reboot`. If USB adb failed to
+come back: stop; use hotspot adb (gateway from the laptop) or the bootloader +
+stock `init_boot` rescue. Nothing was flashed for this test.
+
+- Set `LLAMA_MODEL=/nonexistent/Qwen4-missing.gguf` in `config.sh`, then
+  `adb reboot` at 03:46:52.
+- boot_completed after 37 s, script done after 55 s.
+- `boot.log`: `model: SKIP, model file missing:
+  /nonexistent/Qwen4-missing.gguf`, then proxy started, `hotspot: cmd wifi
+  start-softap ... rc=0`, `adb-tcp: port 5555 rc=0`, `agent-ssh: off
+  (AGENT_SSH=0)`, `watchdog: started`.
+- `started.log`: `model_pid= model_alive=0`, `proxy_pid=6723 proxy_alive=1`.
+- USB adb worked. `/healthz` -> `ok` (200), `/api/status` -> `loading` (200),
+  `/` -> 9188 bytes. Hotspot `wlan2` `10.141.248.48/24`, adb TCP 5555 on.
+- Laptop joined `rtwo-ai`, read gateway `10.141.248.48`, got `/healthz` ok,
+  `/api/status` loading, and the 9188-byte page. `adb connect
+  10.141.248.48:5555` worked.
+- Watchdog with the missing model did not spin: restart 1/3 at 03:48:17,
+  2/3 at 03:48:47, 3/3 at 03:49:18 (each logged `model: SKIP, model file
+  missing`), then 03:49:49 `restart limit reached (3/3 in 3600s); not
+  restarting`.
+- Restored config + `adb reboot` at 03:51:05: boot_completed 36 s, serving
+  ready 55 s. Model loaded with `n_ctx_slot=12288`, hot=16, idx_hot=8,
+  pager=2000; `started.log` `model_alive=1 proxy_alive=1`; watchdog pid 6896;
+  hotspot `10.79.173.174/24`; adb TCP 5555; `AGENT_SSH=0`; `PROXY_TOKEN`
+  empty. Laptop joined, gateway `10.79.173.174`, page replied
+  `Hey there! Your phone's got a brain now — hope it's a good one.`
+  (`proof/restored-chat.png`).
 
 **Still open / notes:**
 
-- The hook fail-safe is covered by the stub tests (missing model binary or
-  model file: proxy and hotspot still start, exit 0), not by breaking the real
-  phone on purpose.
+- 16k context is not proven safe as a default; the safe tested chat is ~9.1k
+  tokens with `LLAMA_CTX=12288`.
 - The laptop was joined to `rtwo-ai` only for the tests. The phone keeps
   serving on its Wi-Fi LAN address too (`192.168.1.147:8000` in this run).
 - The earlier host test with the small Qwen3 model (`proof/transcript.txt`)
@@ -217,18 +311,18 @@ Order at boot:
 2. **Model:** export the measured pager and KV-paged env
    (`LLAMA_MMAP_ADVICE=random`, `LLAMA_KV_PAGED=1`,
    `LLAMA_KV_PAGED_INDEXER_COMPACT=1`, `LLAMA_KV_PAGED_TOPK=64`,
-   `LLAMA_KV_PAGED_SINK=4`, `LLAMA_KV_PAGED_HOT_MB=32`,
-   `LLAMA_KV_PAGED_INDEXER_HOT_MB=16`, `LLAMA_PAGER_LFU=0`,
-   `LLAMA_EXPERT_PAGER_MB=2500`, `LLAMA_EXPERT_PAGER_POLICY=lru`,
+   `LLAMA_KV_PAGED_SINK=4`, `LLAMA_KV_PAGED_HOT_MB=16`,
+   `LLAMA_KV_PAGED_INDEXER_HOT_MB=8`, `LLAMA_PAGER_LFU=0`,
+   `LLAMA_EXPERT_PAGER_MB=2000`, `LLAMA_EXPERT_PAGER_POLICY=lru`,
    `LLAMA_EXPERT_PAGER_WORKERS=8`, `LLAMA_EXPERT_PAGER_DEBUG=1`), start
    `llama-server-pager` with `--load-mode mmap --lazy-mode on
-   -ot per_layer_token_embd=CPU --perf --metrics -c 16384 -ctk q4_0 -ctv q4_0
+   -ot per_layer_token_embd=CPU --perf --metrics -c 12288 -ctk q4_0 -ctv q4_0
    -t 4 -ngl 0 --fit off --no-mmproj --no-warmup --reasoning off
    --no-reasoning-preserve --host 127.0.0.1 --port 8080 -np 1 --no-webui --seed 1 --temp 0
    --cache-ram 0 --no-cache-idle-slots`, and set `oom_score_adj=-1000`.
-   Use `LLAMA_CTX=4096` for a first manual test if you want headroom; the
-   final config uses `16384` (the safe full-context limit from the phone KV
-   results).
+   Use `LLAMA_CTX=4096` for a first manual test if you want headroom. The
+   final config uses `12288` (safe for the tested ~9.1k chat; 16k is out as a
+   safe default, see section 2.3).
 3. **Proxy:** start `boot-ai-proxy` on `0.0.0.0:8000` with the upstream key and
    optional token from config.
 4. **Hotspot:** `cmd wifi start-softap "$HOTSPOT_SSID" wpa2 "$HOTSPOT_PASS"`
@@ -238,10 +332,14 @@ Order at boot:
    over the hotspot after a blind reboot (adb RSA auth still applies). Turn off
    with `ENABLE_ADB_TCP=0`.
 6. **Agent SSH:** only if both switches are on (section 4).
+7. **Watchdog:** start the 30 s model watchdog loop (`WATCHDOG=1` default,
+   max 3 restarts per hour, logged; see section 2.4).
 
 Fail-safe: no `set -e`; every step logs and continues. If the model binary or
 model file is missing, or the model exits, the script still starts the proxy and
-the hotspot. It always exits 0. Logs (world-readable where possible):
+the hotspot. It always exits 0. Tested for real with a broken model path (section
+2.5): hotspot, adb TCP, USB adb and the proxy all came up, `/healthz` answered
+`ok`, and `boot.log` gave the reason. Logs (world-readable where possible):
 
 - `/data/local/tmp/boot-ai/boot.log` - every step, rc, pids, addr, errors
 - `/data/local/tmp/boot-ai/started.log` - one-screen summary (`model_alive`,
@@ -465,7 +563,16 @@ Do these in order. This design never touches `boot`, `init_boot`, `vendor_boot`,
    remove command above. If it says `unauthorized` and USB is not available, go
    to step 4.
 3. **Phone is on the hotspot but the page does not answer:** the hotspot and
-   adb are up, so use adb to read `boot.log` and `proxy.log`. Common fixes:
+   adb are up, so use adb to read `boot.log` and `proxy.log`. For a broken
+   model path, the rollback used in the fail-safe test (section 2.5) was:
+   ```sh
+   adb -s $SERIAL push /tmp/rtwo-final2-config.sh /data/local/tmp/restore-cfg.tmp
+   adb -s $SERIAL shell 'su -c "cp /data/local/tmp/restore-cfg.tmp /data/local/tmp/boot-ai/config.sh; chmod 644 /data/local/tmp/boot-ai/config.sh; rm /data/local/tmp/restore-cfg.tmp; sync"'
+   adb -s $SERIAL reboot
+   ```
+   Keep a copy of the good config before any config edit. If USB adb is gone,
+   use hotspot adb (`adb connect <laptop-gateway>:5555`) or the bootloader route
+   in step 4. Common fixes:
    - `model: SKIP` or `model_alive=0`: wrong path in `config.sh`, or missing
      model shard, or the server log has the error. Fix config and reboot.
    - `proxy: SKIP`: binary not pushed or not `chmod 755`.
@@ -515,7 +622,9 @@ background apps under memory pressure.
   and use the Fedora box (section 7.4).
 - **Memory pressure:** the model uses most of free RAM. `oom_score_adj=-1000`
   protects it, but heavy background work or a larger pager cache can cause LMK
-  kills of other processes or slow boot. Keep the measured 2.5 GB cache.
+  kills of other processes or slow boot. Keep the trimmed defaults (2000 MiB
+  cache, hot 16, idx_hot 8) and keep chats under about 9k tokens; 16k is out as
+  a safe default (section 2.3).
 - **Agent door left open:** `AGENT_SSH=1` plus the flag file is a root shell on
   the Wi-Fi. Keep both off, use key-only auth, and remove the flag when done.
   adb TCP 5555 is also open to the hotspot when `ENABLE_ADB_TCP=1`.

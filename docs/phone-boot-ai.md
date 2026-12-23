@@ -430,12 +430,38 @@ kills 0 each time; gen 6.84 / 6.15 / 5.90 t/s. `--reasoning off
 warning is gone. Full table: `tools/boot-ai/README.md` section 2.2 and
 `tools/boot-ai/proof/reboots.txt`.
 
+**Memory test and trimmed default (2026-12-23):** two real page turns (~4.56k
+then ~9.1k tokens of context) showed the old 2500 MiB pager / hot 32 / idx_hot
+16 config left only 648,188 KiB after 4k and 425,408 KiB after 8k `MemAvailable`
+(swap used 1.04 then 1.27 GiB, 0 LMK kills). The trimmed config (pager 2000
+MiB, hot 16, idx_hot 8) left 851,748 KiB after 4k and 681,092 KiB after 8k
+(swap 783 then 951 MiB, 0 LMK kills). The trimmed config is the new default.
+The safe tested chat is ~9.1k tokens; **16k is out as a safe default**
+(`MemAvailable` would be much lower). `LLAMA_CTX` is now 12288. Details:
+`tools/boot-ai/README.md` section 2.3 and `proof/memory-watchdog-failsafe.txt`.
+
+**Watchdog:** the boot script now checks the model pid every 30 s and restarts
+it if gone, max 3 restarts in an hour, with every restart logged. Real test:
+three `kill -9` restarts succeeded (new pid, `/api/status` ready), the 4th was
+stopped by the limit with a log line and no spin.
+
+**Fail-safe tested for real (2026-12-23):** with `LLAMA_MODEL` pointed at a
+missing file and a reboot over USB, the model logged `SKIP, model file
+missing`, but the proxy (`/healthz` ok, `/api/status` loading, page 9188 bytes),
+hotspot (`wlan2` 10.141.248.48), adb TCP 5555 and USB adb all came up. The
+watchdog tried 3 times, logged each `SKIP` with the reason, then hit its limit.
+The saved config was restored over USB adb and rebooted: serving ready in 55 s,
+`n_ctx_slot=12288`, and the laptop got a real reply over the hotspot. Rollback:
+push the saved good config to `/data/local/tmp/restore-cfg.tmp`, `su -c` copy
+it over `/data/local/tmp/boot-ai/config.sh`, `chmod 644`, `adb reboot`.
+
 **Main risk:** memory and laptop Wi-Fi timing. The model needs most of free
-RAM, and `MemAvailable` after a reply fell from about 0.9 GiB to about 0.8 GiB
-over the three reboots. Keep `oom_score_adj=-1000`, keep `LLAMA_CTX=16384` or
-lower, and watch `MemAvailable` and thermal. On the third reboot the laptop's
-first Wi-Fi join got a stale default gateway; a retry with the explicit SSID
-fixed it.
+RAM, and `MemAvailable` after a long chat reply is now about 0.65 GiB at 9k
+tokens. Keep `oom_score_adj=-1000`, keep `LLAMA_CTX=12288` (16k out), and watch
+`MemAvailable` and thermal. On the laptop, wait for `State connected` + SSID
+and 5-6 s (or `ipconfig /renew`) before reading the default gateway; Windows
+can show the old gateway from a past boot for a few seconds. A stale gateway
+was seen on reboot 3 and once in the fail-safe test; a clean join fixed it.
 
 **Laptop connection (verified):** the laptop joins the phone's Wi-Fi hotspot
 `rtwo-ai` (password `rtwo-qwen4-ai`), finds the phone's address as its own

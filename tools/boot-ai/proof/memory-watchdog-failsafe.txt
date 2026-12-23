@@ -1,0 +1,83 @@
+boot-ai memory, watchdog and fail-safe tests - 2026-12-23
+Phone: rtwo ZY22JH55BV, Android 16, Magisk 31100, no screen. USB adb from Fedora.
+All chat turns went through the chat page (headless Chrome, 390x844) on the
+phone proxy, with the page keeping the conversation history.
+
+1. Memory test (two turns, ~4.56k tokens then ~9.1k tokens of context)
+Prompt text per turn: 270 sentences (21,477 chars), "Reply with exactly one
+word: OK." Page sends the last 8 messages; turn 2 sends turn 1 + reply + turn 2.
+Server log shows turn 2 evaluated 4,548 new tokens (the ~4.55k prefix came from
+the slot cache), so the context after turn 2 was about 9.1k tokens.
+
+Config A (old default): LLAMA_EXPERT_PAGER_MB=2500, HOT_MB=32, INDEXER_HOT_MB=16
+| Step | Prompt tokens (new) | MemAvailable | Swap used | RSS | LMK kills |
+|---|---:|---:|---:|---:|---:|
+| after 4k (turn 1) | 4,546 | 648,188 KiB | 1,064,516 KiB | 4,466,220 KiB | 0 |
+| after 8k (turn 2) | 4,548 | 425,408 KiB | 1,274,948 KiB | 4,671,924 KiB | 0 |
+Prefill 13.54 then 11.82 t/s; reply "OK" each turn; 336 s then 385 s.
+Files: proof/memtest-current.json, proof/memtest-current.png
+
+Config B (trimmed): LLAMA_EXPERT_PAGER_MB=2000, HOT_MB=16, INDEXER_HOT_MB=8
+| Step | Prompt tokens (new) | MemAvailable | Swap used | RSS | LMK kills |
+|---|---:|---:|---:|---:|---:|
+| after 4k (turn 1) | 4,559 | 851,748 KiB | 783,156 KiB | 4,094,548 KiB | 0 |
+| after 8k (turn 2) | 4,548 | 681,092 KiB | 950,580 KiB | 4,351,700 KiB | 0 |
+Prefill 12.40 then 10.87 t/s; reply "OK" each turn; 368 s then 419 s.
+Files: proof/memtest-trim.json, proof/memtest-trim.png
+Result: kept Config B. It adds ~204 MiB at 4k and ~256 MiB at 8k, and cuts
+swap use by ~300-320 MiB. Both held 9.1k context with 0 LMK kills.
+16k: not tested to full 16k on the page. At 8k the trimmed config leaves
+~665 MiB MemAvailable; the old 2.5 GB config left ~415 MiB. 16k is out as a
+safe default. LLAMA_CTX is now 12288 (fits the tested 9.1k chat with ~3k
+headroom). A cancelled partial turn 3 (~11k tokens prefilled) held ~690 MiB
+available, 0 LMK, and the server survived the client cancel.
+
+2. Watchdog real test (boot with WATCHDOG=1, interval 30 s, max 3/hour)
+- boot.log: "watchdog: started pid 6842 interval=30s max=3 restarts in 3600s",
+  then "watchdog: loop pid 6842 started".
+- kill -9 model pid 6674 at 03:42:59 -> 03:43:16 "watchdog: model pid 6674 is
+  gone; restart 1/3 in 3600s" -> new pid 8300, /api/status ready.
+- kill 8300 at 03:43:55 -> 03:44:17 restart 2/3 -> new pid 8660, ready.
+- kill 8660 at 03:44:51 -> 03:45:19 restart 3/3 -> new pid 9016, ready.
+- kill 9016 at 03:45:48 -> 03:45:50 "watchdog: model pid 9016 is gone but
+  restart limit reached (3/3 in 3600s); not restarting". No new pid after 40 s.
+- watchdog.restarts held 3 epoch timestamps.
+- Stub test suite: 43 passes, 0 fails (includes watchdog restart and off cases).
+
+3. Real fail-safe test (USB cable connected, broken model path)
+- Config edit: LLAMA_MODEL=/nonexistent/Qwen4-missing.gguf (rest of config was
+  the final trimmed config, LLAMA_CTX=12288), push to
+  /data/local/tmp/boot-ai/config.sh, `adb reboot`.
+- Reboot 03:46:52: boot_completed after 37 s, script done after 55 s.
+- boot.log: "model: SKIP, model file missing: /nonexistent/Qwen4-missing.gguf"
+  then proxy started, "hotspot: cmd wifi start-softap ... rc=0", "adb-tcp:
+  port 5555 rc=0", "agent-ssh: off (AGENT_SSH=0)", "watchdog: started".
+- started.log: model_pid= model_alive=0, proxy_pid=6723 proxy_alive=1.
+- USB adb still worked. /healthz -> ok (200), /api/status -> loading (200),
+  / -> 9188 bytes. Hotspot wlan2 10.141.248.48/24, adb TCP 5555 on.
+- Laptop joined rtwo-ai (with a clean join; see note), read gateway
+  10.141.248.48, got /healthz ok, /api/status loading, page 9188 bytes.
+  `adb connect 10.141.248.48:5555` worked and read started.log.
+- Watchdog with missing model: 03:48:17 restart 1/3 -> model SKIP, 03:48:47
+  restart 2/3 -> SKIP, 03:49:18 restart 3/3 -> SKIP, 03:49:49 "restart limit
+  reached (3/3 in 3600s); not restarting". It did not spin.
+- Rollback used: `adb push` the saved good config (/tmp/rtwo-final2-config.sh)
+  to /data/local/tmp/restore-cfg.tmp, then `su -c 'cp ... /data/local/tmp/
+  boot-ai/config.sh; chmod 644 ...; rm ...; sync'`, then `adb reboot`.
+  If USB adb were gone: use hotspot adb (gateway from laptop) or bootloader +
+  stock init_boot rescue; the phone never flashed anything.
+- Restored reboot at 03:51:05: boot_completed 36 s, serving ready 55 s
+  (19 s after boot_completed). ctx=12288, hot=16, idx_hot=8, pager=2000,
+  model loaded n_ctx_slot=12288, started.log model_alive=1 proxy_alive=1,
+  watchdog started pid 6896, hotspot wlan2 10.79.173.174/24, adb TCP 5555,
+  AGENT_SSH=0, PROXY_TOKEN empty.
+- Laptop joined rtwo-ai, gateway 10.79.173.174, /healthz ok, /api/status ready,
+  headless Chrome reply: "Hey there! Your phone's got a brain now — hope it's
+  a good one." (proof/restored-chat.png, proof/restored-chat.json).
+
+Laptop note: Windows keeps the old gateway for a few seconds after
+`netsh wlan connect`. Wait until `netsh wlan show interfaces` shows
+State connected, SSID rtwo-ai, then sleep 5-6 s (or run ipconfig /renew)
+before reading the default gateway. On the first fail-safe laptop check the
+stale reboot-3 gateway 10.95.63.115 was read and curls failed; a clean join
+got 10.141.248.48 and worked.

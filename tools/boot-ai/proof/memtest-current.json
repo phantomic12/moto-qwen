@@ -1,0 +1,20 @@
+{
+  "url": "http://127.0.0.1:8001/",
+  "turns": [
+    {
+      "turn": 1,
+      "prompt_chars": 21477,
+      "reply": "OK",
+      "seconds": 336,
+      "sample": "2026-12-23 03:09:54\nMemAvailable:     648188 kB\nSwapCached:         1160 kB\nSwapTotal:       5609740 kB\nSwapFree:        4545224 kB\n 6796 4466220\noom=-1000\n12.08.063.434 I slot print_timing: id  0 | task 22 | prompt eval time =  335788.78 ms /  4546 tokens (   73.86 ms per token,    13.54 tokens per second)\n12.08.063.456 I slot print_timing: id  0 | task 22 |        eval time =     229.69 ms /     2 tokens (  229.69 ms per token,     4.35 tokens per second)\n12.08.063.458 I slot print_timing: id  0 | task 22 |       total time =  336018.46 ms /  4548 tokens\nLMK_KILLS=0"
+    },
+    {
+      "turn": 2,
+      "prompt_chars": 21477,
+      "reply": "OK",
+      "seconds": 385,
+      "sample": "2026-12-23 03:16:20\nMemAvailable:     425408 kB\nSwapCached:         1216 kB\nSwapTotal:       5609740 kB\nSwapFree:        4334792 kB\n 6796 4671924\noom=-1000\n18.34.343.235 I slot print_timing: id  0 | task 28 | prompt eval time =  384639.75 ms /  4548 tokens (   84.57 ms per token,    11.82 tokens per second)\n18.34.343.251 I slot print_timing: id  0 | task 28 |        eval time =     256.42 ms /     2 tokens (  256.42 ms per token,     3.90 tokens per second)\n18.34.343.253 I slot print_timing: id  0 | task 28 |       total time =  384896.17 ms /  4550 tokens\nLMK_KILLS=0"
+    }
+  ],
+  "screenshot": "tools/boot-ai/proof/memtest-current.png"
+}

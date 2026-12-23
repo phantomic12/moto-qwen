@@ -85,7 +85,16 @@ SSH_HOST_KEY=${SSH_HOST_KEY:-/data/adb/boot-ai/ssh_host_key}
 WAIT_MAX=${WAIT_MAX:-180}
 START_DELAY=${START_DELAY:-12}
 
+# Model watchdog: check every WATCHDOG_INTERVAL seconds, restart a dead server,
+# at most WATCHDOG_MAX restarts in WATCHDOG_WINDOW seconds.
+WATCHDOG=${WATCHDOG:-1}
+WATCHDOG_INTERVAL=${WATCHDOG_INTERVAL:-30}
+WATCHDOG_MAX=${WATCHDOG_MAX:-3}
+WATCHDOG_WINDOW=${WATCHDOG_WINDOW:-3600}
+
 LLAMA_PIDFILE="$BOOT_AI_BASE/llama.pid"
+WATCHDOG_PIDFILE="$BOOT_AI_BASE/watchdog.pid"
+WATCHDOG_STATE="$BOOT_AI_BASE/watchdog.restarts"
 PROXY_PIDFILE="$BOOT_AI_BASE/proxy.pid"
 AGENT_PIDFILE="$BOOT_AI_BASE/agent.pid"
 LLAMA_LOG="${LLAMA_LOG:-$QWEN_DIR/boot-server.log}"
@@ -271,9 +280,89 @@ start_agent() {
   fi
 }
 
+write_summary() {
+  {
+    printf 'time=%s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)"
+    printf 'model_pid=%s model_alive=%s\n' "$(cat "$LLAMA_PIDFILE" 2>/dev/null)" "$(p=$(cat "$LLAMA_PIDFILE" 2>/dev/null); [ -n "$p" ] && kill -0 "$p" 2>/dev/null && echo 1 || echo 0)"
+    printf 'proxy_pid=%s proxy_alive=%s\n' "$(cat "$PROXY_PIDFILE" 2>/dev/null)" "$(p=$(cat "$PROXY_PIDFILE" 2>/dev/null); [ -n "$p" ] && kill -0 "$p" 2>/dev/null && echo 1 || echo 0)"
+    printf 'agent_pid=%s agent_alive=%s\n' "$(cat "$AGENT_PIDFILE" 2>/dev/null)" "$(p=$(cat "$AGENT_PIDFILE" 2>/dev/null); [ -n "$p" ] && kill -0 "$p" 2>/dev/null && echo 1 || echo 0)"
+    printf 'proxy_url=http://<phone-ip>:8000/\n'
+  } > "$START_LOG" 2>/dev/null
+  chmod 644 "$LOG" "$START_LOG" "$PROXY_LOG" "$AGENT_LOG" 2>/dev/null
+}
+
+start_watchdog() {
+  if [ "$WATCHDOG" != "1" ]; then
+    log "watchdog: off (WATCHDOG=$WATCHDOG)"
+    return 0
+  fi
+  if command -v setsid >/dev/null 2>&1; then
+    setsid sh "$0" --watchdog >> /dev/null 2>>"$LOG" < /dev/null &
+  else
+    sh "$0" --watchdog >> /dev/null 2>>"$LOG" < /dev/null &
+  fi
+  echo $! > "$WATCHDOG_PIDFILE"
+  log "watchdog: started pid $! interval=${WATCHDOG_INTERVAL}s max=${WATCHDOG_MAX} restarts in ${WATCHDOG_WINDOW}s"
+  return 0
+}
+
+watchdog_loop() {
+  if [ -f "$WATCHDOG_PIDFILE" ]; then
+    cur=$(cat "$WATCHDOG_PIDFILE" 2>/dev/null)
+    if [ -n "$cur" ] && [ "$cur" != "$$" ]; then
+      log "watchdog: pid file says $cur, not $$; exiting"
+      exit 0
+    fi
+  fi
+  log "watchdog: loop pid $$ started"
+  limited_logged=0
+  while :; do
+    sleep "$WATCHDOG_INTERVAL"
+    cur=$(cat "$WATCHDOG_PIDFILE" 2>/dev/null)
+    if [ -n "$cur" ] && [ "$cur" != "$$" ]; then
+      log "watchdog: pid file replaced by $cur; exiting"
+      exit 0
+    fi
+    pid=$(cat "$LLAMA_PIDFILE" 2>/dev/null)
+    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
+      limited_logged=0
+      continue
+    fi
+    now=$(date +%s 2>/dev/null)
+    kept=""
+    for ts in $(cat "$WATCHDOG_STATE" 2>/dev/null); do
+      case "$ts" in ''|*[!0-9]*) continue ;; esac
+      if [ $((now - ts)) -lt "$WATCHDOG_WINDOW" ]; then kept="$kept $ts"; fi
+    done
+    count=0
+    if [ -n "$kept" ]; then count=$(echo $kept | wc -w | tr -d ' '); fi
+    if [ "$count" -ge "$WATCHDOG_MAX" ]; then
+      if [ "$limited_logged" != "1" ]; then
+        log "watchdog: model pid $pid is gone but restart limit reached (${count}/${WATCHDOG_MAX} in ${WATCHDOG_WINDOW}s); not restarting"
+        limited_logged=1
+      fi
+      continue
+    fi
+    limited_logged=0
+    n=$((count + 1))
+    log "watchdog: model pid $pid is gone; restart ${n}/${WATCHDOG_MAX} in ${WATCHDOG_WINDOW}s"
+    # Save the timestamp before starting so skipped starts count toward the limit too.
+    echo $kept $now > "$WATCHDOG_STATE" 2>/dev/null
+    start_model
+    write_summary
+  done
+}
+
+# Watchdog mode: run the check loop only.
+if [ "$1" = "--watchdog" ]; then
+  watchdog_loop
+  exit 0
+fi
+
 # --- main: order is model, proxy, hotspot; every step is fail-safe ---
 WAIT_START=$(date +%s 2>/dev/null)
 wait_boot
+stop_old "$WATCHDOG_PIDFILE" ""
 stop_old "$LLAMA_PIDFILE" "llama-server"
 stop_old "$PROXY_PIDFILE" "boot-ai-proxy"
 stop_old "$AGENT_PIDFILE" "dropbear"
@@ -282,15 +371,10 @@ start_proxy || log "proxy: start returned error (continuing)"
 start_hotspot || log "hotspot: start returned error (continuing)"
 enable_adb_tcp || log "adb-tcp: start returned error (continuing)"
 start_agent || log "agent-ssh: start returned error (continuing)"
+rm -f "$WATCHDOG_STATE" 2>/dev/null
+start_watchdog || log "watchdog: start returned error (continuing)"
 
 # Summary line for quick checks after a blind reboot.
-{
-  printf 'time=%s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)"
-  printf 'model_pid=%s model_alive=%s\n' "$(cat "$LLAMA_PIDFILE" 2>/dev/null)" "$(p=$(cat "$LLAMA_PIDFILE" 2>/dev/null); [ -n "$p" ] && kill -0 "$p" 2>/dev/null && echo 1 || echo 0)"
-  printf 'proxy_pid=%s proxy_alive=%s\n' "$(cat "$PROXY_PIDFILE" 2>/dev/null)" "$(p=$(cat "$PROXY_PIDFILE" 2>/dev/null); [ -n "$p" ] && kill -0 "$p" 2>/dev/null && echo 1 || echo 0)"
-  printf 'agent_pid=%s agent_alive=%s\n' "$(cat "$AGENT_PIDFILE" 2>/dev/null)" "$(p=$(cat "$AGENT_PIDFILE" 2>/dev/null); [ -n "$p" ] && kill -0 "$p" 2>/dev/null && echo 1 || echo 0)"
-  printf 'proxy_url=http://<phone-ip>:8000/\n'
-} > "$START_LOG" 2>/dev/null
-chmod 644 "$LOG" "$START_LOG" "$PROXY_LOG" "$AGENT_LOG" 2>/dev/null
+write_summary
 log "=== boot-ai done (summary: $START_LOG) ==="
 exit 0
