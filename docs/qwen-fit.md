@@ -419,3 +419,45 @@ Q4_K_M only for short 2K contexts when better answers matter more than speed.
 path, or a **W4A16** QNN build of **Qwen2.5-1.5B** for the QNN/AI Hub path.
 Qwen2.5-1.5B at Q4_0 is the safe fallback if Qwen3's 8 KV heads make the 4K cache too
 large. Test both with `llama-bench` on the phone before committing.
+
+## Measured Qwen4-35B-A3B IQ1_S with paged KV on this phone (2026-12-23)
+
+These are measured numbers on `rtwo` (`ZY22JH55BV`), replacing estimates for
+the Qwen4 MoE model. Model: `Qwen4-35B-A3B-UD-IQ1_S` (2 GGUF files,
+`/data/local/tmp/qwen4/models`), arm64 `llama-cli-pager`, `-ngl 0 -t 4
+--fit off --no-mmproj --no-warmup --reasoning off --temp 0 --seed 1`, expert
+pager 2500 MiB LRU (8 workers), `q4_0` KV with `LLAMA_KV_PAGED=1`,
+`LLAMA_KV_PAGED_INDEXER_COMPACT=1`, `HOT_MB=32`, `INDEXER_HOT_MB=16`, `SINK=4`,
+`TOPK=64`. Raw logs and table: `patches/pager-run/phone-kv/results/`.
+
+| Run (ctx, prompt) | Prompt t/s | Gen t/s | Peak RSS MiB | Low avail MiB | Max swap MiB | LMK kills |
+|---|---:|---:|---:|---:|---:|---:|
+| 4k full prompt (ctx 16384) | 12.8 | 4.9 | 4693.0 | 492.9 | 71.4 | 0 |
+| 16k full prompt (ctx 16384) | 11.0 | 4.1 | 4595.1 | 512.4 | 532.3 | 0 |
+| 32k full prompt (ctx 32768) | 10.1 | 3.9 | 4628.6 | 409.6 | 3112.2 | 3 |
+| 65k short prompt (ctx 65536) | 11.1 | 4.2 | 4440.0 | 503.8 | 2378.8 | 8 |
+| 128k short prompt (ctx 131072) | 11.6 | 4.0 | 4630.4 | 568.0 | 425.4 | 0 |
+
+Safety verdict: on this 7.1 GiB phone the safe full-context limit is **16k**
+(usable, 0 kills, ~0.5 GiB swap, ~0.5 GiB available; use 4k for comfort, 71 MiB
+swap). **32k is not safe** (3.1 GiB swap, 3 LMK kills) and 65k is worse (8 LMK
+kills, 2.4 GiB swap). The 128k run exits 0 with 425 MiB swap and 0 kills only
+because it prefilled the short prompt (~4k tokens); it is not a full 128k
+prompt result and is expected to fail like 32k or worse under full load or app
+memory pressure. Dense vs paged at 32k (short prompt) was 4577 vs 4590 MiB peak
+RSS, but paged used 170.7 MiB less logical KV (54.30 vs 225.00 MiB), had 63.5
+MiB more low available RAM, and 187 MiB less swap (587 vs 400 MiB), both 0
+kills. K sweep at 32k: K64/128/256 fit with 0 kills and identical 47.97 MiB hot
++ 6.33 MiB compact, saving 170.7 MiB (~6.2 whole-expert slots/layer, ~248
+total; or ~4.8 LRU slices/layer). K2048 fits on the short prompt with 0 kills
+but is all blocks (320+6.33 MiB) and gives no saving. LFU vs LRU at 16k: LRU
+won (median gen 3.6 vs 2.1 t/s, 3982 vs 4375 MiB peak, hit rate 0.789 vs
+0.755). Two-turn agent prompt at the best setting produced one clean
+`edit_file` tool call with no repetition or invented test output (truncated at
+the 64-token cap).
+
+Recommended defaults on this phone: `-c 16384` (4096 for headroom), `-ctk q4_0
+-ctv q4_0`, `LLAMA_KV_PAGED=1 LLAMA_KV_PAGED_INDEXER_COMPACT=1
+LLAMA_KV_PAGED_TOPK=64 LLAMA_KV_PAGED_SINK=4 LLAMA_KV_PAGED_HOT_MB=32
+LLAMA_KV_PAGED_INDEXER_HOT_MB=16`, 2500 MiB LRU expert pager, `-t 4`, `-ngl 0
+--fit off --no-mmproj --no-warmup`.

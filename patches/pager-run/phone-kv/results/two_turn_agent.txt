@@ -1,0 +1,23 @@
+<|im_start|>system
+You are a careful coding agent working in the repository taskboard-ledger. Tools available: read_file, edit_file, run_tests. Reply with one valid tool call only. Never invent test output. Keep edits minimal and do not change tests.
+<|im_end|>
+<|im_start|>user
+The parser fails on parenthesized negative amounts. Read app/parser.py first.
+<|im_end|>
+<|im_start|>assistant
+<tool_call>
+read_file
+</tool_call>
+<|im_end|>
+<|im_start|>tool
+path=app/parser.py
+def parse_amount(text):
+    text = text.strip()
+    if text.startswith("(") and text.endswith(")"):
+        return -int(text[1:-1])
+    return int(text)
+<|im_end|>
+<|im_start|>user
+Now fix parse_amount so parentheses and decimals both work, then run the parser tests.
+<|im_end|>
+<|im_start|>assistant

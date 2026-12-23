@@ -1,0 +1,41 @@
+Phone KV-paged run logs, Motorola Edge+ 2023 (ZY22JH55BV), 2026-12-23.
+
+All files were pulled from the phone at /data/local/tmp/qwen4/runs/phonekv/
+after batch 4 and the two-turn agent run, then the phone directory and
+temporary files (runs/phonekv, prep.sh, kvspill, phonekv_logs.tar) were
+deleted and phone llama processes stopped.
+
+Layout in this directory:
+- <run>.log    full llama-cli-pager log (-lv 4; agent2 used -lv 2)
+- <run>.csv    per-second memory/CPU samples (time, read bytes, rchar, faults,
+               rss, hwm, memavail, vmhwm, vmrss, vmswap, cpu)
+- <run>.swap   max VmSwap samples
+- <run>.exit   exit status
+- <run>.env    environment variables for the run
+- <run>.oom    oom_score_adj before run (-1000)
+- <run>.mem    /proc/meminfo before/after
+- quiet_state.log  quiet-run harness summary (all runs, including two early
+                   smoke runs test_k64/test_k64v whose raw logs were removed)
+- batch1.log .. batch4.log  Fedora-side batch driver logs
+- RESULTS.md   results table and safety verdict
+- SHA256SUMS   checksums of all result files except itself
+
+Run names:
+- s16/s64/s128_f16_k64_r1..r3: batch 1 short f16 KV tests, ctx 512.
+- d4k/d16k/d32k_q4_0_k64: batch 2 full agent prompt at 4k/16k/32k, ctx 16384/32768.
+- base32_dense_q4_0, base32_paged_k64_q4_0: batch 2 32k short-prompt dense vs paged.
+- fit32_k64/128/256/2048_q4_0: batch 3 K sweep, ctx 32768, short prompt.
+- fit65_paged_k64_q4_0: batch 2 65k fit, ctx 65536, short prompt.
+- fit128_paged_k64_q4_0: batch 2 128k fit, ctx 131072, short prompt.
+- lru_s64_16k_r1..r3, lfu_s64_16k_r1..r3: batch 4 LFU vs LRU, ctx 16384,
+  short prompt, 64 tokens.
+- agent2_best_lru: step 6 two-turn agent prompt, ctx 16384, K64, LRU, 64 tokens.
+
+Scripts and prompts are in the parent directory:
+../run_paged.sh ../quiet_paged.py ../prep.sh ../short.txt
+../two_turn_agent.txt ../batch1.sh ../batch2.sh ../batch3.sh ../batch4.sh
+../parse_runs.py
+
+Phone binaries tested (still on phone in /data/local/tmp/qwen4/bin):
+llama-cli-pager sha256 0ff9bb6ed9504d9b93ec61e686769944753f3486f482a25ed19e91afe638cfb9
+llama-server-pager sha256 9fd1150d523d299a3cd75065bd5afb10af15f732bb44a9a57a9fb96553e6a9f7

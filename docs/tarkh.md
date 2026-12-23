@@ -626,3 +626,75 @@ be used; it stays an opt-in count (N=0/by default off) because there is no
 single default K value. Paged KV with compaction and top-K is ready for a
 phone test; arm64 build and `sh tests/run-all.sh` pass, and no phone test was
 run and phone was not touched.
+
+### Phone measurement: Motorola Edge+ 2023, Qwen4 IQ1_S (2026-12-23)
+
+Arm64 `llama-cli-pager` / `llama-server-pager` built on the host and pushed to
+`/data/local/tmp/qwen4/bin/`, model in `/data/local/tmp/qwen4/models`. Phone:
+`ZY22JH55BV`, ~7.1 GiB usable RAM. Run settings: `-ngl 0 -t 4 --fit off
+--no-mmproj --no-warmup --reasoning off --temp 0 --seed 1`, expert pager
+2500 MiB LRU (8 workers), paged KV `q4_0` with `LLAMA_KV_PAGED=1`,
+`HOT_MB=32`, `INDEXER_HOT_MB=16`, `SINK=4`, `INDEXER_COMPACT=1`, `TOPK=64`
+unless swept. Raw logs: `patches/pager-run/phone-kv/results/` (see `RESULTS.md`,
+`MANIFEST.txt`).
+
+| Run | ctx | KV | Wall s | Prompt t/s | Gen t/s | Peak RSS MiB | Low avail MiB | Max swap MiB | LMK kills | Exit |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| base32 dense | 32768 | dense q4_0 | 355.8 | 11.8 | 4.1 | 4577.1 | 509.6 | 586.6 | 0 | 0 |
+| base32 paged K64 | 32768 | paged K64 | 381.1 | 11.0 | 4.2 | 4590.4 | 573.1 | 399.9 | 0 | 0 |
+| d4k full prompt | 16384 | paged K64 | 316.7 | 12.8 | 4.9 | 4693.0 | 492.9 | 71.4 | 0 | 0 |
+| d16k full prompt | 16384 | paged K64 | 1466.1 | 11.0 | 4.1 | 4595.1 | 512.4 | 532.3 | 0 | 0 |
+| d32k full prompt | 32768 | paged K64 | 3170.0 | 10.1 | 3.9 | 4628.6 | 409.6 | 3112.2 | 3 | 0 |
+| fit65 short prompt | 65536 | paged K64 | 377.9 | 11.1 | 4.2 | 4440.0 | 503.8 | 2378.8 | 8 | 0 |
+| fit128 short prompt | 131072 | paged K64 | 362.4 | 11.6 | 4.0 | 4630.4 | 568.0 | 425.4 | 0 | 0 |
+
+The 32k dense vs paged comparison used the short agent-replay prompt (13.1k log
+bytes of prompt text). Dense `q4_0` KV is 225.00 MiB (180 + 45 MiB CPU buffers);
+paged K64 uses 47.97 MiB hot + 6.33 MiB compact CPU = 54.30 MiB logical, a
+170.7 MiB saving. Peak RSS did not fall on this short prompt (4590 vs 4577 MiB)
+but low available RAM was 63.5 MiB better and max swap 187 MiB lower; both had
+0 kills and matched output. fit128 also used the short prompt only, so it
+proves allocation fit at 128k, not full 128k prompt safety.
+
+K sweep at ctx 32768, paged `q4_0`, short prompt, 2500 MiB pager:
+
+| K | Blocks | Hot attn+idx MiB | Compact MiB | Freed KV vs dense MiB | Extra slots/layer | Prompt t/s | Gen t/s | Peak RSS MiB | Max swap MiB | Kills |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 64 | 2048 | 31.99+15.98 | 6.33 | 170.7 | +6.2 (~248 total) | 11.0 | 4.2 | 4590.4 | 399.9 | 0 |
+| 128 | 2048 | 31.99+15.98 | 6.33 | 170.7 | +6.2 (~248 total) | 11.2 | 4.0 | 4629.9 | 0.0 | 0 |
+| 256 | 2048 | 31.99+15.98 | 6.33 | 170.7 | +6.2 (~248 total) | 11.2 | 3.9 | 4706.1 | 0.0 | 0 |
+| 2048 | 2048 | 240.00+80.00 | 6.33 | -101.3 | 0 (costs ~3.7) | 11.3 | 4.0 | 4526.9 | 461.8 | 0 |
+
+K=2048 is the largest meaningful K at 32k (all 2048 blocks) and still exits 0
+with 0 kills on the short prompt, but it gives no RAM saving: hot+compact is
+326.33 MiB vs dense 225 MiB, and a full 32k prompt would touch all hot blocks.
+K=64 is the choice for the full settings. Slot count uses the measured LFU
+`slots_per_layer=90`, `pool_mib=2480.6` => 27.56 MiB per slot across all 40
+layers; with LRU tensor-slice stride 303104 B the same 170.7 MiB is ~4.8
+slices/layer (~193 total, 8648 slices total across 120 tensors).
+
+LFU vs LRU, ctx 16384, 64 tokens, `q4_0`, short prompt, 3 repeats each:
+
+| Policy | Prompt t/s median | Gen t/s median | Peak RSS MiB | Low avail MiB | Swap MiB | Kills | Hit rate | Read bytes | Cache |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| LRU | 9.3 | 3.6 | 3982.1 | 1024 | 0 | 0 | 0.789 | 4,185,030,656 | 8648 slices |
+| LFU | 6.0 | 2.1 | 4374.7 | 603 | 0 | 0 | 0.755 | 4,417,642,496 | 3600 (90/layer), pool 2480.6 MiB |
+
+LFU was slower (~42% lower median decode), used ~393 MiB more peak RSS, lower
+hit rate and more reads; LRU stays the default.
+
+Two-turn agent prompt at the best setting (paged compact K64, `q4_0`, ctx
+16384, LRU 2500 MiB, 64 tokens): prompt 9.9 t/s, gen 5.5 t/s, 34.5 s, peak
+4323.1 MiB, low avail 654.3 MiB, swap 0, kills 0, exit 0. Output began one valid
+`<tool_call><function=edit_file><parameter=path>app/parser.py ...` and stopped at
+the 64-token limit. Output check: clean, no repeated text loop, no invented test
+output, no extra/malformed tool calls; the edit string is cut by the token cap.
+
+Safety on 7.1 GiB: safe up to 16k context with paged compact K64 `q4_0`, 4
+threads, LRU 2500 MiB. 4k full prompt had 0 kills / 71 MiB swap / 493 MiB low
+avail; 16k full prompt had 0 kills / 532 MiB swap / 512 MiB low avail (usable
+but already swaps ~0.5 GiB; close other apps). 32k full prompt is not safe: 3
+LMK kills and 3112 MiB swap. 65k fit got 8 LMK kills and 2379 MiB swap. 128k
+fit only ran the short prompt (0 kills, 425 MiB swap) and is not a full 128k
+result. Recommended defaults: `-c 16384` (or 4096 for headroom), `q4_0` KV,
+paged compact K64 sink 4 hot 32/16, 2500 MiB LRU pager, 4 threads.
