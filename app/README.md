@@ -92,7 +92,10 @@ the Updates tab, allow "Install unknown apps" for MotoQwen.
 
 Scans the model folders (name, size, files, quant). Pick the active model, set
 context size, compute threads, pager cache MB, read workers and port, and start or
-stop the server. A memory budget is shown before apply: dense/model estimate,
+stop the server. Presets (Measured 6 tok/s, Low RAM, Long context with K8V4 +
+paged KV, Small model) fill the fields, and switches set `LLAMA_PAGER_LFU=1`
+(Qwen4 only), `LLAMA_KV_K8V4=1` and `LLAMA_KV_PAGED=1` (KV dir
+`/data/local/tmp/qwen4/kv-paged`). K8V4 scales the KV estimate by 0.39. A memory budget is shown before apply: dense/model estimate,
 cache, KV estimate (Qwen4: 25 KiB/token = 20 KiB attention + 5 KiB indexer; other
 models: rough 36 KiB/token), runtime, total against `MemAvailable` from
 `/proc/meminfo`. It warns on context above the measured 16384 limit, on less than
@@ -108,13 +111,29 @@ Boole-1.7B, Millie, Qwen4 UD-IQ1_S, Qwen3.6 TQ1_0, CAT-Q, Ternary Nemotron,
 Qwen2.5 1.5B/Coder 1.5B/3B, Qwen3 1.7B/4B) with file name, size, expected tokens/s
 (estimates are marked), license, link, and a Download button. Tarkh `.tarkh`
 files download into the model folder, but they need the Tarkh app to run (not
-llama-server) and are not shown in the Model tab.
+llama-server) and are not shown in the Model tab. Each card shows tags (ternary,
+MoE, dense, NPU-ready, Tarkh) and a tag filter row narrows the list.
+
+v0.1.3 adds a Server quick state section at the top of Library: running pid or
+stopped, Start last model, Stop server, Refresh, and a Use button on each
+installed model that stops the old server and starts the picked model with the
+saved settings after the memory budget check.
 
 Search box: type `owner/name` to list that Hugging Face repo's GGUF files, or
 words to search repos. Files show size and the HF LFS sha256 when available. A
 download streams to app-private storage while hashing, verifies against the HF
 sha256 when present, then root moves it into `/data/local/tmp/qwen4/models` and
 chmods it. Installed models can be deleted.
+
+### Chat (v0.1.3)
+
+Text chat against the local server via `/v1/chat/completions` (non-streaming,
+`temperature 0`, `seed 1`). While a request runs, the screen polls `/metrics`
+every second and shows live prompt and generation tokens/s. After the reply it
+shows the server timings (prompt t/s, generation t/s, token counts) and wall
+time. Copy or share the last reply. The transcript saves automatically to
+`filesDir/chat-history.json` and loads again on open; New chat clears it.
+Labels under the buttons say "Copy last reply" and "Share last reply".
 
 ### Server
 
@@ -129,6 +148,11 @@ cleared (empty field = no auth on the home network). Restart the server after a
 key change.
 
 ### Stats
+
+The Stats tab also has a benchmark button: it sends a fixed prompt (64 max
+tokens, temperature 0, seed 1) and records prompt t/s, generation t/s, token
+counts and wall time. The last 10 runs are kept in preferences.
+
 
 While the server runs, the foreground service polls every 2 s and the screen
 shows: generation tokens/s now (delta of `/metrics` counter), average since poll
@@ -172,12 +196,13 @@ numbers are faked.
 Source is the public repo `phantomic12/moto-qwen` on GitHub:
 `https://api.github.com/repos/phantomic12/moto-qwen/releases/latest`. The app
 picks the release's `*.apk` asset (preferring a name with `motoqwen` or
-`release`), compares the tag with `BuildConfig.VERSION_NAME` (0.1.2), downloads
+`release`), compares the tag with `BuildConfig.VERSION_NAME` (0.1.3), downloads
 the APK, verifies its SHA256 against the GitHub asset `digest` field when the
 API provides one (and says so plainly if it does not), then installs through
 Android's `PackageInstaller` (system confirmation dialog). Release `v0.1.2` has
 asset `motoqwen-0.1.2.apk` (previous assets are `motoqwen-0.1.1.apk` and
-`motoqwen-0.1.0.apk`).
+`motoqwen-0.1.0.apk`). v0.1.3 is the current build; it has not been published yet
+at the time of writing.
 If the repo has no release, the screen says HTTP 404.
 
 ## Phone test status (v0.1.1 on rtwo)

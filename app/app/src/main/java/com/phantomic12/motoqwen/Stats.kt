@@ -4,6 +4,25 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 
+data class PagerOptions(
+    val lfu: Boolean = false,
+    val k8v4: Boolean = false,
+    val pagedKv: Boolean = false
+)
+
+data class ChatResult(
+    val ok: Boolean,
+    val reply: String,
+    val error: String = "",
+    val promptPerSec: Double? = null,
+    val genPerSec: Double? = null,
+    val promptTokens: Long = 0,
+    val genTokens: Long = 0,
+    val wallSec: Double = 0.0
+)
+
+data class MetricCounters(val promptTokens: Long, val genTokens: Long)
+
 data class Stats(
     val alive: Boolean = false,
     val pid: Int? = null,
@@ -67,7 +86,16 @@ object ServerManager {
         return r.out.trim().split(Regex("\\s+")).firstOrNull()?.toIntOrNull()
     }
 
-    fun start(model: ModelFile, ctx: Int, threads: Int, cacheMb: Int, workers: Int, port: Int, apiKey: String): ShellResult {
+    fun start(
+        model: ModelFile,
+        ctx: Int,
+        threads: Int,
+        cacheMb: Int,
+        workers: Int,
+        port: Int,
+        apiKey: String,
+        options: PagerOptions = PagerOptions()
+    ): ShellResult {
         val bin = serverBinary()
         if (bin == "MISSING") {
             return ShellResult(2, "", "No server binary at ${Core.SERVER_PAGER} or ${Core.SERVER_PLAIN}")
@@ -80,6 +108,12 @@ object ServerManager {
             env.append("LLAMA_EXPERT_PAGER_POLICY=lru ")
             env.append("LLAMA_EXPERT_PAGER_WORKERS=$workers ")
             env.append("LLAMA_EXPERT_PAGER_DEBUG=1 ")
+            if (options.lfu) env.append("LLAMA_PAGER_LFU=1 ")
+        }
+        if (options.k8v4) env.append("LLAMA_KV_K8V4=1 ")
+        if (options.pagedKv) {
+            env.append("LLAMA_KV_PAGED=1 ")
+            env.append("LLAMA_KV_PAGED_DIR=${Core.QWEN_DIR}/kv-paged ")
         }
         val args = StringBuilder()
         args.append("-m ${q(model.path)} ")
@@ -94,7 +128,7 @@ object ServerManager {
         if (safeKey.isNotEmpty()) args.append("--api-key ${q(safeKey)} ")
         val logQ = q(Core.LOG_FILE)
         val pidQ = q(Core.PID_FILE)
-        val cmd = "mkdir -p ${q(Core.QWEN_DIR)}; cd ${q(Core.QWEN_DIR)} || exit 1; " +
+        val cmd = "mkdir -p ${q(Core.QWEN_DIR)} ${q(Core.QWEN_DIR + "/kv-paged")}; cd ${q(Core.QWEN_DIR)} || exit 1; " +
             "if [ -f $pidQ ]; then OLD=\$(cat $pidQ); if [ -n \"\$OLD\" ] && kill -0 \$OLD 2>/dev/null; then echo \"already running pid \$OLD\"; exit 9; fi; fi; " +
             "env $env${q(bin)} $args> $logQ 2>&1 < /dev/null & " +
             "LPID=\$!; echo \$LPID > $pidQ; echo -1000 > /proc/\$LPID/oom_score_adj 2>/dev/null; echo \"PID \$LPID\""
@@ -149,6 +183,95 @@ object ServerManager {
             Core.parseMeminfo(text)
         } catch (e: Exception) {
             null
+        }
+    }
+
+    fun readCounters(port: Int, apiKey: String): MetricCounters? {
+        val (code, body) = httpGet("http://127.0.0.1:$port/metrics", apiKey)
+        if (code != 200) return null
+        val m = Core.parseMetrics(body)
+        return MetricCounters(m.promptTokens, m.genTokens)
+    }
+
+    /** Local model id from /v1/models, or "local" when it cannot be read. */
+    fun modelId(port: Int, apiKey: String): String {
+        val (code, body) = httpGet("http://127.0.0.1:$port/v1/models", apiKey)
+        if (code == 200) {
+            try {
+                val arr = org.json.JSONObject(body).optJSONArray("data")
+                if (arr != null && arr.length() > 0) {
+                    val id = arr.getJSONObject(0).optString("id", "")
+                    if (id.isNotEmpty()) return id
+                }
+            } catch (_: Exception) {}
+        }
+        return "local"
+    }
+
+    /** POST /v1/chat/completions with a simple role/content message list. */
+    fun chatComplete(
+        port: Int,
+        apiKey: String,
+        modelId: String,
+        messages: List<Pair<String, String>>,
+        maxTokens: Int? = null,
+        timeoutMs: Int = 600_000
+    ): ChatResult {
+        val startMs = System.currentTimeMillis()
+        try {
+            val arr = org.json.JSONArray()
+            for ((role, content) in messages) {
+                arr.put(org.json.JSONObject().put("role", role).put("content", content))
+            }
+            val req = org.json.JSONObject()
+                .put("model", modelId)
+                .put("messages", arr)
+                .put("stream", false)
+                .put("temperature", 0)
+                .put("seed", 1)
+            if (maxTokens != null) req.put("max_tokens", maxTokens)
+            val c = URL("http://127.0.0.1:$port/v1/chat/completions").openConnection() as HttpURLConnection
+            c.connectTimeout = 10000
+            c.readTimeout = timeoutMs
+            c.requestMethod = "POST"
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json")
+            if (apiKey.isNotEmpty()) c.setRequestProperty("Authorization", "Bearer $apiKey")
+            c.outputStream.use { it.write(req.toString().toByteArray(Charsets.UTF_8)) }
+            val code = c.responseCode
+            val stream = if (code in 200..299) c.inputStream else c.errorStream
+            val body = stream?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
+            c.disconnect()
+            val wall = (System.currentTimeMillis() - startMs) / 1000.0
+            if (code != 200) {
+                val msg = if (code == 401) "HTTP 401: API key missing or wrong" else "HTTP $code: ${body.take(300)}"
+                return ChatResult(false, "", msg, wallSec = wall)
+            }
+            val o = org.json.JSONObject(body)
+            val choices = o.optJSONArray("choices")
+            var reply = ""
+            if (choices != null && choices.length() > 0) {
+                val msg = choices.getJSONObject(0).optJSONObject("message")
+                reply = msg?.optString("content", "") ?: choices.getJSONObject(0).optString("text", "")
+            }
+            val t = o.optJSONObject("timings")
+            val usage = o.optJSONObject("usage")
+            val promptPerSec = t?.optDouble("prompt_per_second", Double.NaN)?.takeUnless { it.isNaN() }
+            val genPerSec = t?.optDouble("predicted_per_second", Double.NaN)?.takeUnless { it.isNaN() }
+            val promptTokens = t?.optLong("prompt_n", 0L) ?: 0L
+            val genTokens = t?.optLong("predicted_n", 0L) ?: 0L
+            return ChatResult(
+                ok = true,
+                reply = reply,
+                promptPerSec = promptPerSec,
+                genPerSec = genPerSec,
+                promptTokens = if (promptTokens > 0) promptTokens else (usage?.optLong("prompt_tokens", 0L) ?: 0L),
+                genTokens = if (genTokens > 0) genTokens else (usage?.optLong("completion_tokens", 0L) ?: 0L),
+                wallSec = wall
+            )
+        } catch (e: Exception) {
+            val wall = (System.currentTimeMillis() - startMs) / 1000.0
+            return ChatResult(false, "", e.javaClass.simpleName + ": " + (e.message ?: ""), wallSec = wall)
         }
     }
 

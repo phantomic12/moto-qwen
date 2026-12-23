@@ -183,4 +183,45 @@ class CoreTest {
             assertTrue(m.expectedSpeed.isNotBlank())
         }
     }
+
+    @Test
+    fun filtersCuratedByTag() {
+        assertEquals(Core.curated.size, Core.filterCurated("all").size)
+        val ternary = Core.filterCurated("ternary")
+        assertTrue(ternary.isNotEmpty())
+        assertTrue(ternary.all { it.tags.contains("ternary") })
+        val moe = Core.filterCurated("MoE")
+        assertTrue(moe.any { it.repo == "deepgrove/maple-preview-GGUF" })
+        val npu = Core.filterCurated("NPU-ready")
+        assertTrue(npu.any { it.repo == "unsloth/Qwen3-1.7B-GGUF" })
+        assertTrue(Core.filterCurated("Tarkh").all { it.files.any { f -> f.endsWith(".tarkh") } })
+        assertTrue(Core.filterCurated("no-such-tag").isEmpty())
+        for (m in Core.curated) assertTrue(m.tags.isNotEmpty())
+    }
+
+    @Test
+    fun presetsExistAndCoverSettings() {
+        assertTrue(Core.presets.size >= 3)
+        val measured = Core.presetByName("Measured 6 tok/s")!!
+        assertEquals(512, measured.ctx)
+        assertEquals(2500, measured.cacheMb)
+        assertFalse(measured.k8v4)
+        val long = Core.presets.first { it.k8v4 && it.pagedKv }
+        assertTrue(long.ctx >= 8192)
+        assertNull(Core.presetByName("nope"))
+        for (p in Core.presets) {
+            assertTrue(p.name.isNotBlank())
+            assertTrue(p.threads in 1..8)
+            assertTrue(p.ctx >= 128)
+        }
+    }
+
+    @Test
+    fun k8v4ScalesKvEstimate() {
+        val small = ModelFile("qwen2.5-1.5b-instruct-q4_k_m.gguf", "/x", 1_120_000_000L, "/x")
+        val full = Core.estimateBudget(small, 8192, 0, 3850)
+        val compact = Core.estimateBudget(small, 8192, 0, 3850, 0.39)
+        assertTrue(compact.kvMb < full.kvMb)
+        assertTrue(compact.kvMb > 0)
+    }
 }

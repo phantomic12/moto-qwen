@@ -63,7 +63,20 @@ data class CuratedModel(
     val sizeText: String,
     val expectedSpeed: String,
     val license: String,
-    val note: String = ""
+    val note: String = "",
+    val tags: List<String> = emptyList()
+)
+
+data class PagerPreset(
+    val name: String,
+    val ctx: Int,
+    val threads: Int,
+    val cacheMb: Int,
+    val workers: Int,
+    val lfu: Boolean,
+    val k8v4: Boolean,
+    val pagedKv: Boolean,
+    val note: String
 )
 
 data class MetricValues(
@@ -93,6 +106,27 @@ object Core {
     const val DEFAULT_CACHE_MB = 2500
     const val DEFAULT_WORKERS = 8
 
+    /** Presets based on docs/qwen4-35b-phone.md section 11 (measured and proposed settings). */
+    val presets: List<PagerPreset> = listOf(
+        PagerPreset("Measured 6 tok/s", 512, 4, 2500, 8, false, false, false,
+            "The measured baseline: 2.5 GB LRU cache, 4 threads, 8 workers, 512 context."),
+        PagerPreset("Low RAM", 2048, 4, 1200, 8, true, true, false,
+            "Smaller LRU/LFU cache and K8V4 KV to leave headroom for Android."),
+        PagerPreset("Long context (K8V4 + paged KV)", 16384, 4, 2000, 8, true, true, true,
+            "K8V4 shrinks KV to about 10 KiB/token; block-paged KV spills cold blocks to /data/local/tmp."),
+        PagerPreset("Small model", 8192, 6, 0, 4, false, false, false,
+            "No expert pager cache; 6 threads and 8k context for 1-4B CPU models.")
+    )
+
+    fun presetByName(name: String): PagerPreset? = presets.firstOrNull { it.name == name }
+
+    /** Filter the curated library by a tag ("all" or "" returns everything). */
+    fun filterCurated(filter: String): List<CuratedModel> {
+        val f = filter.trim().lowercase(Locale.US)
+        if (f.isEmpty() || f == "all") return curated
+        return curated.filter { m -> m.tags.any { it.lowercase(Locale.US) == f } }
+    }
+
     val curated: List<CuratedModel> = listOf(
         CuratedModel(
             title = "Maple-Preview 20B-A1B (TQ1_0 + Q4_K)",
@@ -101,7 +135,8 @@ object Core {
             sizeText = "4.98 GB (4,984,016,416 B)",
             expectedSpeed = "Measured on rtwo: 55 prompt / 24 gen tok/s up to 32k (q4_0 KV); 0 kills at 98k once; output control broken",
             license = "MIT",
-            note = "Best ternary MoE candidate. Mainline llama.cpp. Output rambles, repeats code and emits fake tool calls."
+            note = "Best ternary MoE candidate. Mainline llama.cpp. Output rambles, repeats code and emits fake tool calls.",
+            tags = listOf("ternary", "MoE")
         ),
         CuratedModel(
             title = "Tarkh Qwen4-35B-A3B Tarkh v2 (.tarkh)",
@@ -110,7 +145,8 @@ object Core {
             sizeText = "8.79 GiB (9,438,519,104 B) + 5.07 GiB PLE sidecar",
             expectedSpeed = "Self-reported 17 tok/s at 128k on S24 Ultra; not measured on rtwo",
             license = "Apache-2.0 (model); AGPL-3.0 (Tarkh engine)",
-            note = "Tarkh engine format, not GGUF/llama-server; needs the Tarkh app. Hot-expert RAM pool, cold experts via pread. Too big for 6 GB weights on rtwo."
+            note = "Tarkh engine format, not GGUF/llama-server; needs the Tarkh app. Hot-expert RAM pool, cold experts via pread. Too big for 6 GB weights on rtwo.",
+            tags = listOf("MoE", "Tarkh")
         ),
         CuratedModel(
             title = "Tarkh MiniCPM5-15B-A2.5B v2-S (.tarkh)",
@@ -119,7 +155,8 @@ object Core {
             sizeText = "3.66 GiB (3,927,350,144 B)",
             expectedSpeed = "Not measured on rtwo; needs Tarkh v2.1+ engine",
             license = "Apache-2.0 (model); AGPL-3.0 (Tarkh engine)",
-            note = "Fits under 6 GB. Tarkh engine format, not GGUF/llama-server; for 6-8 GB phones."
+            note = "Fits under 6 GB. Tarkh engine format, not GGUF/llama-server; for 6-8 GB phones.",
+            tags = listOf("MoE", "Tarkh")
         ),
         CuratedModel(
             title = "MiniCPM5-15B-A2.5B Q4_K_M",
@@ -128,7 +165,8 @@ object Core {
             sizeText = "9.12 GB (9,115,883,936 B)",
             expectedSpeed = "Estimate 4-6 tok/s CPU with pager; not measured on rtwo",
             license = "Apache-2.0",
-            note = "MoE 15B total / 2.5B active. 9.12 GB is above the 6 GB weights budget on rtwo; plain mmap is tight."
+            note = "MoE 15B total / 2.5B active. 9.12 GB is above the 6 GB weights budget on rtwo; plain mmap is tight.",
+            tags = listOf("MoE")
         ),
         CuratedModel(
             title = "Boole-1.7B Q1_0 (1-bit binary)",
@@ -137,7 +175,8 @@ object Core {
             sizeText = "292 MB (292,142,912 B)",
             expectedSpeed = "Estimate 15-30 tok/s CPU; not measured on rtwo",
             license = "Apache-2.0",
-            note = "1-bit binary dense model from Qwen3-1.7B. Packed safetensors is 247 MB; GGUF is 292 MB. Fits easy."
+            note = "1-bit binary dense model from Qwen3-1.7B. Packed safetensors is 247 MB; GGUF is 292 MB. Fits easy.",
+            tags = listOf("ternary", "dense")
         ),
         CuratedModel(
             title = "Millie-1.1-35B-A3B-Ternary",
@@ -146,7 +185,8 @@ object Core {
             sizeText = "8.31 GB (8,310,684,160 B)",
             expectedSpeed = "4-5 tok/s (estimate)",
             license = "Apache-2.0",
-            note = "About 90% ternary derivative of Qwen3.6-35B-A3B; ships in the Millie iPhone app. Custom Millie runtime for its quant format; not for stock llama-server."
+            note = "About 90% ternary derivative of Qwen3.6-35B-A3B; ships in the Millie iPhone app. Custom Millie runtime for its quant format; not for stock llama-server.",
+            tags = listOf("ternary", "MoE")
         ),
         CuratedModel(
             title = "Qwen4-35B-A3B UD-IQ1_S (measured baseline)",
@@ -158,7 +198,8 @@ object Core {
             sizeText = "21.27 GB (2 shards)",
             expectedSpeed = "6.0 tok/s measured on rtwo (2.5 GB pager cache, 4 threads, 8 workers)",
             license = "See model card",
-            note = "Needs both shards in the same folder; open shard 00001. Uses llama-server-pager."
+            note = "Needs both shards in the same folder; open shard 00001. Uses llama-server-pager.",
+            tags = listOf("MoE")
         ),
         CuratedModel(
             title = "Qwen3.6-35B-A3B TQ1_0",
@@ -167,7 +208,8 @@ object Core {
             sizeText = "7.90 GB (TQ2_0: 9.47 GB)",
             expectedSpeed = "4-5 tok/s (estimate)",
             license = "See model card",
-            note = "Stock llama.cpp ternary quant; raw quant quality is unknown."
+            note = "Stock llama.cpp ternary quant; raw quant quality is unknown.",
+            tags = listOf("ternary", "MoE")
         ),
         CuratedModel(
             title = "CAT-Q Qwen3-30B-A3B W1.58A16",
@@ -176,7 +218,8 @@ object Core {
             sizeText = "9.24 GB",
             expectedSpeed = "2.5-3 tok/s (estimate)",
             license = "Apache-2.0",
-            note = "Packed Q2_0 GGUF; check CAT-Q deployment docs."
+            note = "Packed Q2_0 GGUF; check CAT-Q deployment docs.",
+            tags = listOf("MoE")
         ),
         CuratedModel(
             title = "Ternary Nemotron 3.5 Lightning 30B-A3B",
@@ -185,7 +228,8 @@ object Core {
             sizeText = "9.47 GB",
             expectedSpeed = "2.3-2.7 tok/s (estimate)",
             license = "OpenMDW-1.1",
-            note = "Stock llama.cpp b11555+ (nemotron_h_moe)."
+            note = "Stock llama.cpp b11555+ (nemotron_h_moe).",
+            tags = listOf("ternary", "MoE")
         ),
         CuratedModel(
             title = "Qwen2.5-1.5B-Instruct Q4_K_M",
@@ -194,7 +238,8 @@ object Core {
             sizeText = "1.12 GB",
             expectedSpeed = "15-25 tok/s CPU (guess)",
             license = "Apache-2.0",
-            note = "Recommended small CPU model. Fits with ~2.4 GB to spare."
+            note = "Recommended small CPU model. Fits with ~2.4 GB to spare.",
+            tags = listOf("dense")
         ),
         CuratedModel(
             title = "Qwen2.5-Coder-1.5B-Instruct Q4_K_M",
@@ -203,7 +248,8 @@ object Core {
             sizeText = "1.12 GB",
             expectedSpeed = "15-25 tok/s CPU (guess)",
             license = "Apache-2.0",
-            note = "Small coding model."
+            note = "Small coding model.",
+            tags = listOf("dense")
         ),
         CuratedModel(
             title = "Qwen3-1.7B Q4_0",
@@ -212,7 +258,8 @@ object Core {
             sizeText = "1.06 GB",
             expectedSpeed = "20-40 tok/s NPU, 14-22 CPU (guess)",
             license = "Apache-2.0",
-            note = "Prepared for the Hexagon NPU path; stock CPU works too."
+            note = "Prepared for the Hexagon NPU path; stock CPU works too.",
+            tags = listOf("dense", "NPU-ready")
         ),
         CuratedModel(
             title = "Qwen2.5-3B-Instruct Q4_K_M",
@@ -221,7 +268,8 @@ object Core {
             sizeText = "2.10 GB",
             expectedSpeed = "10-14 tok/s CPU (guess)",
             license = "qwen-research",
-            note = "Custom license, read before commercial use. About 1.3 GB left."
+            note = "Custom license, read before commercial use. About 1.3 GB left.",
+            tags = listOf("dense")
         ),
         CuratedModel(
             title = "Qwen3-4B Q4_K_M",
@@ -230,7 +278,8 @@ object Core {
             sizeText = "2.50 GB",
             expectedSpeed = "9-13 tok/s CPU (guess)",
             license = "Apache-2.0",
-            note = "Tight/risky at 4k context (~3.4 GB)."
+            note = "Tight/risky at 4k context (~3.4 GB).",
+            tags = listOf("dense")
         )
     )
 
@@ -294,7 +343,8 @@ object Core {
         model: ModelFile?,
         ctx: Int,
         cacheMb: Int,
-        availableMb: Long
+        availableMb: Long,
+        kvScale: Double = 1.0
     ): Budget {
         val qwen4 = model?.isQwen4 == true
         // Qwen4 dense+runtime is taken from the measured 2.5 GB run: peak RSS 3894 MiB
@@ -303,10 +353,10 @@ object Core {
         val cache = if (qwen4) cacheMb.toLong() else 0L
         // Qwen4: 20 KiB attention KV + 5 KiB indexer K per token = 25 KiB/token.
         // Other models: rough 36 KiB/token.
-        val kvMb = if (qwen4) (ctx.toDouble() * 25.0 / 1024.0).toLong()
-        else (ctx.toDouble() * 36.0 / 1024.0).toLong()
+        val kvMb = (if (qwen4) (ctx.toDouble() * 25.0 / 1024.0) else (ctx.toDouble() * 36.0 / 1024.0)) * kvScale
+        val kvMbLong = kvMb.toLong()
         val runtimeMb = if (qwen4) 200L else 300L
-        val total = denseMb + cache + kvMb + runtimeMb
+        val total = denseMb + cache + kvMbLong + runtimeMb
         val warnings = ArrayList<String>()
         if (model == null) {
             warnings.add("No model selected.")
@@ -328,7 +378,7 @@ object Core {
             total + 700 > availableMb || total > 3300 -> "TIGHT"
             else -> "FITS"
         }
-        return Budget(denseMb, cache, kvMb, runtimeMb, total, availableMb, verdict, warnings)
+        return Budget(denseMb, cache, kvMbLong, runtimeMb, total, availableMb, verdict, warnings)
     }
 
     /** Parse Prometheus text from llama-server /metrics. Handles ':' or '_' names. */

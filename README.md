@@ -17,6 +17,14 @@ Qwen3-1.7B on the Hexagon NPU for fast small jobs. No cloud, no server.
 The 6.0 vs 10.7 gap is exposed flash-read wait: each token still reads about
 37 MB of routed experts from UFS. See `docs/qwen4-35b-phone.md` section 11.6.
 
+## Android control app
+
+The `app/` folder holds the MotoQwen control app for the phone (`com.phantomic12.motoqwen`,
+Kotlin, no third-party libraries). Latest release is **v0.1.3**; the release APK builds to
+`app/app/build/outputs/apk/release/app-release.apk`. See `app/README.md` for build steps,
+the screens (Model, Library, Chat, Server, Stats, Updates) and phone test notes, and
+`CHANGELOG.md` for what changed in each version.
+
 ## Folder map
 
 - `rescue/` - stock `-1-5` images and sums, `flash.sh`, `wait-and-flash.sh`,
