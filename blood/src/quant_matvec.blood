@@ -1,0 +1,334 @@
+/// Q4_K and Q6_K x q8_K matvec in safe Blood using `std.simd`.
+///
+/// Usage: quant_matvec q4k|q6k MODEL OFFSET ROWS BLOCKS Q8FILE REFYFILE
+/// Block layouts match llama.cpp / ggml:
+///   Q4_K = 144 bytes: d, dmin, scales[12], qs[128]
+///   Q6_K = 210 bytes: ql[128], qh[64], scales[16], d
+///   q8_K = 292 bytes: d, qs[256] i8, bsums[16] i16
+namespace bl.quant
+
+const Q8K_BLOCK_BYTES: u64 = 292u64
+const Q4K_BLOCK_BYTES: u64 = 144u64
+const Q6K_BLOCK_BYTES: u64 = 210u64
+
+fn fp16_at(b: [u8], at: u64) -> f32 {
+    std.f16.from_bits(std.bytes.load_u16_le(b, at)).to_f32()
+}
+
+@inline(always)
+fn lo16_u8(v: simd<u8, 32>) -> simd<u8, 16> {
+    let a: [u8; 32] = std.simd.u8x32.to_array(v)
+    std.simd.u8x16.from_array([
+        a[0], a[1], a[2], a[3], a[4], a[5], a[6], a[7],
+        a[8], a[9], a[10], a[11], a[12], a[13], a[14], a[15],
+    ])
+}
+
+@inline(always)
+fn hi16_u8(v: simd<u8, 32>) -> simd<u8, 16> {
+    let a: [u8; 32] = std.simd.u8x32.to_array(v)
+    std.simd.u8x16.from_array([
+        a[16], a[17], a[18], a[19], a[20], a[21], a[22], a[23],
+        a[24], a[25], a[26], a[27], a[28], a[29], a[30], a[31],
+    ])
+}
+
+/// Q4_K block: 8 subblocks of 32 columns. Each qs 32-byte chunk holds low
+/// nibbles for 32 columns then high nibbles for the next 32.
+@overflow(wrap)
+pub fn dot_row_q4k(w: [u8], q16: [i16], qd: [f32], bsum: [i32], row_off: u64, blocks: u64) -> f32 {
+    let sumf: f32 = 0.0f32
+    let zero = std.simd.i32x8.splat(0i32)
+    let m15 = std.simd.u8x32.splat(15u8)
+    let sh4 = std.simd.u8x32.splat(4u8)
+    let scales: [i32; 8] = [0i32; 8]
+    let mins: [i32; 8] = [0i32; 8]
+    for bi in 0..blocks {
+        let off: u64 = row_off + bi * Q4K_BLOCK_BYTES
+        let blk: [u8] = w[off..off + 144u64]
+        let scb: [u8] = blk[4u64..16u64]
+        let qs: [u8] = blk[16u64..144u64]
+        let q16blk: [i16] = q16[bi * 256u64..bi * 256u64 + 256u64]
+        let bsblk: [i32] = bsum[bi * 8u64..bi * 8u64 + 8u64]
+        for i in 0..4u64 {
+            let s0: i32 = scb[i].to_i32()
+            let s4: i32 = scb[4u64 + i].to_i32()
+            let s8: i32 = scb[8u64 + i].to_i32()
+            scales[i] = s0 & 63i32
+            mins[i] = s4 & 63i32
+            scales[4u64 + i] = (s8 & 15i32) | ((s0 >> 6i32) << 4i32)
+            mins[4u64 + i] = (s8 >> 4i32) | ((s4 >> 6i32) << 4i32)
+        }
+        let acc = zero
+        for j in 0..4u64 {
+            let qb: u64 = 32u64 * j
+            let v = std.simd.u8x32.load(qs, qb)
+            let vlo = v & m15
+            let vhi = v >> sh4
+            let w0 = std.simd.i16x16.widen_u8(lo16_u8(vlo))
+            let w1 = std.simd.i16x16.widen_u8(hi16_u8(vlo))
+            let w2 = std.simd.i16x16.widen_u8(lo16_u8(vhi))
+            let w3 = std.simd.i16x16.widen_u8(hi16_u8(vhi))
+            let qb16: u64 = 64u64 * j
+            let q0 = std.simd.i16x16.load_slice(q16blk, qb16)
+            let q1 = std.simd.i16x16.load_slice(q16blk, qb16 + 16u64)
+            let q2 = std.simd.i16x16.load_slice(q16blk, qb16 + 32u64)
+            let q3 = std.simd.i16x16.load_slice(q16blk, qb16 + 48u64)
+            let pl = std.simd.i32x8.wrapping_add(
+                std.simd.i16x16.madd(w0, q0),
+                std.simd.i16x16.madd(w1, q1),
+            )
+            let ph = std.simd.i32x8.wrapping_add(
+                std.simd.i16x16.madd(w2, q2),
+                std.simd.i16x16.madd(w3, q3),
+            )
+            let sl = std.simd.i32x8.splat(scales[2u64 * j])
+            let sh = std.simd.i32x8.splat(scales[2u64 * j + 1u64])
+            acc = std.simd.i32x8.wrapping_add(
+                acc,
+                std.simd.i32x8.wrapping_add(pl * sl, ph * sh),
+            )
+        }
+        let sumi: i32 = std.simd.i32x8.reduce_add(acc)
+        let sumi_m: i32 = 0i32
+        for s in 0..8u64 {
+            sumi_m += mins[s] * bsblk[s]
+        }
+        let d: f32 = fp16_at(blk, 0u64)
+        let dmin: f32 = fp16_at(blk, 2u64)
+        sumf += qd[bi] * (d * sumi.to_f32() - dmin * sumi_m.to_f32())
+    }
+    sumf
+}
+
+/// Q6_K block: ql 128 bytes + qh 64 bytes hold 256 6-bit values (biased by
+/// 32); scales are 16 signed bytes, one per 16 columns. We keep the unbiased
+/// 0..63 weight and subtract 32 * sum(scale * bsum16) once per block.
+@overflow(wrap)
+pub fn dot_row_q6k(w: [u8], q16: [i16], qd: [f32], bsum16: [i16], row_off: u64, blocks: u64) -> f32 {
+    let sumf: f32 = 0.0f32
+    let zero = std.simd.i32x8.splat(0i32)
+    let m15 = std.simd.u8x32.splat(15u8)
+    let m30 = std.simd.u8x32.splat(0x30u8)
+    let sh2 = std.simd.u8x32.splat(2u8)
+    let sh4 = std.simd.u8x32.splat(4u8)
+    let sc16: [i16; 16] = [0i16; 16]
+    let facc = std.simd.f32x8.splat(0.0f32)
+    let fbias = std.simd.f32x8.splat(0.0f32)
+    for bi in 0..blocks {
+        let off: u64 = row_off + bi * Q6K_BLOCK_BYTES
+        let blk: [u8] = w[off..off + 210u64]
+        let ql: [u8] = blk[0u64..128u64]
+        let qh: [u8] = blk[128u64..192u64]
+        let sc: [u8] = blk[192u64..208u64]
+        let q16blk: [i16] = q16[bi * 256u64..bi * 256u64 + 256u64]
+        let bs16blk: [i16] = bsum16[bi * 16u64..bi * 16u64 + 16u64]
+        for i in 0..16u64 {
+            sc16[i] = sc[i].to_i8().to_i16()
+        }
+        let acc = zero
+        for j in 0..2u64 {
+            let qlb: [u8] = ql[64u64 * j..64u64 * j + 64u64]
+            let qhb: [u8] = qh[32u64 * j..32u64 * j + 32u64]
+            let ql0 = std.simd.u8x32.load(qlb, 0u64)
+            let ql1 = std.simd.u8x32.load(qlb, 32u64)
+            let qhv = std.simd.u8x32.load(qhb, 0u64)
+            let w0u = (ql0 & m15) | ((qhv << sh4) & m30)
+            let w1u = (ql1 & m15) | ((qhv << sh2) & m30)
+            let w2u = ((ql0 >> sh4) & m15) | (qhv & m30)
+            let w3u = ((ql1 >> sh4) & m15) | ((qhv >> sh2) & m30)
+            let colbase: u64 = 128u64 * j
+            let scbase: u64 = 8u64 * j
+            acc = std.simd.i32x8.wrapping_add(acc, std.simd.i16x16.madd(std.simd.i16x16.widen_u8(lo16_u8(w0u)) * std.simd.i16x16.splat(sc16[scbase]), std.simd.i16x16.load_slice(q16blk, colbase)))
+            acc = std.simd.i32x8.wrapping_add(acc, std.simd.i16x16.madd(std.simd.i16x16.widen_u8(hi16_u8(w0u)) * std.simd.i16x16.splat(sc16[scbase + 1u64]), std.simd.i16x16.load_slice(q16blk, colbase + 16u64)))
+            acc = std.simd.i32x8.wrapping_add(acc, std.simd.i16x16.madd(std.simd.i16x16.widen_u8(lo16_u8(w1u)) * std.simd.i16x16.splat(sc16[scbase + 2u64]), std.simd.i16x16.load_slice(q16blk, colbase + 32u64)))
+            acc = std.simd.i32x8.wrapping_add(acc, std.simd.i16x16.madd(std.simd.i16x16.widen_u8(hi16_u8(w1u)) * std.simd.i16x16.splat(sc16[scbase + 3u64]), std.simd.i16x16.load_slice(q16blk, colbase + 48u64)))
+            acc = std.simd.i32x8.wrapping_add(acc, std.simd.i16x16.madd(std.simd.i16x16.widen_u8(lo16_u8(w2u)) * std.simd.i16x16.splat(sc16[scbase + 4u64]), std.simd.i16x16.load_slice(q16blk, colbase + 64u64)))
+            acc = std.simd.i32x8.wrapping_add(acc, std.simd.i16x16.madd(std.simd.i16x16.widen_u8(hi16_u8(w2u)) * std.simd.i16x16.splat(sc16[scbase + 5u64]), std.simd.i16x16.load_slice(q16blk, colbase + 80u64)))
+            acc = std.simd.i32x8.wrapping_add(acc, std.simd.i16x16.madd(std.simd.i16x16.widen_u8(lo16_u8(w3u)) * std.simd.i16x16.splat(sc16[scbase + 6u64]), std.simd.i16x16.load_slice(q16blk, colbase + 96u64)))
+            acc = std.simd.i32x8.wrapping_add(acc, std.simd.i16x16.madd(std.simd.i16x16.widen_u8(hi16_u8(w3u)) * std.simd.i16x16.splat(sc16[scbase + 7u64]), std.simd.i16x16.load_slice(q16blk, colbase + 112u64)))
+        }
+        let d: f32 = fp16_at(blk, 208u64)
+        let scale_f: f32 = qd[bi] * d
+        facc = std.simd.f32x8.fma(std.simd.f32x8.splat(scale_f), std.simd.i32x8.to_f32(acc), facc)
+        let scv = std.simd.i16x16.from_array(sc16)
+        let bs16 = std.simd.i16x16.load_slice(bs16blk, 0u64)
+        let biasv = std.simd.i16x16.madd(scv, bs16)
+        fbias = std.simd.f32x8.fma(std.simd.f32x8.splat(-32.0f32 * scale_f), std.simd.i32x8.to_f32(biasv), fbias)
+    }
+    sumf = std.simd.f32x8.reduce_add(facc) + std.simd.f32x8.reduce_add(fbias)
+    let _ = zero
+    sumf
+}
+
+fn matvec_q4k(w: [u8], q16: [i16], qd: [f32], bsum: [i32], rows: u64, blocks: u64, mut y: [f32]) {
+    let row_bytes: u64 = blocks * Q4K_BLOCK_BYTES
+    for r in 0..rows {
+        y[r] = dot_row_q4k(w, q16, qd, bsum, r * row_bytes, blocks)
+    }
+}
+
+fn matvec_q6k(w: [u8], q16: [i16], qd: [f32], bsum16: [i16], rows: u64, blocks: u64, mut y: [f32]) {
+    let row_bytes: u64 = blocks * Q6K_BLOCK_BYTES
+    for r in 0..rows {
+        y[r] = dot_row_q6k(w, q16, qd, bsum16, r * row_bytes, blocks)
+    }
+}
+
+fn main_err(msg: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("quant_matvec: $msg")
+    1u8
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args: Vec<str> = std.os.args()
+    if args.len() != 7u64 {
+        std.sys.Stdio.eprintln("usage: quant_matvec q4k|q6k MODEL OFFSET ROWS BLOCKS Q8FILE REFYFILE")
+        return 2u8
+    }
+    let kind: str = args[0]
+    let is_q4k: bool = kind == "q4k"
+    let is_q6k: bool = kind == "q6k"
+    if !is_q4k && !is_q6k {
+        return main_err("kind must be q4k or q6k")
+    }
+    let model_path: str = args[1]
+    let offset: u64 = std.num.parse_u64(args[2]) ?? 0u64
+    let rows: u64 = std.num.parse_u64(args[3]) ?? 0u64
+    let blocks: u64 = std.num.parse_u64(args[4]) ?? 0u64
+    let q8_path: str = args[5]
+    let ref_path: str = args[6]
+    if rows == 0u64 || blocks == 0u64 || rows > 4096u64 {
+        return main_err("bad rows/blocks")
+    }
+    let block_bytes: u64 = if is_q4k { Q4K_BLOCK_BYTES } else { Q6K_BLOCK_BYTES }
+    let row_bytes: u64 = blocks * block_bytes
+    let need: u64 = rows * row_bytes
+    let map_opt: Option<std.ReadMap> = try {
+        .Some(std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(model_path))?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let map: std.ReadMap = match move map_opt {
+        .Some(m) => move m,
+        .None => return main_err("cannot map model file"),
+    }
+    defer {
+        let _ = try { std.ReadMap.close(move map)?; true } catch { std.os.Errno { .. } => false }
+        ()
+    }
+    let all: [u8] = std.ReadMap.view_of(map)
+    if offset > all.len || need > all.len - offset {
+        return main_err("slice outside file")
+    }
+    let w: [u8] = all[offset..offset + need]
+    let q8_opt: Option<Vec<u8>> = try {
+        .Some(std.sys.Fs.read_os(std.path.OsPath.from_str(q8_path))?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let q8_vec: Vec<u8> = match move q8_opt {
+        .Some(v) => move v,
+        .None => return main_err("cannot read q8 file"),
+    }
+    let q8: [u8] = q8_vec.view_of()
+    if q8.len != blocks * Q8K_BLOCK_BYTES {
+        return main_err("q8 file has wrong size")
+    }
+    let ref_opt: Option<Vec<u8>> = try {
+        .Some(std.sys.Fs.read_os(std.path.OsPath.from_str(ref_path))?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let ref_vec: Vec<u8> = match move ref_opt {
+        .Some(v) => move v,
+        .None => return main_err("cannot read ref file"),
+    }
+    let refb: [u8] = ref_vec.view_of()
+    if refb.len != rows * 4u64 {
+        return main_err("ref file has wrong size")
+    }
+    // Activation-side precompute: widen q8 to i16 once, and keep qd / bsums.
+    let q16_vec: Vec<i16> = Vec.with_capacity(blocks * 256u64)
+    let qd_vec: Vec<f32> = Vec.with_capacity(blocks)
+    let bsum_vec: Vec<i32> = Vec.with_capacity(blocks * 8u64)
+    let bsum16_vec: Vec<i16> = Vec.with_capacity(blocks * 16u64)
+    for bi in 0..blocks {
+        let q8b: u64 = bi * Q8K_BLOCK_BYTES
+        qd_vec.push(std.f32.from_bits(std.bytes.load_u32_le(q8, q8b)))
+        for j in 4u64..260u64 {
+            q16_vec.push(q8[q8b + j].to_i8().to_i16())
+        }
+        for s in 0..8u64 {
+            let b0: i32 = std.bytes.load_u16_le(q8, q8b + 260u64 + 4u64 * s).to_i16().to_i32()
+            let b1: i32 = std.bytes.load_u16_le(q8, q8b + 260u64 + 4u64 * s + 2u64).to_i16().to_i32()
+            bsum_vec.push(b0 + b1)
+        }
+        for s in 0..16u64 {
+            bsum16_vec.push(std.bytes.load_u16_le(q8, q8b + 260u64 + 2u64 * s).to_i16())
+        }
+    }
+    let q16: [i16] = q16_vec.view_of()
+    let qd: [f32] = qd_vec.view_of()
+    let bsum: [i32] = bsum_vec.view_of()
+    let bsum16: [i16] = bsum16_vec.view_of()
+    let y: [f32; 4096] = [0.0f32; 4096]
+    if is_q4k {
+        matvec_q4k(w, q16, qd, bsum, rows, blocks, mut y)
+    } else {
+        matvec_q6k(w, q16, qd, bsum16, rows, blocks, mut y)
+    }
+    let iters: u64 = 50u64
+    let t0: u64 = std.perf.now_ns()
+    for _k in 0..iters {
+        if is_q4k {
+            matvec_q4k(w, q16, qd, bsum, rows, blocks, mut y)
+        } else {
+            matvec_q6k(w, q16, qd, bsum16, rows, blocks, mut y)
+        }
+    }
+    let t1: u64 = std.perf.now_ns()
+    let ns_per: u64 = (t1 - t0) / iters
+    let max_err: f32 = 0.0f32
+    let sq_err: f64 = 0.0f64
+    let sq_ref: f64 = 0.0f64
+    for r in 0..rows {
+        let rv: f32 = std.f32.from_bits(std.bytes.load_u32_le(refb, r * 4u64))
+        let dv: f32 = std.f32.abs(y[r] - rv)
+        if dv > max_err { max_err = dv }
+        sq_err += dv.to_f64() * dv.to_f64()
+        sq_ref += rv.to_f64() * rv.to_f64()
+    }
+    let rms_rel: f64 = (sq_err / (sq_ref + 1e-30f64)).sqrt()
+    let out: str = "kind: "
+    out.push(kind)
+    out.push("\nrows: ")
+    out.push_u64(rows)
+    out.push(" blocks: ")
+    out.push_u64(blocks)
+    out.push(" cols: ")
+    out.push_u64(blocks * 256u64)
+    out.push("\nbytes: ")
+    out.push_u64(need)
+    out.push("\nns_per_matvec: ")
+    out.push_u64(ns_per)
+    out.push("\nms_per_matvec: ")
+    let ms: f64 = ns_per.to_f64() / 1_000_000.0f64
+    out.push("$ms")
+    out.push("\ngb_per_s: ")
+    let gbs: f64 = (need.to_f64() / 1_000_000_000.0f64) / (ns_per.to_f64() / 1_000_000_000.0f64)
+    out.push("$gbs")
+    out.push("\ny0: ")
+    out.push("${y[0]}")
+    out.push("\nmax_abs_err: ")
+    out.push("$max_err")
+    out.push("\nrms_rel: ")
+    out.push("$rms_rel")
+    out.push("\n")
+    try {
+        std.sys.Stdio.write_out(out)?
+        0u8
+    } catch {
+        std.sys.IoError { .. } => main_err("stdout write failed"),
+    }
+}

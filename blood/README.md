@@ -4,9 +4,11 @@ Small programs that test the safe Blood API on the Fedora box
 (`192.168.1.144`, user `yoav`). They cover four jobs:
 
 1. `ggufread`: read a GGUF v2/v3 header and tensor table.
-2. `iq1s_matvec`: IQ1_S x q8_K matvec with `std.simd`.
-3. `pread_test`: parallel `pread` with the safe API (`Fs.read_at`, `std.tasks`).
-4. `pread_direct`: parallel `pread` with `O_DIRECT`, aligned buffers, FFI and
+2. `iq1s_matvec`: optimized IQ1_S x q8_K matvec with `std.simd`.
+3. `iq1s_bench`: IQ1_S kernel variants and cost breakdown.
+4. `quant_matvec`: Q4_K and Q6_K x q8_K matvec with `std.simd`.
+5. `pread_test`: parallel `pread` with the safe API (`Fs.read_at`, `std.tasks`).
+6. `pread_direct`: parallel `pread` with `O_DIRECT`, aligned buffers, FFI and
    `std.Unsafe`.
 
 The reference programs under `ref/` use llama.cpp's own code for comparison.
@@ -69,10 +71,13 @@ blood/
   src/gguf_read.blood        bl.ggufread.main
   src/iq1s_grid.blood        IQ1_S 2048-entry grid table (from llama.cpp)
   src/iq1s_matvec.blood      bl.iq1s.main
+  src/iq1s_bench.blood       bl.iq1sbench.main (variants + breakdown)
+  src/quant_matvec.blood     bl.quant.main (q4k / q6k)
   src/ptest.blood            bl.ptest.main  (safe parallel pread)
   direct/package.blood       package "bld", entry bld.direct.main, ffi symbols
   direct/src/pread_direct.blood  bld.direct.main (O_DIRECT + std.Unsafe)
   ref/iq1s_ref.c             llama.cpp IQ1_S kernel harness
+  ref/quant_ref.c            llama.cpp Q4_K / Q6_K kernel harness
   ref/llama_gguf_info.cpp    llama.cpp GGUF dump harness
 ```
 
@@ -90,6 +95,8 @@ $B check
 $B build bl.ggufread.main -o bin/ggufread
 $B build bl.ptest.main -o bin/pread_test
 $B build bl.iq1s.main -o bin/iq1s_matvec
+$B build bl.iq1sbench.main --release -o bin/iq1s_bench
+$B build bl.quant.main --release -o bin/quant_matvec
 (cd direct && $B build -o ../bin/pread_direct)
 ```
 
@@ -107,6 +114,10 @@ clang -O2 -I /home/yoav/blood/llama.cpp/ggml/include ref/iq1s_ref.c \
   -L /home/yoav/blood/llama-build/bin -lggml-cpu -lggml-base \
   -lm -lpthread -ldl \
   -Wl,-rpath,/home/yoav/blood/llama-build/bin -o bin/iq1s_ref
+clang -O2 -I /home/yoav/blood/llama.cpp/ggml/include ref/quant_ref.c \
+  -L /home/yoav/blood/llama-build/bin -lggml-cpu -lggml-base \
+  -lm -lpthread -ldl \
+  -Wl,-rpath,/home/yoav/blood/llama-build/bin -o bin/quant_ref
 clang++ -O2 -I /home/yoav/blood/llama.cpp/ggml/include \
   ref/llama_gguf_info.cpp \
   -L /home/yoav/blood/llama-build/bin -lggml-base -lggml-cpu \
@@ -150,6 +161,31 @@ ABS=359859296
 `quantize_row_q8_K_ref` into `data/q8.bin`, then dots all 512 rows with
 `ggml_vec_dot_iq1_s_q8_K`. `iq1s_matvec` reads the same q8_K bytes, runs its
 `std.simd` kernel, compares against `data/y_ref.bin` and prints timing.
+
+### Q4_K and Q6_K matvec
+
+Q4_K slice: tensor 699 `blk.0.attn_qkv_gate.weight` (type 12) in shard 1,
+absolute offset `11006560 + 7834112512 = 7845119072`, rows=512, blocks=8
+(2048 columns, 8 x 256), 144 bytes per block (589,824 bytes).
+
+Q6_K slice: tensor 1 `token_embd.weight` (type 14) in Qwen3-1.7B-Q4_0.gguf,
+absolute offset `5952064 + 8192 = 5960256`, rows=512, blocks=8, 210 bytes per
+block (860,160 bytes).
+
+```sh
+M4=/home/yoav/models/qwen4-35b-a3b/UD-IQ1_S/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf
+M6=/home/yoav/models/Qwen3-1.7B-Q4_0.gguf
+./bin/quant_ref q4k $M4 7845119072 512 8 data/q8_q4k.bin data/y_q4k.bin 50
+./bin/quant_matvec q4k $M4 7845119072 512 8 data/q8_q4k.bin data/y_q4k.bin
+./bin/quant_ref q6k $M6 5960256 512 8 data/q8_q6k.bin data/y_q6k.bin 50
+./bin/quant_matvec q6k $M6 5960256 512 8 data/q8_q6k.bin data/y_q6k.bin
+```
+
+`iq1s_bench` runs the IQ1_S variants and isolated breakdown on the same slice:
+
+```sh
+./bin/iq1s_bench $M $ABS 512 8 data/q8.bin data/y_ref.bin
+```
 
 ### Parallel pread
 
