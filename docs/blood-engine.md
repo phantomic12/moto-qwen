@@ -913,3 +913,118 @@ Blood is 3-5x slower per token than llama.cpp at 1 thread because the Blood
 matvec kernels run scalar/safe loops and bounds checks instead of full AVX2
 GEMM/BLAS paths. The next cost is cold expert I/O: 141.5 MB/s on this O_DIRECT
 single-reader path, which sets the cold-miss floor for a paged Qwen4 run.
+
+### 11. Step 3: Threads, block GEMM and kernel cleanup (measured)
+
+Date: 2026-12-23. Host: same Fedora box, Intel Core i5-10210U (4 cores / 8
+threads, base 1.60 GHz, max turbo 4.20 GHz), 15 GiB RAM, `/home` on btrfs over
+a SATA SSD. The CPU clock was not pinned. `scaling_cur_freq` read 2.80 GHz
+before the run and 0.40 GHz after it (idle); the results move with turbo state.
+llama.cpp is commit `b580dc116e822c85138c7dfcfc396ec60645cb23` at
+`/home/yoav/blood/llama-cli-build/bin`, using `blood/ref/llama_run.cpp`.
+Both models use the same prompt, greedy settings and 32 generated tokens.
+`BLOOD_THREADS` sets the Blood pool width; `llama_run` arg 4 sets both
+`n_threads` and `n_threads_batch`.
+
+#### Code changes
+
+- **Threads.** `bl.kern.matvec_*_mt` split rows across `std.tasks.PoolTasks`
+  with safe `std.tasks.par_for_chunks_mut` (16 rows per chunk, 64 for Q6_K).
+  `engine` wraps its body in `provide { std.tasks.Tasks = std.tasks.PoolTasks }`
+  and prints `threads:` in the metadata line. A width-1 fast path calls the
+  sequential kernel directly. Granite MoE now splits the 8 selected experts
+  across the pool (one expert per task) and takes one barrier per layer instead
+  of one barrier per expert matvec. The closure calls the sequential kernels,
+  so there is no nested pool use.
+- **Kernels.** Fixed per-block slices plus `@overflow(wrap)` in Q2_K, Q3_K,
+  Q4_0 and Q4_1. Q2_K/Q3_K use sub-slices for scales, qs and q16. Q2_K uses a
+  vector min/bsum term. Q2_K/Q3_K hot loops keep i32x8 accumulators per block
+  and one `reduce_add` per 256-value block.
+- **Block GEMM.** `bl.kern.gemm_q4_0`/`gemm_q4_1` load one weight block pair
+  once and reuse it across up to 8 prompt tokens. `forward_qwen3_batch` runs
+  all prompt tokens (<= 8) through each dense layer with the block GEMM,
+  writes F16 KV for positions `0..n_tok-1`, and computes logits for the last
+  prompt token. Granite MoE has no batched prompt path; its prompt still runs
+  token by token. Look at the numbers: Granite prompt and decode are equal.
+
+#### Correctness
+
+For every thread count (1, 2, 4, 8) the 32 greedy ids from Blood equal the
+llama.cpp ids exactly for both models:
+- Qwen3: `12095,13,576,6722,315,279,3639,4180,374,6515,11,422,727,13,576,6722,315,279,3639,15072,374,7148,13,576,6722,315,279,3639,4180,315,5159,374`
+- Granite: `2716,297,30,461,322,10769,438,45600,32,203,203,9927,44,6180,438,322,18926,432,45600,49,203,10963,44,886,18926,432,45600,438,2716,297,32,203`
+
+#### Scaling table (5 prompt tokens, 31 decode passes)
+
+Prompt t/s / decode t/s. Engine numbers are Blood. llama numbers are at the
+same thread count.
+
+| Model | Threads | Blood prompt t/s | Blood decode t/s | llama prompt t/s | llama decode t/s |
+|---|---:|---:|---:|---:|---:|
+| Granite MoE | 1 | 6.55 | 6.73 | 23.80 | 19.38 |
+| Granite MoE | 2 | 11.93 | 12.04 | 45.05 | 35.01 |
+| Granite MoE | 4 | 20.62 | 20.32 | 76.06 | 54.63 |
+| Granite MoE | 8 | 23.61 | 23.63 | 84.16 | 48.86 |
+| Qwen3-1.7B | 1 | 4.85 | 2.70 | 17.54 | 10.14 |
+| Qwen3-1.7B | 2 | 9.26 | 6.11 | 35.01 | 17.78 |
+| Qwen3-1.7B | 4 | 15.72 | 10.60 | 56.11 | 25.34 |
+| Qwen3-1.7B | 8 | 16.39 | 11.83 | 62.90 | 25.98 |
+
+Note: the Qwen3 1-thread decode number (2.70 t/s) is lower than the earlier
+3.23 t/s run. It moved with CPU state in this run. The 8-thread pair is the
+one used for the final ratio below.
+
+Best thread count for Blood on both models is **8** (all prompt and decode
+numbers are highest there). Ratios at 8 threads:
+
+| Model | Blood prompt / llama | Blood decode / llama |
+|---|---:|---:|
+| Granite MoE | 23.61 / 84.16 = 0.28x | 23.63 / 48.86 = 0.48x |
+| Qwen3-1.7B | 16.39 / 62.90 = 0.26x | 11.83 / 25.98 = 0.46x |
+
+For llama.cpp the best prompt count is 8 on both models; its best Granite
+decode count is 4 (54.63 t/s), and its best Qwen decode count is 8 (25.98 t/s).
+The Blood speedup from the 1-thread Step 2 numbers is about 4.2x for Granite
+(5.59 -> 23.63 t/s decode) and 3.6x for Qwen3 (3.32 -> 11.83 t/s decode).
+Blood scales from 1 to 8 by about 3.5x on Granite decode and 4.4x on Qwen
+decode (llama: 2.5x and 2.6x). The remaining gap is per-thread kernel
+efficiency, not thread scaling.
+
+#### Memory use (peak RSS, 8 threads, `/usr/bin/time -v`)
+
+| Model | Program | Peak RSS |
+|---|---|---:|
+| Granite MoE | Blood `engine` | 1,093,788 KiB (1.04 GiB) |
+| Granite MoE | llama.cpp `llama_run` | 1,261,420 KiB (1.20 GiB) |
+| Qwen3-1.7B | Blood `engine` | 1,052,536 KiB (1.00 GiB) |
+| Qwen3-1.7B | llama.cpp `llama_run` | 1,867,396 KiB (1.78 GiB) |
+
+Most of the Blood RSS is the read-only model mmap touched during the run; the
+KV cache and scratch arrays are small (Qwen KV is `28 * 2 * 69 * 1024 * 4` =
+about 16 MiB; Granite KV is `32 * 2 * 69 * 512 * 4` = about 9 MiB).
+
+#### What still dominates the time
+
+The forward-pass quantized matvec remains the cost. At 8 threads the Blood
+kernels still do safe slice and bounds work around each 32- or 256-value
+block and do not unroll blocks like the llama.cpp AVX2 kernels. The pair
+unroll in `gemm_q4_0` cut Qwen prompt from 12.0 to 16.4 t/s, but Qwen decode
+did not gain from the same pair in `dot_row_q4_0`, so the decode kernel was
+reverted to the single-block form. Granite also pays one pool barrier per
+layer plus per-matvec barriers in attention. Its expert-per-task split cut
+the MoE barriers from 24 per layer to 1 per layer and raised 8-thread decode
+from 13.5 to 23.6 t/s, but each worker still calls the same slow sequential
+Q2_K/Q3_K kernels. Block GEMM is present only for the dense Qwen3 layers;
+Granite prompt has no batched MoE path.
+
+#### Is the phone port worth starting now?
+
+No, not yet. The engine matches llama.cpp tokens and the pager works, but on
+this x86 host at the best thread count it is still 0.26-0.28x on prompt and
+0.46-0.48x on decode. A phone has weaker cores and memory, and the same
+bounds-check and barrier overhead would grow, so a port now would lock in a
+slower engine than the llama.cpp port that already exists. Finish the kernel
+gap first: unroll the Q4_0/Q2_K/Q3_K block loops, remove more bounds checks,
+add a batched MoE prompt path, and re-measure. Start the phone port when the
+x86 decode ratio is about 1.5x or better.
+

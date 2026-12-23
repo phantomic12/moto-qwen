@@ -10,8 +10,9 @@ Small programs that test the safe Blood API on the Fedora box
 5. `pread_test`: parallel `pread` with the safe API (`Fs.read_at`, `std.tasks`).
 6. `pread_direct`: parallel `pread` with `O_DIRECT`, aligned buffers, FFI and
    `std.Unsafe`.
-7. `engine`: full GGUF forward pass (dense Qwen3 and Granite MoE), greedy
-   decode of 32 tokens, timing, optional expert trace.
+7. `engine`: full GGUF forward pass (dense Qwen3 with batched dense prompt
+   GEMM, Granite MoE with expert-per-task split), greedy decode of 32 tokens,
+   timing, optional expert trace. `BLOOD_THREADS` sets the pool width (1..8).
 8. `kcheck` + `ref/kern_ref.c`: Blood quant matvec kernels checked against
    llama.cpp on the same input bytes and weight slice.
 9. `pager`: replay the Granite expert trace through FFI `O_DIRECT` with an

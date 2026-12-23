@@ -65,6 +65,56 @@ pub fn quant_q8_1(x: [f32], cols: u64, mut qd: [f32], mut qs_s: [f32], mut q16: 
     }
 }
 
+
+/// Token-batched q8_0 quantizer for block GEMM. Token `tok` lives at
+/// `x[xbase .. xbase+cols]`; outputs land at `qd[tok*blocks ..]`,
+/// `q16[tok*cols ..]`.
+pub fn quant_q8_0_tok(x: [f32], xbase: u64, tok: u64, cols: u64, mut qd: [f32], mut q16: [i16]) {
+    let blocks: u64 = cols / 32u64
+    let qbase: u64 = tok * cols
+    let dbase: u64 = tok * blocks
+    for bi in 0..blocks {
+        let base: u64 = bi * 32u64
+        let amax: f32 = 0.0f32
+        for j in 0..32u64 {
+            let v: f32 = std.f32.abs(x[xbase + base + j])
+            if v > amax { amax = v }
+        }
+        let d: f32 = amax / 127.0f32
+        let id: f32 = if d != 0.0f32 { 1.0f32 / d } else { 0.0f32 }
+        qd[dbase + bi] = f32_round_f16(d)
+        for j in 0..32u64 {
+            let q: i32 = std.f32.round(x[xbase + base + j] * id).to_i32()
+            q16[qbase + base + j] = q.to_i16()
+        }
+    }
+}
+
+/// Token-batched q8_1 quantizer for block GEMM.
+pub fn quant_q8_1_tok(x: [f32], xbase: u64, tok: u64, cols: u64, mut qd: [f32], mut qs_s: [f32], mut q16: [i16]) {
+    let blocks: u64 = cols / 32u64
+    let qbase: u64 = tok * cols
+    let dbase: u64 = tok * blocks
+    for bi in 0..blocks {
+        let base: u64 = bi * 32u64
+        let amax: f32 = 0.0f32
+        for j in 0..32u64 {
+            let v: f32 = std.f32.abs(x[xbase + base + j])
+            if v > amax { amax = v }
+        }
+        let d: f32 = amax / 127.0f32
+        let id: f32 = if d != 0.0f32 { 1.0f32 / d } else { 0.0f32 }
+        qd[dbase + bi] = f32_round_f16(d)
+        let sum: i32 = 0i32
+        for j in 0..32u64 {
+            let q: i32 = std.f32.round(x[xbase + base + j] * id).to_i32()
+            q16[qbase + base + j] = q.to_i16()
+            sum += q
+        }
+        qs_s[dbase + bi] = f32_round_f16(sum.to_f32() * d)
+    }
+}
+
 /// Quantizes `x` into q8_K activations: qd = f32 d, q16 = widened int8 quants,
 /// bsum16 = per-16-value sums.
 pub fn quant_q8_k(x: [f32], cols: u64, mut qd: [f32], mut q16: [i16], mut bsum16: [i16]) {
@@ -134,13 +184,13 @@ pub fn dot_row_q4_0(w: [u8], q16: [i16], qd: [f32], row_off: u64, blocks: u64) -
     for bi in 0..blocks {
         let off: u64 = row_off + bi * Q4_0_BLOCK_BYTES
         let blkq: [u8] = w[off..off + 18u64]
-        let qs: [u8] = blkq[2u64..18u64]
+        let q16blk: [i16] = q16[bi * 32u64..bi * 32u64 + 32u64]
         let d: f32 = fp16_at(blkq, 0u64)
-        let v = std.simd.u8x16.load(qs, 0u64)
+        let v = std.simd.u8x16.load(blkq, 2u64)
         let lo = std.simd.i16x16.wrapping_add(std.simd.i16x16.widen_u8(v & m15), mn8)
         let hi = std.simd.i16x16.wrapping_add(std.simd.i16x16.widen_u8(v >> s4), mn8)
-        let q0 = std.simd.i16x16.load_slice(q16, bi * 32u64)
-        let q1 = std.simd.i16x16.load_slice(q16, bi * 32u64 + 16u64)
+        let q0 = std.simd.i16x16.load_slice(q16blk, 0u64)
+        let q1 = std.simd.i16x16.load_slice(q16blk, 16u64)
         let p = std.simd.i32x8.wrapping_add(std.simd.i16x16.madd(lo, q0), std.simd.i16x16.madd(hi, q1))
         let sumi: i32 = std.simd.i32x8.reduce_add(p)
         sumf += d * qd[bi] * sumi.to_f32()
@@ -155,6 +205,23 @@ pub fn matvec_q4_0(w: [u8], abs_off: u64, rows: u64, blocks: u64, q16: [i16], qd
     }
 }
 
+pub fn matvec_q4_0_mt(w: [u8], abs_off: u64, rows: u64, blocks: u64, q16: [i16], qd: [f32], mut y: [f32]) needs { std.tasks.Tasks } {
+    let rb: u64 = blocks * Q4_0_BLOCK_BYTES
+    if std.tasks.Tasks.width() <= 1u64 {
+        for r in 0..rows {
+            y[r] = dot_row_q4_0(w, q16, qd, abs_off + r * rb, blocks)
+        }
+        return
+    }
+    std.tasks.par_for_chunks_mut<f32>(mut y, 16u64, |ci: u64, mut ch: [f32]| -> () {
+        let r0: u64 = ci * 16u64
+        for j in 0..ch.len {
+            let r: u64 = r0 + j
+            ch[j] = dot_row_q4_0(w, q16, qd, abs_off + r * rb, blocks)
+        }
+    })
+}
+
 /// Q4_1 row (blocks of 32, 20 bytes: d, m, nibbles) dot q8_1 activation.
 @overflow(wrap)
 pub fn dot_row_q4_1(w: [u8], q16: [i16], qd: [f32], qs_s: [f32], row_off: u64, blocks: u64) -> f32 {
@@ -165,13 +232,14 @@ pub fn dot_row_q4_1(w: [u8], q16: [i16], qd: [f32], qs_s: [f32], row_off: u64, b
         let off: u64 = row_off + bi * Q4_1_BLOCK_BYTES
         let blkq: [u8] = w[off..off + 20u64]
         let qs: [u8] = blkq[4u64..20u64]
+        let q16blk: [i16] = q16[bi * 32u64..bi * 32u64 + 32u64]
         let d: f32 = fp16_at(blkq, 0u64)
         let m: f32 = fp16_at(blkq, 2u64)
         let v = std.simd.u8x16.load(qs, 0u64)
         let lo = std.simd.i16x16.widen_u8(v & m15)
         let hi = std.simd.i16x16.widen_u8(v >> s4)
-        let q0 = std.simd.i16x16.load_slice(q16, bi * 32u64)
-        let q1 = std.simd.i16x16.load_slice(q16, bi * 32u64 + 16u64)
+        let q0 = std.simd.i16x16.load_slice(q16blk, 0u64)
+        let q1 = std.simd.i16x16.load_slice(q16blk, 16u64)
         let p = std.simd.i32x8.wrapping_add(std.simd.i16x16.madd(lo, q0), std.simd.i16x16.madd(hi, q1))
         let sumi: i32 = std.simd.i32x8.reduce_add(p)
         sumf += d * qd[bi] * sumi.to_f32() + m * qs_s[bi]
@@ -186,43 +254,184 @@ pub fn matvec_q4_1(w: [u8], abs_off: u64, rows: u64, blocks: u64, q16: [i16], qd
     }
 }
 
+pub fn matvec_q4_1_mt(w: [u8], abs_off: u64, rows: u64, blocks: u64, q16: [i16], qd: [f32], qs_s: [f32], mut y: [f32]) needs { std.tasks.Tasks } {
+    let rb: u64 = blocks * Q4_1_BLOCK_BYTES
+    if std.tasks.Tasks.width() <= 1u64 {
+        for r in 0..rows {
+            y[r] = dot_row_q4_1(w, q16, qd, qs_s, abs_off + r * rb, blocks)
+        }
+        return
+    }
+    std.tasks.par_for_chunks_mut<f32>(mut y, 16u64, |ci: u64, mut ch: [f32]| -> () {
+        let r0: u64 = ci * 16u64
+        for j in 0..ch.len {
+            let r: u64 = r0 + j
+            ch[j] = dot_row_q4_1(w, q16, qd, qs_s, abs_off + r * rb, blocks)
+        }
+    })
+}
+
+
+/// Block GEMM for Q4_0 dense matmul: one pair of weight blocks is loaded once
+/// and reused across up to 8 prompt tokens. Output `y` is row-major stride 8.
+@overflow(wrap)
+pub fn gemm_q4_0(
+    w: [u8], abs_off: u64, rows: u64, blocks: u64,
+    q16: [i16], qd: [f32], n_tok: u64, mut y: [f32],
+) needs { std.tasks.Tasks } {
+    let rb: u64 = blocks * Q4_0_BLOCK_BYTES
+    let cols: u64 = blocks * 32u64
+    std.tasks.par_for_chunks_mut<f32>(mut y, 128u64, |ci: u64, mut ch: [f32]| -> () {
+        let r0: u64 = ci * 16u64
+        let nr: u64 = ch.len / 8u64
+        let m15 = std.simd.u8x16.splat(15u8)
+        let s4 = std.simd.u8x16.splat(4u8)
+        let mn8 = std.simd.i16x16.splat(-8i16)
+        let pairs: u64 = blocks / 2u64
+        for rr in 0..nr {
+            let r: u64 = r0 + rr
+            if r < rows {
+                let acc: [f32; 8] = [0.0f32; 8]
+                let row_off: u64 = abs_off + r * rb
+                for p in 0..pairs {
+                    let off: u64 = row_off + p * 36u64
+                    let b2: [u8] = w[off..off + 36u64]
+                    let d0: f32 = fp16_at(b2, 0u64)
+                    let v0 = std.simd.u8x16.load(b2, 2u64)
+                    let lo0 = std.simd.i16x16.wrapping_add(std.simd.i16x16.widen_u8(v0 & m15), mn8)
+                    let hi0 = std.simd.i16x16.wrapping_add(std.simd.i16x16.widen_u8(v0 >> s4), mn8)
+                    let d1: f32 = fp16_at(b2, 18u64)
+                    let v1 = std.simd.u8x16.load(b2, 20u64)
+                    let lo1 = std.simd.i16x16.wrapping_add(std.simd.i16x16.widen_u8(v1 & m15), mn8)
+                    let hi1 = std.simd.i16x16.wrapping_add(std.simd.i16x16.widen_u8(v1 >> s4), mn8)
+                    let qbase: u64 = p * 64u64
+                    let bi: u64 = 2u64 * p
+                    for t in 0..n_tok {
+                        let qoff: u64 = t * cols + qbase
+                        let q00 = std.simd.i16x16.load_slice(q16, qoff)
+                        let q01 = std.simd.i16x16.load_slice(q16, qoff + 16u64)
+                        let p0 = std.simd.i32x8.wrapping_add(std.simd.i16x16.madd(lo0, q00), std.simd.i16x16.madd(hi0, q01))
+                        let s0: i32 = std.simd.i32x8.reduce_add(p0)
+                        let q10 = std.simd.i16x16.load_slice(q16, qoff + 32u64)
+                        let q11 = std.simd.i16x16.load_slice(q16, qoff + 48u64)
+                        let p1 = std.simd.i32x8.wrapping_add(std.simd.i16x16.madd(lo1, q10), std.simd.i16x16.madd(hi1, q11))
+                        let s1: i32 = std.simd.i32x8.reduce_add(p1)
+                        acc[t] += d0 * qd[t * blocks + bi] * s0.to_f32()
+                            + d1 * qd[t * blocks + bi + 1u64] * s1.to_f32()
+                    }
+                }
+                if blocks % 2u64 != 0u64 {
+                    let bi: u64 = blocks - 1u64
+                    let off: u64 = row_off + bi * Q4_0_BLOCK_BYTES
+                    let blkq: [u8] = w[off..off + 18u64]
+                    let d: f32 = fp16_at(blkq, 0u64)
+                    let v = std.simd.u8x16.load(blkq, 2u64)
+                    let lo = std.simd.i16x16.wrapping_add(std.simd.i16x16.widen_u8(v & m15), mn8)
+                    let hi = std.simd.i16x16.wrapping_add(std.simd.i16x16.widen_u8(v >> s4), mn8)
+                    let qbase: u64 = bi * 32u64
+                    for t in 0..n_tok {
+                        let qoff: u64 = t * cols + qbase
+                        let q0 = std.simd.i16x16.load_slice(q16, qoff)
+                        let q1 = std.simd.i16x16.load_slice(q16, qoff + 16u64)
+                        let p = std.simd.i32x8.wrapping_add(std.simd.i16x16.madd(lo, q0), std.simd.i16x16.madd(hi, q1))
+                        let sumi: i32 = std.simd.i32x8.reduce_add(p)
+                        acc[t] += d * qd[t * blocks + bi] * sumi.to_f32()
+                    }
+                }
+                for t in 0..n_tok {
+                    ch[rr * 8u64 + t] = acc[t]
+                }
+            }
+        }
+    })
+}
+
+/// Block GEMM for Q4_1 dense matmul (d, m, nibbles x q8_1).
+pub fn gemm_q4_1(
+    w: [u8], abs_off: u64, rows: u64, blocks: u64,
+    q16: [i16], qd: [f32], qs_s: [f32], n_tok: u64, mut y: [f32],
+) needs { std.tasks.Tasks } {
+    let rb: u64 = blocks * Q4_1_BLOCK_BYTES
+    let cols: u64 = blocks * 32u64
+    std.tasks.par_for_chunks_mut<f32>(mut y, 128u64, |ci: u64, mut ch: [f32]| -> () {
+        let r0: u64 = ci * 16u64
+        let nr: u64 = ch.len / 8u64
+        let m15 = std.simd.u8x16.splat(15u8)
+        let s4 = std.simd.u8x16.splat(4u8)
+        for rr in 0..nr {
+            let r: u64 = r0 + rr
+            if r < rows {
+                let acc: [f32; 8] = [0.0f32; 8]
+                let row_off: u64 = abs_off + r * rb
+                for bi in 0..blocks {
+                    let off: u64 = row_off + bi * Q4_1_BLOCK_BYTES
+                    let blkq: [u8] = w[off..off + 20u64]
+                    let qs: [u8] = blkq[4u64..20u64]
+                    let d: f32 = fp16_at(blkq, 0u64)
+                    let m: f32 = fp16_at(blkq, 2u64)
+                    let v = std.simd.u8x16.load(qs, 0u64)
+                    let lo = std.simd.i16x16.widen_u8(v & m15)
+                    let hi = std.simd.i16x16.widen_u8(v >> s4)
+                    let qbase: u64 = bi * 32u64
+                    for t in 0..n_tok {
+                        let qoff: u64 = t * cols + qbase
+                        let q0 = std.simd.i16x16.load_slice(q16, qoff)
+                        let q1 = std.simd.i16x16.load_slice(q16, qoff + 16u64)
+                        let p = std.simd.i32x8.wrapping_add(std.simd.i16x16.madd(lo, q0), std.simd.i16x16.madd(hi, q1))
+                        let sumi: i32 = std.simd.i32x8.reduce_add(p)
+                        acc[t] += d * qd[t * blocks + bi] * sumi.to_f32() + m * qs_s[t * blocks + bi]
+                    }
+                }
+                for t in 0..n_tok {
+                    ch[rr * 8u64 + t] = acc[t]
+                }
+            }
+        }
+    })
+}
+
 /// Q2_K row (256-value blocks, 84 bytes) dot q8_K activation.
 @overflow(wrap)
 pub fn dot_row_q2_k(w: [u8], q16: [i16], qd: [f32], bsum16: [i16], row_off: u64, blocks: u64) -> f32 {
     let sumf: f32 = 0.0f32
     let m3 = std.simd.u8x16.splat(3u8)
+    let sh4 = std.simd.u8x16.splat(4u8)
     for bi in 0..blocks {
         let off: u64 = row_off + bi * Q2K_BLOCK_BYTES
         let blk: [u8] = w[off..off + 84u64]
+        let scb: [u8] = blk[0u64..16u64]
+        let qs: [u8] = blk[16u64..80u64]
+        let q16blk: [i16] = q16[bi * 256u64..bi * 256u64 + 256u64]
+        let bsblk: [i16] = bsum16[bi * 16u64..bi * 16u64 + 16u64]
         let d: f32 = fp16_at(blk, 80u64)
         let dmin: f32 = fp16_at(blk, 82u64)
         let acc = std.simd.i32x8.splat(0i32)
-        let msum: i32 = 0i32
         for half in 0..2u64 {
-            let qbase: u64 = 16u64 + half * 32u64
+            let qbase: u64 = half * 32u64
+            let qb0 = std.simd.u8x16.load(qs, qbase)
+            let qb1 = std.simd.u8x16.load(qs, qbase + 16u64)
             for j in 0..4u64 {
                 let sh = std.simd.u8x16.splat((2u64 * j).to_u8())
-                let qv0 = std.simd.u8x16.load(blk, qbase)
-                let qv1 = std.simd.u8x16.load(blk, qbase + 16u64)
-                let w0 = std.simd.i16x16.widen_u8((qv0 >> sh) & m3)
-                let w1 = std.simd.i16x16.widen_u8((qv1 >> sh) & m3)
-                let base16: u64 = bi * 256u64 + half * 128u64 + j * 32u64
-                let q0 = std.simd.i16x16.load_slice(q16, base16)
-                let q1 = std.simd.i16x16.load_slice(q16, base16 + 16u64)
+                let w0 = std.simd.i16x16.widen_u8((qb0 >> sh) & m3)
+                let w1 = std.simd.i16x16.widen_u8((qb1 >> sh) & m3)
+                let base16: u64 = half * 128u64 + j * 32u64
+                let q0 = std.simd.i16x16.load_slice(q16blk, base16)
+                let q1 = std.simd.i16x16.load_slice(q16blk, base16 + 16u64)
                 let s0: u64 = half * 8u64 + 2u64 * j
                 let s1: u64 = s0 + 1u64
-                let sc0: i32 = (blk[s0] & 15u8).to_i32()
-                let sc1: i32 = (blk[s1] & 15u8).to_i32()
+                let sc0: i32 = (scb[s0] & 15u8).to_i32()
+                let sc1: i32 = (scb[s1] & 15u8).to_i32()
                 let p0 = std.simd.i32x8.wrapping_add(
                     std.simd.i16x16.madd(w0, q0) * std.simd.i32x8.splat(sc0),
                     std.simd.i16x16.madd(w1, q1) * std.simd.i32x8.splat(sc1),
                 )
                 acc = std.simd.i32x8.wrapping_add(acc, p0)
-                msum += (blk[s0] >> 4u8).to_i32() * bsum16[bi * 16u64 + s0].to_i32()
-                msum += (blk[s1] >> 4u8).to_i32() * bsum16[bi * 16u64 + s1].to_i32()
             }
         }
         let isum: i32 = std.simd.i32x8.reduce_add(acc)
+        let mins = std.simd.i16x16.widen_u8(std.simd.u8x16.load(scb, 0u64) >> sh4)
+        let bsv = std.simd.i16x16.load_slice(bsblk, 0u64)
+        let msum: i32 = std.simd.i32x8.reduce_add(std.simd.i16x16.madd(mins, bsv))
         sumf += qd[bi] * (d * isum.to_f32() - dmin * msum.to_f32())
     }
     sumf
@@ -233,6 +442,23 @@ pub fn matvec_q2_k(w: [u8], abs_off: u64, rows: u64, blocks: u64, q16: [i16], qd
     for r in 0..rows {
         y[r] = dot_row_q2_k(w, q16, qd, bsum16, abs_off + r * rb, blocks)
     }
+}
+
+pub fn matvec_q2_k_mt(w: [u8], abs_off: u64, rows: u64, blocks: u64, q16: [i16], qd: [f32], bsum16: [i16], mut y: [f32]) needs { std.tasks.Tasks } {
+    let rb: u64 = blocks * Q2K_BLOCK_BYTES
+    if std.tasks.Tasks.width() <= 1u64 {
+        for r in 0..rows {
+            y[r] = dot_row_q2_k(w, q16, qd, bsum16, abs_off + r * rb, blocks)
+        }
+        return
+    }
+    std.tasks.par_for_chunks_mut<f32>(mut y, 16u64, |ci: u64, mut ch: [f32]| -> () {
+        let r0: u64 = ci * 16u64
+        for j in 0..ch.len {
+            let r: u64 = r0 + j
+            ch[j] = dot_row_q2_k(w, q16, qd, bsum16, abs_off + r * rb, blocks)
+        }
+    })
 }
 
 fn sc_byte(v: u32, k: u32) -> i32 {
@@ -252,11 +478,14 @@ pub fn dot_row_q3_k(w: [u8], q16: [i16], qd: [f32], bsum16: [i16], row_off: u64,
     for bi in 0..blocks {
         let off: u64 = row_off + bi * Q3K_BLOCK_BYTES
         let blk: [u8] = w[off..off + 110u64]
+        let hm: [u8] = blk[0u64..32u64]
+        let qs: [u8] = blk[32u64..96u64]
+        let scb: [u8] = blk[96u64..108u64]
+        let q16blk: [i16] = q16[bi * 256u64..bi * 256u64 + 256u64]
         let d: f32 = fp16_at(blk, 108u64)
-        // Unpack 16 signed 6-bit scales exactly as dequantize_row_q3_K.
-        let a0: u32 = std.bytes.load_u32_le(blk, 96u64)
-        let a1: u32 = std.bytes.load_u32_le(blk, 100u64)
-        let tmp: u32 = std.bytes.load_u32_le(blk, 104u64)
+        let a0: u32 = std.bytes.load_u32_le(scb, 0u64)
+        let a1: u32 = std.bytes.load_u32_le(scb, 4u64)
+        let tmp: u32 = std.bytes.load_u32_le(scb, 8u64)
         let k1: u32 = 0x03030303u32
         let k2: u32 = 0x0f0f0f0fu32
         let n0: u32 = (a0 & k2) | (((tmp >> 0u32) & k1) << 4u32)
@@ -268,17 +497,17 @@ pub fn dot_row_q3_k(w: [u8], q16: [i16], qd: [f32], bsum16: [i16], row_off: u64,
         sc[4] = sc_byte(n1, 0u32); sc[5] = sc_byte(n1, 1u32); sc[6] = sc_byte(n1, 2u32); sc[7] = sc_byte(n1, 3u32)
         sc[8] = sc_byte(n2, 0u32); sc[9] = sc_byte(n2, 1u32); sc[10] = sc_byte(n2, 2u32); sc[11] = sc_byte(n2, 3u32)
         sc[12] = sc_byte(n3, 0u32); sc[13] = sc_byte(n3, 1u32); sc[14] = sc_byte(n3, 2u32); sc[15] = sc_byte(n3, 3u32)
+        let hm0 = std.simd.u8x16.load(hm, 0u64)
+        let hm1 = std.simd.u8x16.load(hm, 16u64)
         let acc = std.simd.i32x8.splat(0i32)
         for half in 0..2u64 {
-            let qbase: u64 = 32u64 + half * 32u64
+            let qbase: u64 = half * 32u64
+            let qv0 = std.simd.u8x16.load(qs, qbase)
+            let qv1 = std.simd.u8x16.load(qs, qbase + 16u64)
             for j in 0..4u64 {
                 let bitpos: u64 = j + 4u64 * half
                 let sh = std.simd.u8x16.splat((2u64 * j).to_u8())
                 let msh = std.simd.u8x16.splat(bitpos.to_u8())
-                let qv0 = std.simd.u8x16.load(blk, qbase)
-                let qv1 = std.simd.u8x16.load(blk, qbase + 16u64)
-                let hm0 = std.simd.u8x16.load(blk, 0u64)
-                let hm1 = std.simd.u8x16.load(blk, 16u64)
                 let b0 = (hm0 >> msh) & m1
                 let b1 = (hm1 >> msh) & m1
                 let q20 = std.simd.i16x16.widen_u8((qv0 >> sh) & m3)
@@ -291,9 +520,9 @@ pub fn dot_row_q3_k(w: [u8], q16: [i16], qd: [f32], bsum16: [i16], row_off: u64,
                 let b4_1 = std.simd.i16x16.wrapping_add(b2_1, b2_1)
                 let w0 = std.simd.i16x16.wrapping_add(std.simd.i16x16.wrapping_sub(q20, c4), b4_0)
                 let w1 = std.simd.i16x16.wrapping_add(std.simd.i16x16.wrapping_sub(q21, c4), b4_1)
-                let base16: u64 = bi * 256u64 + half * 128u64 + j * 32u64
-                let q0 = std.simd.i16x16.load_slice(q16, base16)
-                let q1 = std.simd.i16x16.load_slice(q16, base16 + 16u64)
+                let base16: u64 = half * 128u64 + j * 32u64
+                let q0 = std.simd.i16x16.load_slice(q16blk, base16)
+                let q1 = std.simd.i16x16.load_slice(q16blk, base16 + 16u64)
                 let s0: u64 = half * 8u64 + 2u64 * j
                 let s1: u64 = s0 + 1u64
                 let sl0: i32 = sc[s0] - 32i32
@@ -316,11 +545,45 @@ pub fn matvec_q3_k(w: [u8], abs_off: u64, rows: u64, blocks: u64, q16: [i16], qd
     }
 }
 
+pub fn matvec_q3_k_mt(w: [u8], abs_off: u64, rows: u64, blocks: u64, q16: [i16], qd: [f32], bsum16: [i16], mut y: [f32]) needs { std.tasks.Tasks } {
+    let rb: u64 = blocks * Q3K_BLOCK_BYTES
+    if std.tasks.Tasks.width() <= 1u64 {
+        for r in 0..rows {
+            y[r] = dot_row_q3_k(w, q16, qd, bsum16, abs_off + r * rb, blocks)
+        }
+        return
+    }
+    std.tasks.par_for_chunks_mut<f32>(mut y, 16u64, |ci: u64, mut ch: [f32]| -> () {
+        let r0: u64 = ci * 16u64
+        for j in 0..ch.len {
+            let r: u64 = r0 + j
+            ch[j] = dot_row_q3_k(w, q16, qd, bsum16, abs_off + r * rb, blocks)
+        }
+    })
+}
+
 pub fn matvec_q6_k(w: [u8], abs_off: u64, rows: u64, blocks: u64, q16: [i16], qd: [f32], bsum16: [i16], mut y: [f32]) {
     let rb: u64 = blocks * 210u64
     for r in 0..rows {
         y[r] = bl.quant.dot_row_q6k(w, q16, qd, bsum16, abs_off + r * rb, blocks)
     }
+}
+
+pub fn matvec_q6_k_mt(w: [u8], abs_off: u64, rows: u64, blocks: u64, q16: [i16], qd: [f32], bsum16: [i16], mut y: [f32]) needs { std.tasks.Tasks } {
+    let rb: u64 = blocks * 210u64
+    if std.tasks.Tasks.width() <= 1u64 {
+        for r in 0..rows {
+            y[r] = bl.quant.dot_row_q6k(w, q16, qd, bsum16, abs_off + r * rb, blocks)
+        }
+        return
+    }
+    std.tasks.par_for_chunks_mut<f32>(mut y, 64u64, |ci: u64, mut ch: [f32]| -> () {
+        let r0: u64 = ci * 64u64
+        for j in 0..ch.len {
+            let r: u64 = r0 + j
+            ch[j] = bl.quant.dot_row_q6k(w, q16, qd, bsum16, abs_off + r * rb, blocks)
+        }
+    })
 }
 
 /// Dequantizes one Q6_K row (`blocks` x 256 values) into `out`.
