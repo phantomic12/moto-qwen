@@ -53,6 +53,7 @@ int main(int argc, char ** argv) {
     cp.n_threads_batch = 4;
     cp.type_k = GGML_TYPE_F32;
     cp.type_v = GGML_TYPE_F32;
+    cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
     State st{std::string(outdir), 0};
     cp.cb_eval = cb_eval;
     cp.cb_eval_user_data = &st;

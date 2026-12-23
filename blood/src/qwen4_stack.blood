@@ -399,7 +399,7 @@ fn kv_idx(slot: u64, kvh: u64, d: u64, pos: u64) -> u64 {
 
 /// Full attention for one token. For sequences up to 2048 tokens every QSA pool block
 /// is selected by the top-k indexer, so the QSA selection equals full causal attention.
-fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut lin_out: Vec<f32>) {
+fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut lin_out: Vec<f32>, dump: bool, dumpdir: str, tokstep: u64, mut ad: [f32; 40]) needs { std.sys.Fs } {
     let xv: [f32] = x.view_of()
     let qd0: [f32; 8] = [0.0f32; 8]
     let q8k0: [i8; 2048] = [0i8; 2048]
@@ -414,7 +414,9 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
     let wqn: u64 = tensor_mt(m, all, "blk.$il.attn_q_norm.weight").0
     let wkn: u64 = tensor_mt(m, all, "blk.$il.attn_k_norm.weight").0
     let qn: [f32; 4096] = [0.0f32; 4096]
+    let qn_norm: [f32; 4096] = [0.0f32; 4096]
     let gate: [f32; 4096] = [0.0f32; 4096]
+    let gate_sig: [f32; 4096] = [0.0f32; 4096]
     for h in 0..16u64 {
         let ss: f64 = 0.0f64
         for d in 0..256u64 {
@@ -426,11 +428,14 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
         for d in 0..256u64 {
             let nv: f32 = qraw[h * 512u64 + d] * sc * f32_at(all, wqn + 4u64 * d)
             qn[h * 256u64 + d] = nv
+            qn_norm[h * 256u64 + d] = nv
             gate[h * 256u64 + d] = qraw[h * 512u64 + 256u64 + d]
+            gate_sig[h * 256u64 + d] = bl.qwen4kern.sigmoid(gate[h * 256u64 + d])
         }
         rope_head(mut qn, h * 256u64, pos)
     }
     let kn: [f32; 512] = [0.0f32; 512]
+    let kn_norm: [f32; 512] = [0.0f32; 512]
     for h in 0..2u64 {
         let ss: f64 = 0.0f64
         for d in 0..256u64 {
@@ -441,6 +446,7 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
         let sc: f32 = 1.0f32 / std.f32.sqrt(mean + EPS)
         for d in 0..256u64 {
             kn[h * 256u64 + d] = kraw[h * 256u64 + d] * sc * f32_at(all, wkn + 4u64 * d)
+            kn_norm[h * 256u64 + d] = kn[h * 256u64 + d]
         }
         rope_head(mut kn, h * 256u64, pos)
     }
@@ -453,6 +459,10 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
         }
     }
     let gated: [f32; 4096] = [0.0f32; 4096]
+    let attn_pre: [f32; 4096] = [0.0f32; 4096]
+    let raw_kq: [f32; 4096] = [0.0f32; 4096]
+    let prob_all: [f32; 4096] = [0.0f32; 4096]
+    let denom: [f32; 16] = [0.0f32; 16]
     let scores: [f32; 256u64] = [0.0f32; 256u64]
     for h in 0..16u64 {
         let kvh: u64 = h / 8u64
@@ -462,6 +472,7 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
             for d in 0..256u64 {
                 dot += qn[h * 256u64 + d] * kv_k[kv_idx(slot, kvh, d, j)]
             }
+            raw_kq[h * 256u64 + j] = dot
             let sv: f32 = dot * 0.0625f32
             scores[j] = sv
             if sv > mx { mx = sv }
@@ -472,12 +483,19 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
             scores[j] = ev
             sum += ev
         }
+        denom[h] = sum
         let inv: f32 = 1.0f32 / sum
+        for j in 0..pos + 1u64 {
+            let pv: f32 = scores[j] * inv
+            scores[j] = pv
+            prob_all[h * 256u64 + j] = pv
+        }
         for d in 0..256u64 {
             let acc: f32 = 0.0f32
             for j in 0..pos + 1u64 {
-                acc += (scores[j] * inv) * kv_v[kv_idx(slot, kvh, d, j)]
+                acc += scores[j] * kv_v[kv_idx(slot, kvh, d, j)]
             }
+            attn_pre[h * 256u64 + d] = acc
             gated[h * 256u64 + d] = acc * bl.qwen4kern.sigmoid(gate[h * 256u64 + d])
         }
     }
@@ -486,6 +504,51 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
     let bs1: [i16; 256] = [0i16; 256]
     bl.qwen4kern.quant_q8_k(gated, 0u64, 4096u64, mut qd1, mut q8k1, mut bs1)
     mv_q8k(m, all, "blk.$il.attn_output.weight", 2048u64, 4096u64, q8k1, qd1, bs1, mut lin_out)
+    if dump && il == 3u64 {
+        let base: u64 = tokstep * 20u64
+        let tb: str = "$dumpdir/t$tokstep"
+        let xv: [f32] = x.view_of()
+        ad[base + 0u64] = max_diff_file("${tb}_004_hc_mixed-3.bin", xv, 2048u64)
+        ad[base + 1u64] = max_diff_file("${tb}_006_Qcur_full-3.bin", qraw, 8192u64)
+        ad[base + 2u64] = max_diff_file("${tb}_013_Kcur-3.bin", kraw, 512u64)
+        ad[base + 3u64] = max_diff_file("${tb}_011_Vcur-3.bin", vraw, 512u64)
+        ad[base + 4u64] = max_diff_file("${tb}_009_Qcur_normed-3.bin", qn_norm, 4096u64)
+        ad[base + 5u64] = max_diff_file("${tb}_015_Kcur_normed-3.bin", kn_norm, 512u64)
+        ad[base + 6u64] = max_diff_file("${tb}_010_Qcur-3.bin", qn, 4096u64)
+        ad[base + 7u64] = max_diff_file("${tb}_016_Kcur-3.bin", kn, 512u64)
+        let rkqv: Vec<f32> = load_f32("${tb}_017_kq-3.bin")
+        let rkq: [f32] = rkqv.view_of()
+        let rprv: Vec<f32> = load_f32("${tb}_019_kq_soft_max-3.bin")
+        let rpr: [f32] = rprv.view_of()
+        let nvis: u64 = pos + 1u64
+        let ekq: f32 = 0.0f32
+        let epr: f32 = 0.0f32
+        let eden: f32 = 0.0f32
+        for h in 0..16u64 {
+            let rmx: f32 = -1e30f32
+            for j in 0..nvis {
+                let d1: f32 = std.f32.abs(raw_kq[h * 256u64 + j] - rkq[h * 256u64 + j])
+                if d1 > ekq { ekq = d1 }
+                let d2: f32 = std.f32.abs(prob_all[h * 256u64 + j] - rpr[h * 256u64 + j])
+                if d2 > epr { epr = d2 }
+                let sv: f32 = rkq[h * 256u64 + j] * 0.0625f32
+                if sv > rmx { rmx = sv }
+            }
+            let rsum: f32 = 0.0f32
+            for j in 0..nvis {
+                rsum += std.f32.exp(rkq[h * 256u64 + j] * 0.0625f32 - rmx)
+            }
+            let dd: f32 = std.f32.abs(denom[h] - rsum)
+            if dd > eden { eden = dd }
+        }
+        ad[base + 8u64] = ekq
+        ad[base + 9u64] = epr
+        ad[base + 10u64] = eden
+        ad[base + 11u64] = max_diff_file("${tb}_020_kqv-3.bin", attn_pre, 4096u64)
+        ad[base + 12u64] = max_diff_file("${tb}_023_gate_sigmoid-3.bin", gate_sig, 4096u64)
+        ad[base + 13u64] = max_diff_file("${tb}_024_attn_gated-3.bin", gated, 4096u64)
+        ad[base + 14u64] = max_diff_file("${tb}_025_attn_output-3.bin", lin_out.view_of(), 2048u64)
+    }
 }
 
 /// MoE + shared expert FFN for one layer/token.
@@ -581,6 +644,15 @@ fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<
     for i in 0..2048u64 { ffn_out[i] = moe_out[i] + ffn_shexp[i] * ssig }
 }
 
+fn load_f32(path: str) -> Vec<f32> needs { std.sys.Fs } {
+    let b: Vec<u8> = read_bytes(path)
+    let bv: [u8] = b.view_of()
+    let n: u64 = b.len() / 4u64
+    let v: Vec<f32> = Vec.with_capacity<f32>(n)
+    for i in 0..n { v.push(f32_at(bv, i * 4u64)) }
+    v
+}
+
 fn max_diff_file(path: str, a: [f32], n: u64) -> f32 needs { std.sys.Fs } {
     let b: Vec<u8> = read_bytes(path)
     let bv: [u8] = b.view_of()
@@ -594,7 +666,7 @@ fn max_diff_file(path: str, a: [f32], n: u64) -> f32 needs { std.sys.Fs } {
     mx
 }
 
-fn process_layer(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, il: u64, pos: u64, curtok: u64, ctx1: u64, ctx2: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, dump: bool, dumpdir: str, tokstep: u64) -> f32 needs { std.sys.Fs } {
+fn process_layer(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, il: u64, pos: u64, curtok: u64, ctx1: u64, ctx2: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, dump: bool, dumpdir: str, tokstep: u64, mut ad: [f32; 40]) -> f32 needs { std.sys.Fs } {
     if il == 1u64 {
         apply_ple(m, all, all2, ple_base, curtok, ctx1, ctx2, mut ple_hist, mut res)
     }
@@ -603,7 +675,7 @@ fn process_layer(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, il: u6
     hc_mix(m, all, il, false, false, res, mut hc_mixed, mut inject)
     let lin_out: Vec<f32> = Vec.filled<f32>(2048u64, 0.0f32)
     if (il % 4u64) == 3u64 {
-        run_full_attn(m, all, il, pos, hc_mixed, mut kv_k, mut kv_v, mut lin_out)
+        run_full_attn(m, all, il, pos, hc_mixed, mut kv_k, mut kv_v, mut lin_out, dump, dumpdir, tokstep, mut ad)
     } else {
         let slot: u64 = il - il / 4u64
         run_recr_attn(m, all, il, slot, hc_mixed, mut states, mut conv_hist, mut lin_out)
@@ -623,14 +695,14 @@ fn process_layer(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, il: u6
     0.0f32
 }
 
-fn run_token(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, row_bytes: u64, tok: u64, pos: u64, ctx1: u64, ctx2: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut logits: Vec<f32>, dump: bool, dumpdir: str, tokstep: u64, mut layer_diffs: [f32; 80]) needs { std.sys.Fs } {
+fn run_token(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, row_bytes: u64, tok: u64, pos: u64, ctx1: u64, ctx2: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut logits: Vec<f32>, dump: bool, dumpdir: str, tokstep: u64, mut layer_diffs: [f32; 80], mut ad: [f32; 40]) needs { std.sys.Fs } {
     let emb: [f32; 2048] = [0.0f32; 2048]
     dequant_row_iq4nl(all, m.tabs[ti] + tok * row_bytes, 64u64, mut emb)
     for s in 0..4u64 {
         for i in 0..2048u64 { res[s * 2048u64 + i] = emb[i] }
     }
     for il in 0..40u64 {
-        let e: f32 = process_layer(m, all, all2, ple_base, il, pos, tok, ctx1, ctx2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, dump, dumpdir, tokstep)
+        let e: f32 = process_layer(m, all, all2, ple_base, il, pos, tok, ctx1, ctx2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, dump, dumpdir, tokstep, mut ad)
         if dump { layer_diffs[tokstep * 40u64 + il] = e }
     }
     let result_norm: Vec<f32> = Vec.filled<f32>(2048u64, 0.0f32)
@@ -790,11 +862,12 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let out: str = ""
     if mode == "LAYERS" {
         let ldiffs: [f32; 80] = [0.0f32; 80]
+        let ad0: [f32; 40] = [0.0f32; 40]
         let tids: [u64; 2] = [9419u64, 11u64]
         for step in 0..2u64 {
             let curtok: u64 = tids[step]
             let c1: u64 = if step == 0u64 { eos } else { tids[0] }
-            run_token(m, all, all2, ple_base, ti, row_bytes, curtok, step, c1, eos, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, true, prefix, step, mut ldiffs)
+            run_token(m, all, all2, ple_base, ti, row_bytes, curtok, step, c1, eos, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, true, prefix, step, mut ldiffs, mut ad0)
         }
         out.push("layer_max_abs_hidden_diff token0 token1 max\n")
         let first_bad: i32 = -1i32
@@ -806,11 +879,19 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             if first_bad < 0i32 && em > 0.01f32 { first_bad = il.to_i32() }
         }
         out.push("first_layer_over_1e-2: $first_bad\n")
-        try {
-            std.sys.Stdio.write_out(out)?
-            0u8
-        } catch {
-            std.sys.IoError { .. } => 1u8,
+    } else if mode == "ATTN3" {
+        let ldiffs: [f32; 80] = [0.0f32; 80]
+        let ad: [f32; 40] = [0.0f32; 40]
+        let tids: [u64; 2] = [9419u64, 11u64]
+        for step in 0..2u64 {
+            let curtok: u64 = tids[step]
+            let c1: u64 = if step == 0u64 { eos } else { tids[0] }
+            run_token(m, all, all2, ple_base, ti, row_bytes, curtok, step, c1, eos, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, true, prefix, step, mut ldiffs, mut ad)
+        }
+        let names: [str; 15] = ["input_hc_mixed", "q_proj", "k_proj", "v_proj", "q_norm", "k_norm", "q_rope", "k_rope", "kq_raw", "softmax_probs", "softmax_denom", "value_sum", "gate_sigmoid", "attn_gated", "attn_output"]
+        out.push("attn3_stage_error token0 token1\n")
+        for s in 0..15u64 {
+            out.push("${names[s]}: ${ad[s]} ${ad[20u64 + s]}\n")
         }
     } else {
     out.push("mode: $mode prompt_tokens: $np\n")
@@ -826,12 +907,13 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     for i in 0..np { out.push(" ${ids64[i]}") }
     out.push("\n")
     let ldummy: [f32; 80] = [0.0f32; 80]
+    let adummy: [f32; 40] = [0.0f32; 40]
     // prompt processing
     for i in 0..np {
         let tok: u64 = ids64[i]
         let c1: u64 = if i == 0u64 { eos } else { ids64[i - 1u64] }
         let c2: u64 = if i < 2u64 { eos } else { ids64[i - 2u64] }
-        run_token(m, all, all2, ple_base, ti, row_bytes, tok, i, c1, c2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, false, prefix, 0u64, mut ldummy)
+        run_token(m, all, all2, ple_base, ti, row_bytes, tok, i, c1, c2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, false, prefix, 0u64, mut ldummy, mut adummy)
     }
     let lv: [f32] = logits.view_of()
     let b_ids: [i32; 5] = [0i32; 5]
@@ -859,7 +941,7 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         for step in 1..decode_steps + 1u64 {
             let tok: u64 = gen[step - 1u64]
             let prev2: u64 = if step == 1u64 { ids64[np - 1u64] } else { gen[step - 2u64] }
-            run_token(m, all, all2, ple_base, ti, row_bytes, tok, np + step - 1u64, gen[step - 1u64], prev2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, false, prefix, 0u64, mut ldummy)
+            run_token(m, all, all2, ple_base, ti, row_bytes, tok, np + step - 1u64, gen[step - 1u64], prev2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, false, prefix, 0u64, mut ldummy, mut adummy)
             let gv: [f32] = logits.view_of()
             let g_ids: [i32; 5] = [0i32; 5]
             let g_vals: [f32; 5] = [0.0f32; 5]
