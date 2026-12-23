@@ -1,0 +1,668 @@
+# Blood as an experimental inference engine language for moto-qwen
+
+Research date: 2026-12-23. Scope: web and repository study only. No phone was
+touched, no code was built, and nothing in `rescue/`, `bench/`, `tests/`,
+`patches/` or `app/` was changed.
+
+Target for any engine here: Qwen4-35B-A3B (UD-IQ1_S, 21.27 GB, experts paged
+from UFS, quantized and paged KV) on the Motorola Edge+ 2023 (`rtwo`, Snapdragon
+8 Gen 2, ~7.13 GiB RAM, Android 16), plus a Fedora x86-64 host. The baseline to
+beat is the existing llama.cpp pager: **6.0 tokens/s** decode with a 2.5 GB
+expert cache and **10.7 tokens/s** CPU-only ceiling (`docs/qwen4-35b-phone.md`
+section 11.6).
+
+## 0. Status change: the compiler is public now
+
+The task started from "compiler and docs not released yet; site says next
+week". That is out of date as of 2026-12-23:
+
+- Release **v0.0.19** was published 2026-12-22 (first public pre-alpha).
+  Archives: Linux x86-64 (`x86-64-v3`), Linux arm64 (generic), macOS arm64.
+  Windows x86-64 is experimental and **not in this release**.
+  <https://github.com/anomalyco/blood/releases/tag/v0.0.19>
+- The `dev` branch of <https://github.com/anomalyco/blood> now holds the
+  compiler, `std`, `pkg`, guides (`docs/guide/*.md`), targets
+  (`docs/targets.md`), defaults (`docs/blood-defaults.md`) and agent skill
+  (`skills/blood/SKILL.md`).
+- The website still says "compiler and docs arrive next week" on some pages,
+  but that text is stale. The repo README on `dev` has the install path and
+  the v0.0.19 syntax.
+
+So the "unknown until the compiler drops" list can be cut down a lot. The
+questions left are mostly about behavior on our phone, code generation quality,
+and missing low-level APIs (sections 4 and 6).
+
+## 1. What Blood is, from the sources
+
+Verified from the repo, release notes, guides and source (MIT license, Anomaly,
+the OpenCode team):
+
+- **Safe systems language, native and wasm.** Compiles through LLVM to native
+  binaries. No garbage collector, no hidden reference counts, no lifetime
+  annotation syntax (`'a`). User code and external packages have no `unsafe`
+  blocks. Low-level memory operations live behind `std.Unsafe`, which only
+  `std`, the compiler, and local packages that declare `ffi` may hold.
+- **Ownership and value semantics.** Parameters borrow by default; `mut x: T`
+  is an exclusive borrow and `move x: T` transfers ownership; both are marked
+  at the call site. `Vec<T>`/`Box<T>`/`str` use zero-RC 24-byte headers
+  (`str` inlines up to 23 bytes). `linear` types (file descriptors, `Task`,
+  `Channel`, `Shared`, `ReadMap`) must be consumed exactly once, using `defer`
+  / `errdefer`. The compiler tracks where each read-only `view` comes from.
+- **Typed effects and capabilities.** `fn f() -> U needs { S } fails { E }`.
+  Services such as `std.sys.Fs`, `std.sys.Net`, `std.sys.Clock`,
+  `std.tasks.Tasks`, `std.mem.Arena`, and `std.os.Libc` are resolved at compile
+  time. Roots and tests use `provide { Layer }` to bind a live or in-memory
+  layer (`std.sys.MemFs`, `std.tasks.Tasks.Deterministic`,
+  `http.Call.Loopback`). Tests can replace the filesystem, clock, network and
+  task scheduler without mocks.
+- **Structured concurrency.** `scope`, `fork`, `all`, `race`, `with_timeout`;
+  `PoolTasks` runs on OS threads and `Tasks.width()` reports parallelism;
+  `par_map`, `par_for`, `par_for_chunks_mut`; `std.sync.Mutex`, `Atomic`,
+  `Shared`, `Channel`, `WaitFlag`. Workers can reach shareable services and
+  state; most `std.sys` I/O lends its worker slot to blocked threads, but most
+  `std.os` and C calls do not.
+- **Refinement types and contracts.** `type Percent = u64 where self <= 100`
+  traps on violation (`Percent.check` returns `Option`); `requires` and
+  `ensures` are `requires_violation` / `ensures_violation` runtime checks.
+  The site says "refinement types prove bounds at compile time" and "removes
+  bounds and overflow checks it can prove redundant"; the compiler can prove
+  some checks redundant (`blood profile --prove` counts checks left before
+  LLVM), but **the security policy says contracts are checked at runtime and
+  are not proofs**. No SMT theorem proving is documented.
+- **SIMD.** `std.simd` gives portable lane types (`i8x16/32/64`, `u8x16/32/64`,
+  `i16x*`, `i32x*`, `f16x*`, `f32x2/4/8`, `f64x*`), unaligned
+  `load`/`store` (bounds-checked, traps `bounds_check`), element-aligned
+  `load_slice`/`store_slice`, `swizzle`, `sdot`/`udot`/`usdot` (dot product),
+  `bitmask`, `fma`, `reduce_add`, `popcount`, `compress`, and min/max/select.
+  Intrinsic bodies use `@intrinsic(...)`, which is not an app-level escape
+  hatch; there is no documented inline assembly.
+- **Toolchain and targets.** `blood check`, `test`, `build`, `run`, `bench`,
+  `profile`, `lint`, `pkg`, `lsp`. Needs Clang 16+ and glibc 2.27+. Targets
+  include `linux-x64` (x86-64-v3 AVX2), `linux-arm64` (armv8.2-a with dot
+  product and LSE atomics), **`android-arm64`** (aarch64-linux-android28+
+  cross-compile, NDK needed, no staticlib), `wasm32`, and Apple arm64 slices.
+  `BLOOD_CPU=generic` drops optional CPU features.
+- **Batteries included.** First-party `std` and `pkg` include `pkg/gguf`
+  (pure-Blood GGUF v2/v3 header, KV and tensor-table reader/validator, zero
+  allocations for `inspect`, zero FFI), `pkg/blas` (f32/f64 BLAS with a
+  `cblas` FFI provider), `pkg/http`, JSON, compression, SQL, regex, and more.
+- **STD store / incremental compiler.** Definitions live in `.blood/store`;
+  `blood check` and `blood test` reuse unchanged results. The repo is about
+  3.67 million lines of Blood (5,768 `.blood` files on dev, 2026-12-22).
+- **Warnings from the project itself.** Early pre-alpha, no backward
+  compatibility before 1.0; the ownership checker "still accepts some unsafe
+  programs"; crypto/TLS unaudited; `Map`/`Set` are unseeded (use
+  `std.SecureMap` for untrusted keys); Windows support is experimental; known
+  bug in `f(p, g(mut p))` argument evaluation; prebuilt archives come from
+  private CI and are not byte-reproducible.
+
+### Known facts vs marketing claims
+
+| Claim | What the sources show |
+|---|---|
+| "Zero unsafe" | True for user code and downloaded packages. Local packages with `ffi: Ffi` may hold `std.Unsafe`; any C library with `allow_ffi` runs with full process privileges and is not sandboxed. |
+| "Faster than ripgrep / fd / jq / awk" | Self-reported on one machine (M5 Max, warm cache, short runs of 4-125 ms), checked against one rival version, output compared after sorting. Independent tests (Sulat, 2026-12-23) found some wins, some ties (jq grouping 1.2x vs claimed 3.9x), and noted most gains came from redesign. Benchmark timings are very short, and Anomaly's own benchmark repo tags its v0.0.17 receipts as exploratory on a noisy shared cloud VM. |
+| "Refinement types prove bounds at compile time" | Partly true: some redundant checks are removed. Contracts and refined types are primarily runtime traps; `SECURITY.md` explicitly says "not proofs". |
+| "Incremental compiler, 0.2 s recheck" | True on Anomaly's 3.6M-line repo at an unspecified machine state. Anomaly's other receipts say 78 ms check on a synthetic 1M-line project, but full builds are much slower than Rust (about 9.5 s vs 0.7 s dev build on 1M lines). |
+| "Safe memory" | Ownership checker has acknowledged gaps in pre-alpha; safety depends on the compiler, runtime, `std`, LLVM and linked C code. |
+| Maturity | First public release v0.0.19, 2026-12-22. HN discussion was mixed (roughly 42% positive, 35% skeptical), with doubt about the AI-written 3.6M-line codebase, unreadable scale, and private-CI binary bootstrap. |
+
+## 2. Fit for our inference engine: short assessment
+
+**Verdict: worth a small, bounded experiment now; not a replacement for the
+llama.cpp fork.** The language is a good conceptual fit for a pager: explicit
+ownership, files and tasks as typed effects, deterministic test layers for the
+filesystem and scheduler, zero-alloc GGUF reading, and usable SIMD including
+dot-product and swizzle building blocks. The target exists: `android-arm64`
+cross-compile from the Fedora x86-64 host, and the release archive exists for
+Linux x86-64/arm64 and macOS arm64.
+
+The gap is at the bottom of the stack. Public `std` exposes **read-only** mmap
+(`std.sys.Fs.mmap_ro_os`, `mmap_ro_fd`, `mmap_ro_fd_at`, `std.os.mmap_ro`)
+and `pread` (`std.sys.Fs.read_at`, `read_exact_at`), file advice
+(`std.sys.advise_file`: Normal/Random/Sequential/WillNeed/DontNeed via
+`posix_fadvise`), and scoped tasks. It does **not** expose writable or
+anonymous mmap, `O_DIRECT`, `mlock`/`munlock`, huge pages, or a documented
+general-purpose 64-byte-aligned large-buffer allocator. The regular allocator
+gives `malloc` alignment (16 bytes); `@align(N)` applies to types and atomics.
+A local package can declare `ffi: .Some { .. }`, call C through an
+`extern service`, and hold `std.Unsafe` to wrap raw pointers, so the missing
+primitives are reachable — but then the experiment is using the escape hatch,
+not pure safe Blood. That is the main thing to measure.
+
+## 3. Answers to the specific language questions
+
+| Need | Public answer in Blood 0.0.19 | Evidence / caveat |
+|---|---|---|
+| Memory-mapped files | **Read-only: yes.** `std.sys.Fs.mmap_ro_os(path)`, `mmap_ro_fd(fd, len)`, `mmap_ro_fd_at(fd, offset, len)` return a linear `std.ReadMap` with `view_of()`, `read_le()`, `advise()`, `close()`. | `std/mem/mmap_table.blood`, `std/os/fd.blood`. `mmap_ro_fd_at` needs page-aligned offset; offset is `ENOSYS` on Windows/WASM. No writable or anonymous mmap in public `std`; `std.rt` has internal `mmap` but is not public API. |
+| Aligned buffers | **Partly.** `@align(N)` on structs fields/types and `std.sync.CachePadded<T>` / `@align(128)` for atomics are documented. Normal `Vec`/`Bytes` allocation uses 16-byte alignment; the runtime has `buf_alloc_zeroed_buf_aligned`, but no documented public `Vec`-with-alignment or 64-byte pool API was found. | Must check day one whether a packed `@align(64)` struct slice or FFI `posix_memalign` is needed for the expert pool and scratch buffers. |
+| Pinned memory | **Only via FFI.** `std.Pinned` is a thread-affinity marker, not page locking. No `mlock`/`munlock` in public `std`. `mlock` is reachable through `extern service` + `ffi`/`std.os.Libc`. On Android, pinning the ~1.7 GB dense path risks LMK pressure (already noted in `sota-optimization.md`). | `std/sync/pinned.blood`. |
+| Raw SIMD / intrinsics | **Structured SIMD only.** `std.simd` types with `load`/`store`, `swizzle`, `sdot`/`usdot`, `fma`, `reduce_add`, `popcount`, compares. Loads are bounds-checked; `requires at <= bytes.len` helpers like `load_tail` exist. No inline assembly, no app access to `@intrinsic`. | `std/simd.blood`. `i8x32.sdot` lowers to portable lane ops (two halves on i8x64); exact aarch64 codegen (`tbl`, `udot`, `sdot`, `i8mm`) must be checked with `blood profile --asm`. |
+| C FFI | **Yes.** `extern service` with `ffi: Ffi { symbols: [...] }` in `package.blood`; libraries/sources/flags per platform; `@export`/`@c_fn`; `std.os.Libc` itself is FFI. External deps need `allow_ffi: true`; their Blood code still cannot use `std.Unsafe`. | `docs/guide/ffi.md`. A local package declaring `ffi` may hold `std.Unsafe` (`Ptr.from_raw`, `read`, `write`, arithmetic) to cross raw pointers. |
+| Threads / tasks | **Yes, structured.** `scope`, `fork`, `all`, `race`, `with_timeout`; `std.tasks.PoolTasks` OS thread pool, width defaults to CPU count and is capped by `BLOOD_THREADS`; `par_for`/`par_for_chunks_mut` give disjoint `mut` slices; `Mutex`, `Atomic`, `Shared`, `Channel`. Most `std.sys` I/O lends a worker slot while blocked; most `std.os` and C calls do not. | `docs/guide/concurrency.md`, `std/tasks.blood`. Each carrier reserves an 8 MiB stack. Android big.LITTLE scheduling/affinity control is not in `std` (FFI needed). |
+| Large mutable buffers with value semantics | **Yes.** `Vec<T>`, `Bytes`, fixed arrays; ownership is unique; moving a buffer moves a 24-byte header; `.clone()` copies. `mut` slices are exclusive; views block writes to the same place while live; arena slices cannot escape their `provide { std.mem.Arena }` block. | `docs/guide/ownership.md`, `std/mem.blood`. Views do not keep buffers alive (cannot return arena slices). The 64-bit `buf` header holds `{ptr, len, cap}`; capacity reuse via `.clear()`/`reserve` avoids allocator churn. |
+
+### How typed effects shape the pager
+
+- **`std.sys.Fs`** is the only way the pager reads weights: `Fs.read_at(fd,
+  at, len, mut into)` is `pread` and fits the existing design (one expert =
+  one read, offset unchanged). `Fs.mmap_ro_os` can map the GGUF read-only and
+  be replaced by `MemFs`/simulated `Fs` in tests. `std.sys.advise_file`
+  (`Random`, `WillNeed`, `DontNeed`) maps to `posix_fadvise`. A test layer
+  counts reads and replays a routing trace; no real file is needed.
+- **`std.tasks.Tasks`** is the only way to start reads in parallel. The pager
+  function declares `needs { std.sys.Fs, std.tasks.Tasks }`; tests swap in
+  `Tasks.Deterministic` to make timing and cancellation reproducible, or
+  `scope(max_concurrency = 8)` to bound readers. `Tasks.width()` and
+  `BLOOD_THREADS` replace the 4-thread / 8-worker tuning from the llama.cpp
+  run. Because `Fs` I/O is a `std.sys` service, a blocked `pread` lends its
+  worker slot, but the read itself still needs a shareable `Fd`/state or a
+  per-worker descriptor design; this must be tested.
+- **`std.sys.Net` / `pkg/http`** isolate the OpenAI-compatible HTTP endpoint.
+  `http.Call.Loopback` tests request parsing and streaming without sockets.
+  TLS is explicitly unaudited; put TLS in front (or bind localhost only), as
+  the docs say.
+- **`std.mem.Arena`** scopes short-lived allocations (per-token logits,
+  expert index lists, request JSON) and the compiler forbids returning arena
+  slices, so no dangling views. It cannot hold long-lived pager slots; those
+  must be ordinary owned buffers or `ReadMap`s.
+- **Failure sets** (`fails { std.sys.IoError, std.Malformed }`) make short reads,
+  truncated GGUF, and bad tensor offsets explicit instead of silent zeros.
+  Short-read handling must still loop like `Fs.read_exact_at`.
+
+### How refinement types help kernel bounds
+
+- `requires at + 128 <= bytes.len` on a kernel entry, plus refinement types
+  for block counts (`u64 where self <= MAX_BLOCKS`) turn an untrusted offset
+  into a checked precondition that traps at the boundary instead of inside a
+  hot loop. `std.simd` helpers that already pair a `requires` with a load
+  (`load_tail`) are the pattern.
+- The compiler can remove checks it proves redundant (measure with
+  `blood profile --prove` and `--asm`). Do not assume it removes them inside
+  unrolled quant loops; verify the generated aarch64 code for IQ1_S decode.
+- Contracts are runtime traps, not proofs. For packed quant math use explicit
+  `@overflow(wrap)` where wrapping is intended and checked math elsewhere;
+  integer overflow traps are on in release builds and cost cycles if the
+  compiler cannot prove them away.
+- For unsafe indexing, prefer `v[i]` only after a `requires`/guard that the
+  compiler can see; use `get_view`/`get` where a trap or `Option` is cheaper
+  than a wrong answer.
+
+## 4. Design: experimental Blood inference engine
+
+Name: `bl-infer` (scratch experiment, kept separate from the llama.cpp fork).
+Two build targets: `linux-x64` on Fedora for fast iteration and
+`android-arm64` for the phone (Android NDK API 28+, pushed to
+`/data/local/tmp`, same place as llama.cpp). Start with GGUF `UD-IQ1_S` and a
+small `Q4_0`/`Q8_0` Qwen model for correctness; do not switch formats until
+the GGUF path matches llama.cpp outputs.
+
+### 4.1 Layer 0: model file reader
+
+- Reuse `pkg/gguf` for the header, KV metadata, tensor table and 64-byte
+  alignment checks. It is pure Blood, zero allocations for `inspect`, and
+  validates malformed input without traps.
+- Add a thin `bl.gguf` wrapper that maps the file with `Fs.mmap_ro_os` (or
+  reads the header with `Fs.read_at`), parses `general.architecture`,
+  `qwen4exp` block counts, expert tensor shapes, quantization type per tensor
+  (`IQ1_S`, `IQ2_XXS`, `IQ2_XS`, `IQ1_M`, `Q4_K`) and computes absolute
+  offsets from the data section. Compare the table with what
+  `docs/gpu-offload.md` measured for shard 1 (`qwen4exp`, 41 blocks, 256
+  experts, top-8, hidden 2048, expert width 512; `blk.0.ffn_gate_exps.weight`
+  at absolute offset 359,859,296; one expert slice 204,800 bytes).
+- All errors are typed failures (`BadGguf`, `IoError`, `OutOfRange`); tests
+  use `MemFs` with truncated and adversarial headers.
+
+### 4.2 Layer 1: memory and arena layout
+
+Budget on the phone: about 2.5 GB expert cache, ~1.6-1.9 GB dense weights,
+small KV, safety margin (matching section 11.6 of the phone doc).
+
+- **Dense path** (attention, DeltaNet, shared expert, hyper-connections,
+  norms, embeddings, LM head): one owned allocation or a `ReadMap` slice of the
+  GGUF file, held for the process life. Read-only weights come from the
+  read-only map; if a quant kernel needs unpacked buffers, use per-tensor owned
+  buffers.
+- **Expert pool**: fixed-size slots, one slot per expert (gate_up + down +
+  codebook + scales, padded to 64 bytes). Expose as a `Vec<ExpertSlot>` or a
+  flat `Vec<u8>` with checked index math. If public alignment is 16 bytes,
+  test whether 16-byte alignment is enough for `std.simd` loads (it uses
+  unaligned loads) and whether a 64-byte aligned pool needs a small FFI helper.
+- **Per-worker scratch**: one ~1 MiB buffer per reader/compute worker for cold
+  misses, so a cold read never evicts a hot slot (the Tarkh/LFU design in
+  `docs/tarkh.md` section 2.1). Allocate from owned buffers or an arena, not
+  from the general heap per token.
+- **Per-token/per-request temporaries**: `provide { std.mem.Arena }` around
+  one decode step or one request; views cannot escape the block.
+- **Target**: zero `heap_allocs()` in the steady decode loop, measured with
+  `std.perf.heap_allocs()` and `@budget(max_heap_allocs: 0)` on test wrappers.
+
+### 4.3 Layer 2: expert pager with cache
+
+State per layer: `slots: Vec<Slot>` (expert id, generation, LFU-Aging score,
+LRU age), free list, and a compact routing table. One slot holds a whole
+expert payload.
+
+- **Hit**: resident slot, no syscall, score +1.
+- **Cold miss with free slot**: `Fs.read_at(fd, expert_offset, expert_len,
+  mut slot)` in one contiguous read; `advise_file(..., Random)` at open.
+- **Cold miss when full**: read into the worker's scratch buffer (`read_at`),
+  compute from scratch, then copy into the coldest slot only if the score
+  beats it and after compute (no second disk read).
+- **Read parallelism**: `scope(max_concurrency = 8)` with a fixed set of
+  worker tasks; per-layer results merged through `Channel` or `all`. Prefetch
+  only within prefill lookahead; previous-token prefetch was rejected on the
+  phone (5.80 vs 6.00 t/s), so do not add it.
+- **Policy**: LRU first to match the baseline, then LFU-Aging (halve every 64
+  decode steps) behind a compile-time or env switch. Both run under a
+  trace-replay test with `Tasks.Deterministic` and a `SimFs` that serves
+  recorded expert offsets and counts hits/misses. Verify the hit rate matches
+  the host simulator before touching the phone.
+- **Advice / cache bypass**: `std.sys.advise_file` covers `Random`,
+  `WillNeed`, `DontNeed`. `O_DIRECT` is not in `OpenHow`; if UFS tests show it
+  matters, open via a small `extern service` `open` with `O_DIRECT` (FFI) or
+  use the llama.cpp pager as the reference. Keep both paths selectable.
+- **KV spill / engram rows**: same `Fs.read_at` path; row cache is a small
+  owned array of fixed slots, not a map, to avoid pointer chasing.
+
+### 4.4 Layer 3: quantized matmul kernels
+
+Write the reference scalar kernel first in safe Blood (pure loops, `Vec<f32>`
+accumulator), then a SIMD kernel per quant type, then compare bit-for-bit or
+within a fixed tolerance against llama.cpp on the same slice.
+
+- **Types needed for Qwen4 UD-IQ1_S**: `IQ1_S` (gate/up layers 0-23),
+  `IQ1_M`, `IQ2_XXS` (down layers 0-31, gate/up 32-39), `IQ2_XS` (down 32-39),
+  plus `Q4_K` only if MTP is used. For early correctness tests use `Q4_0` and
+  `Q8_0` on Qwen3-1.7B.
+- **Kernel shape**: row-dot matvec `y[i] = sum_j dequant(w[i][j]) * x[j]`.
+  IQ1_S is 1.5625 bpw: a 2048-entry codebook grid and 50-byte blocks (8
+  weights). Decode uses table lookups and sign bits.
+- **Blood building blocks**: `u8x16.swizzle` (table lookup, maps to NEON
+  `tbl`/x86 `pshufb`), `u8x16/usdot` or `i8x16.sdot` (dot products),
+  `f32x8.fma`, `reduce_add`, `select`, `bitmask`. Avoid `u8x64` on x86; on
+  arm64 check whether `i8x32.sdot` lowers to `sdot`/`udot` or a fallback.
+- **Bounds and overflow**: compute block counts from `requires`-checked slice
+  length; use `@overflow(wrap)` only for bit packing; measure with
+  `blood profile --fn <kernel> --asm` and `--prove` whether per-block checks
+  remain in the inner loop. If they do, hoist them with a checked slice and
+  keep the inner loop on `load_slice`/`get_view`.
+- **Precision**: accumulate f32, match llama.cpp's accumulation order where
+  practical; test logits, not only argmax.
+
+### 4.5 Layer 4: KV cache
+
+- **Layout**: per Qwen4 layer kind — Gated DeltaNet state (fixed small state),
+  QSA attention K/V (per token), indexer K (per token) — matching section 11.10
+  of the phone doc. Support f16 first, then K8V4 (K q8_0, V q4_0), and a
+  spillable variant with 16-token blocks.
+- **Paging**: hot blocks in owned buffers; cold blocks in an unlinked scratch
+  file read/written with `Fs.read_at` / `Fs.write_at` (writable mmap is not
+  public, so pread/pwrite is the simple path). Indexer K needs its own
+  quant/spill decision (it was not paged in the llama.cpp patch).
+- **Budget**: at 128k context the f16 KV is 3,200 MiB and failed with 40 LMK
+  kills; K8V4/paging is the reason to build this layer at all. Measure peak
+  RSS and LMK kills on the phone, not only tokens/s.
+- **Test**: compare KV contents after a fixed prompt and a sliding-window
+  eviction trace against the llama.cpp implementation on Fedora.
+
+### 4.6 Layer 5: tokenizer
+
+Pure-Blood BPE from the GGUF `tokenizer.ggml.*` arrays (or the tokenizer JSON).
+No `std.Unicode` dependency beyond `str`; read token strings from the mapped
+header with zero copies. Test harness: tokenize a fixed corpus (English, code,
+CJK, emoji, whitespace runs) with both Blood and llama.cpp and require exact
+token IDs and detokenized text.
+
+### 4.7 Layer 6: minimal HTTP server
+
+- Use `pkg/http` or raw `std.sys.Net` + `std.sys.Poll` on `127.0.0.1`, one
+  endpoint set compatible with what the app expects (for example
+  `/health`, `/v1/models`, `/v1/chat/completions` with SSE streaming or
+  `/completion` matching llama-server). Keep request limits small.
+- Bind localhost only; TLS is unaudited and not needed behind the existing
+  app or a local tunnel.
+- Test with `http.Call.Loopback` and in-process handlers first; only then a
+  socket test on Fedora.
+
+### 4.8 Layer 7: test harness against llama.cpp
+
+- Use the existing llama.cpp fork on Fedora as the oracle: same GGUF, same
+  prompt, fixed seed/temperature 0, greedy decode. Save token IDs, logits for
+  a few positions and the final text.
+- Golden files in a scratch folder (not the repo): compare token IDs exactly,
+  logits within a tolerance chosen per quant type, and expert-routing choices
+  from a recorded trace. Print a diff on mismatch.
+- Performance harness mirrors `bench/`: prefill and decode tokens/s with a
+  fixed thread/worker count, cache budget, prompt and 128-token output;
+  record hit rate, bytes read per token, peak RSS and wall time. Compare
+  against 6.0 t/s (pager) and 10.7 t/s (ceiling) on the phone.
+- Determinism tests use `MemFs`, `Clock.Fixed`, `Tasks.Deterministic`; no
+  sleeps, no real disk, no flakiness.
+
+## 5. What to write first to validate the language
+
+In order, smallest first. Each item answers a language question before any
+big investment:
+
+1. **GGUF header tool** (1-2 days): a small `bl-gguf` binary that opens the
+   real `UD-IQ1_S` shard 1 with `Fs.mmap_ro_os`, uses `pkg/gguf` `inspect` and
+   prints architecture, block count, expert count, and the absolute offsets of
+   `blk.0.ffn_gate_exps.weight` and expert 0. Compare every number with
+   `docs/gpu-offload.md` and a llama.cpp `gguf` dump; add a `@budget(max_heap_allocs: 0)`
+   test on `inspect`. Validates ownership, `ReadMap`, typed effects, zero-alloc,
+   and cross-compile.
+2. **One IQ1_S expert matvec** (2-3 days): load the 204,800-byte slice with
+   `Fs.read_at`, decode with `std.simd` (`swizzle` + dot), multiply by a fixed
+   input vector, and compare against the C reference in `docs/gpu-offload.md`'s
+   scratch work (`iq1s_host.h`). Report ns/op and inspect `--asm`/`--prove`.
+   Validates SIMD, bounds checks, overflow, and numeric agreement.
+3. **Parallel pread microbenchmark** (1 day): 8 workers read 320 expert slices
+   from UFS on the phone via `Fs.read_at` under `scope`, measure aggregate
+   MB/s and p99 latency against the C pager's numbers (~470 MB/s exposed read
+   wait, 37 MB/token). Validates shared `Fd` from tasks, worker slot lending,
+   and `android-arm64` runtime.
+4. **Pager trace replay** (2 days): run LRU and LFU-Aging over a saved routing
+   trace with `Tasks.Deterministic` + `SimFs`; check hit rate and simulated
+   time against the host simulator in `patches/pager-run/`. Validates the
+   effects/test layer model before any real pager code.
+5. Only if 1-4 pass: **minimal end-to-end decode** for a small Qwen model
+   (Qwen3-1.7B Q4_0) on Fedora, then on the phone, then add the pager for
+   Qwen4.
+
+## 6. Questions to answer against the compiler and docs
+
+These are the things not settled by reading the repo; check each with a small
+test before designing around it:
+
+1. **Writable/aligned memory**: is there a public way to get 64-byte-aligned
+   large buffers (beyond `@align(N)` on a struct slice or FFI
+   `posix_memalign`) and anonymous writable mappings? How does `Vec<@align(64) T>`
+   or a padded element type behave? Is `buf_alloc_aligned` reachable from
+   `std` or only `std.rt`?
+2. **`O_DIRECT` / bypassing page cache**: the std `OpenHow` has no direct flag;
+   does `std.os.open(path, flags, mode)` accept Linux `O_DIRECT` (0o40000)
+   directly, and can a task call it safely? What about `mlock`, `madvise`
+   (anonymous), `MADV_HUGEPAGE`? Is a local `ffi` package needed, and if so,
+   what exactly does `std.Unsafe` cost in ergonomics and safety?
+3. **Arm64 codegen**: with default `linux-arm64`/`android-arm64` (armv8.2-a +
+   dotprod + LSE), what does `std.simd` compile to for `u8x16.swizzle`,
+   `i8x16.sdot`, `u8x32.usdot`, `f32x8.fma`? Does it use NEON `tbl`/`sdot`/
+   `udot`, or scalarize on half the lanes? Is `i8mm` used or unavailable? Is
+   there any way to get a specific instruction (no inline asm found)?
+4. **Bounds-check cost**: for a hot IQ1_S loop with `requires` on the slice
+   length and `@overflow(wrap)` on packing, how many checks remain
+   (`blood profile --prove`, `--asm`)? Can the compiler prove
+   `at + 50 <= len` across loop iterations (`for`/`while`), or must the kernel
+   slice per block?
+5. **Threads on Android**: what is `Tasks.width()` on the phone (8 cores?
+   big.LITTLE?), how do we cap it to 4 (e.g. `BLOOD_THREADS=4` or
+   `scope(max_concurrency = 4)`), and how is affinity controlled (FFI
+   `sched_setaffinity`)? Each carrier reserves an 8 MiB stack — check RSS.
+6. **Shared `Fd` across tasks**: can multiple worker tasks call
+   `Fs.read_at(fd, ...)` on one borrowed `Fd` concurrently? Does `Fs` lend the
+   worker slot for all `read_at` paths? What is the behavior with `MemFs` and
+   `SimFs`?
+7. **`pkg/gguf` gaps**: it validates headers/tables but does it expose
+   per-type block size/row size for `IQ1_S`, `IQ2_XXS`, `IQ1_M`, `IQ2_XS`,
+   `Q4_K`? We likely need our own quant-layout table; check `BlockLayout`.
+8. **KV and writes**: what is the cheapest safe way to write and read a spill
+   file (`Fs.write_at` / `pwrite`), and can a mapped file be writable? If not,
+   confirm pread/pwrite speed on phone UFS is enough for spilled KV blocks.
+9. **Tom's / API stability**: the release warns of no backward compatibility
+   before 1.0 and a known argument-evaluation bug (`f(p, g(mut p))`). Check
+   `.blood/store` compatibility across versions and whether `blood update`
+   works on the Fedora host offline/behind the lab network.
+10. **Compiler speed and build**: full build time and binary size for a small
+    engine on Fedora (Anomaly reports ~9.5 s dev build for 1M lines); does the
+    Android cross-compile work with the NDK on Fedora and does the binary run
+    on our specific Android 16 build `W1TRS36H.56-13-1-5` from
+    `/data/local/tmp`?
+11. **HTTP/SIMD dependencies**: is `pkg/http` usable without pulling TLS, and
+    does it stream SSE? How many new packages and lines does a minimal server
+    add?
+12. **Ownership checker gaps**: run a small stress test (aliasing views,
+    `defer` + linear `Fd`, channels with large buffers) against
+    `.github/SECURITY.md`'s known-gaps statement; treat any crash in safe code
+    as a bug report, not something to work around silently.
+13. **Testing layers**: confirm `MemFs` can emulate `pread`/`read_at` with
+    short reads and errors, and that `Tasks.Deterministic` + `Channel` can
+    simulate blocked readers well enough for pager policy tests.
+14. **Refinement types in practice**: confirm `type N = u64 where self <= K`
+    and `requires` are usable on hot kernel entry points without per-call
+    overhead, and whether `Percent.check` style validation is available for
+    untrusted file fields.
+
+## 7. First-week plan for testing Blood (when starting)
+
+The compiler is out, so this can start now. Keep all work in a scratch folder
+outside the repo (for example `/home/user/bl-infer` on Fedora) and do not
+touch the phone's model folder except the pread benchmark binary, as with the
+GPU PoC. Ask before any flash, wipe or install.
+
+**Day 1 — toolchain and targets.**
+On Fedora x86-64: verify the v0.0.19 archive SHA-256, install to `~/.blood`,
+check `blood --version`, `blood guide ffi/effects/concurrency/perf/traps`,
+`blood new` and `blood test`. Run a hello binary. Set up `ANDROID_NDK_HOME`
+and cross-compile `--target android-arm64`; push to `/data/local/tmp` and run
+it with `adb shell` (Android is up; `adb shell` works outside recovery).
+Record install size, build time, binary size, and whether the binary starts on
+the phone.
+
+**Day 2 — GGUF reader.**
+Build the header tool from section 5.1 against shard 1 of UD-IQ1_S on Fedora.
+Compare with `pkg/gguf` tests and the offsets in `docs/gpu-offload.md`. Run
+`blood check`/`lint`/`test`, measure check time. Check `--prove` behavior on a
+small header parse loop.
+
+**Day 3 — SIMD kernel.**
+Implement the scalar IQ1_S dequant+matvec and the `std.simd` version for one
+expert slice. Diff against the C reference. Use `blood profile --fn --asm`
+and `--static`/`--prove` to list bounds/overflow checks; record time per op on
+Fedora and, if the binary runs, on the phone. Slice the work into one small
+patch at a time.
+
+**Day 4 — pread and tasks.**
+Write the parallel reader benchmark: 8 workers, 320 slices, one shared `Fd`
+or one per worker, with `Fs.read_at` under `scope(max_concurrency = 8)`. Run
+on Fedora first, then the phone. Compare aggregate MB/s and exposed wait with
+the llama.cpp pager numbers (37.3 MB/token, ~470 MB/s). Try
+`std.sys.advise_file` Random/DontNeed and, only if needed, a tiny FFI
+`O_DIRECT` wrapper. Record whether the worker-slot lending works as
+documented.
+
+**Day 5 — pager simulation.**
+Port the saved routing trace into a small Blood test program with
+`Tasks.Deterministic` and a counting `SimFs`; implement LRU and LFU-Aging
+slot state; compare hit rate and cold reads with the host simulator. Verify
+zero steady-state heap allocations with `std.perf.heap_allocs()`.
+
+**Days 6-7 — decision and minimal end-to-end.**
+If tasks 1-5 pass, build a minimal Q4_0/Q8_0 Qwen small-model forward pass on
+Fedora and compare logits/tokens with llama.cpp. If not, write down the
+blocking language limit with the failing example. At the end of the week,
+report: check/build/run times, kernel speed vs C, pread MB/s vs C, pager hit
+rate parity, and a go/no-go for an experimental engine versus keeping the
+llama.cpp fork as the only engine.
+
+## 8. Single most important risk
+
+**The public safe Blood API does not yet expose the memory primitives the
+pager needs.** The hot path wants 64-byte-aligned persistent expert slots,
+large writable/anonymous buffers, `mlock` for the dense path, and possibly
+`O_DIRECT` reads from parallel workers; public `std` gives read-only mmap,
+`pread`, `fadvise`, and 16-byte-aligned owned buffers, with the rest reachable
+only through a local FFI package and `std.Unsafe`. If that escape hatch is
+needed, the experiment loses its "zero unsafe" premise, and if it is not used,
+the engine may carry copies or alignment work that keeps it below the 10.7
+tokens/s CPU ceiling. The language is also early pre-alpha with acknowledged
+ownership-checker gaps, no backwards compatibility, and no Windows compiler
+release yet. Validate this risk first with the Day 1-4 tests before investing
+in a full engine.
+
+## 9. Measured results (Blood v0.0.19-dev, Fedora)
+
+Date: 2026-12-23. Host: Fedora, Intel i5-10210U (8 threads), 15 GiB RAM,
+`/home` on btrfs over a SATA SSD. The host has no `clang`, `gcc`, `make` or
+`ninja`; builds ran in rootless Podman (no Docker) with Debian 13 image
+`d4f828389f8a` (clang 21.1.8, cmake 3.31.6, ninja). Code is in `blood/`;
+build and run steps are in `blood/README.md`.
+
+### 9.1 Compiler build
+
+- Source: Blood dev commit `cb80720623cdddd17f3681102982d8a5ba7c3696`.
+- Seed: `blood-0.0.19-linux-x86_64.tar.gz`, SHA-256
+  `1ed9c1a22f26a5de04901a0cd2ac4e5dc86fc74dc1151231d30cc01f88a1b9c8`
+  (matches `.github/release/seed.json`).
+- Steps: `sh tools/stage-bootstrap-ws.sh /home/yoav/blood/bootstrap-ws`;
+  then `SOURCE_DATE_EPOCH=0 seed/blood build --db stage1-db blood.drive.main
+  -o blood-stage1`; then `blood-stage1 build --db stage1-db --std-store
+  dev-std-store` from the dev checkout.
+- No patches were needed. The stage-1 build log has 0 warnings and exit code
+  0. Build time: 407 s (6 min 47 s). Binary size: 51,353,760 bytes.
+- Version: `blood 0.0.19 (#a9d441c2, store vintage #1a6fb9cf)`. The sealed
+  std-store covers 369 source files and built in 31 s.
+- Note: the new binary refuses the seed's std-store (different sysroot
+  manifest). It needs its own store via `BLOOD_STD_STORE`.
+- The llama.cpp reference is commit
+  `b580dc116e822c85138c7dfcfc396ec60645cb23`, built with CMake + Ninja +
+  clang (`-DGGML_NATIVE=ON`, targets `ggml-base`, `ggml-cpu`).
+
+### 9.2 GGUF header reader
+
+`ggufread` parses version, KV count, tensor count, model name, architecture,
+alignment, all tensors (name, type, dims, offset) and `data_offset`. Its
+output was compared with a small program linked to llama.cpp's `gguf.h`
+(`llama_gguf_info`) that prints the same fields.
+
+| File | Version | KV | Tensors | Lines | `diff` |
+|---|---:|---:|---:|---:|---|
+| `Qwen3-1.7B-Q4_0.gguf` | 3 | 32 | 310 | 318 | 0 differences |
+| `UD-IQ1_S-00001-of-00002.gguf` | 3 | 70 | 911 | 919 | 0 differences |
+
+Both programs returned exit code 0. `ggufread` used only safe APIs
+(`std.sys.Fs.mmap_ro_os`, `std.bytes.load_*_le`, `std.text.from_utf8_slice`).
+It reads the model files correctly and matches llama.cpp byte for byte.
+
+### 9.3 IQ1_S x q8_K matvec
+
+Matrix: 512 rows x 2048 columns (8 blocks) from
+`blk.0.ffn_gate_exps.weight` in shard 1, at absolute offset 359,859,296
+(`data_offset 11006560 + tensor offset 348852736`). Size: 204,800 bytes.
+Input: one q8_K vector (8 blocks = 2336 bytes) built by llama.cpp's
+`quantize_row_q8_K_ref` from a deterministic float vector. Both programs
+use the exact same q8_K bytes.
+
+- llama.cpp: `ggml_vec_dot_iq1_s_q8_K` (AVX2/BMI2 path on this CPU).
+- Blood: safe `bl.iq1s` kernel using `std.simd.i8x32.sdot` over decoded
+grid values, plus scalar grid lookup.
+
+| Program | Time per 512x2048 matvec | Effective throughput |
+|---|---:|---:|
+| llama.cpp kernel (`iq1s_ref`) | 0.118 - 0.143 ms | 1.43 - 1.74 GB/s |
+| Blood `std.simd` (`iq1s_matvec`) | 0.969 - 1.002 ms | 0.204 - 0.211 GB/s |
+
+Blood is about 8x slower than llama.cpp's AVX2 kernel. Against the llama.cpp
+reference output: max absolute error 2.3841858e-7, relative RMS error
+9.86e-8 (float rounding only). Example row 0: Blood -0.043339327, llama.cpp
+-0.043339349. Row 1: Blood -0.6174487, llama.cpp -0.6174488. The scalar
+grid decode and byte packing dominate; the dot itself is SIMD.
+
+### 9.4 Parallel pread (safe API vs FFI + O_DIRECT)
+
+File: shard 2 (`Qwen4-35B-A3B-UD-IQ1_S-00002-of-00002.gguf`, 11,520,258,240
+bytes). Blocks sit at deterministic 4 KiB-aligned pseudo-random offsets.
+Each test reads 256 MiB (256 x 1 MiB, 128 x 2 MiB) or 150 MiB (256 x 600 KiB).
+`safe` = `std.tasks.run_workers` + `std.sys.Fs.read_at` into a reused `Bytes`.
+`direct` = libc `open(O_DIRECT)` + `posix_memalign(4096)` + `pread` through
+FFI. `direct` had 0 errors on every pass and a non-zero checksum.
+
+| Mode | Block | Workers | Pass 0 | Pass 1 |
+|---|---:|---:|---:|---:|
+| safe | 1 MiB | 1 | 85 MB/s | 5005 MB/s |
+| safe | 1 MiB | 8 | 9692 MB/s | 9657 MB/s |
+| safe | 600 KiB | 8 | 13244 MB/s | 15135 MB/s |
+| safe | 2 MiB | 8 | 254 MB/s | 6316 MB/s |
+| direct | 1 MiB | 1 | 250 MB/s | 242 MB/s |
+| direct | 1 MiB | 8 | 301 MB/s | 297 MB/s |
+| direct | 600 KiB | 8 | 311 MB/s | 305 MB/s |
+| direct | 2 MiB | 8 | 288 MB/s | 283 MB/s |
+
+The safe API is fast when pages are in cache (6 - 15 GB/s) but its first
+pass over uncached data drops to 85 MB/s (1 worker) or 254 MB/s (8 workers,
+partly warm). The 8-worker 1 MiB and 600 KiB runs reused pages warmed by
+earlier runs, so treat them as warm-cache numbers. `O_DIRECT` bypasses the
+page cache and stays at 242 - 311 MB/s, close to the SATA SSD limit; it does
+not get faster with cache reuse. For the pager, the safe API is enough when
+cache hit rate is high; `O_DIRECT` matters only to control cache pollution.
+
+### 9.5 How much unsafe the O_DIRECT path needed
+
+Code: `blood/direct/src/pread_direct.blood` (178 lines) vs
+`blood/src/ptest.blood` (117 lines) for the safe version.
+
+- One separate package (`bld`) with its own `entry` and `ffi` block, plus a
+  `workspace.blood` at the workspace root.
+- 5 FFI symbols: `open`, `close`, `pread`, `posix_memalign`, `free`.
+- 1 `provide { std.Unsafe }` root in `main`; 1 helper function with
+  `needs { std.Unsafe }` (`run_pass_counted`).
+- 2 `from_raw` conversions per worker buffer (`MutPtr.from_raw` to read,
+  `Ptr.from_raw` to free); 1 raw byte read (`read_at(0)`) for the checksum.
+  No pointer arithmetic and no data parsing through raw pointers.
+- Hard-coded Linux x86-64 `O_DIRECT | O_CLOEXEC` (0x84000). Alignment of
+  buffer, offset and length to 4096 is the caller's job; a bad value fails
+  the `pread` and is counted as an error.
+- The worker closure cannot hold `std.Unsafe` (it is not `Shareable` and
+  `provide { std.Unsafe }` is refused inside closures). So all aligned
+  buffers are allocated and freed outside `run_workers`, and workers get
+  plain copied `MutPtr<u8>` handles in a fixed array.
+- Extra complexity: a second package and workspace file, Arena lifetime
+  around `CStr.from_str` + `open`, and FFI declarations. The core read loop
+  is still simple; the unsafe surface is about 10 lines.
+
+### 9.6 Safe-API gaps found
+
+Each item is a place where the safe API stopped the pager path and the exact
+function or primitive that was missing:
+
+1. **No `O_DIRECT` open mode.** `std.sys.OpenHow` has `Read`, `Write`,
+   `ReadWrite`, `Create*`, `Append`, etc., but no `Direct`/`O_DIRECT`
+   variant. Needed: `OpenHow.Direct` or `std.sys.Fs.open_direct(path)`.
+2. **No aligned allocation.** `std.mem` has no public
+   `aligned_alloc(align, size)` or reusable 64 B / 4096 B aligned buffer type
+   (only 16 B for some types and `@align(N)` on struct fields). Needed:
+   `std.mem.aligned_alloc` returning an owned buffer that can be freed and
+   reused, with a stable address.
+3. **No pread into an aligned/borrowed buffer.**
+   `std.sys.Fs.read_at(fd, at, len, mut Bytes)` copies into a `Bytes` value
+   (heap allocation, no alignment control), and `std.os.Fd.pread(fd, mut
+   buf: [u8], offset)` needs `std.os.Libc` and a slice. Needed:
+   `std.sys.Fs.pread_into(fd, at, mut buf)` for an aligned buffer or raw
+   slice, without going through `Bytes`.
+4. **No safe raw-pointer to slice view.** `std.ffi` exposes byte-wise
+   `Ptr.read/write`, but no way to wrap an aligned block as `[u8]` or `Bytes`
+   (no `std.mem.slice_from_raw_parts`, `MutPtr.as_slice`, or owned
+   `AlignedBuf`). Without it, a `posix_memalign` buffer cannot be passed to
+   safe code or sliced.
+5. **Unsafe cannot cross into workers.** `std.Unsafe` is not `Shareable` and
+   `provide { std.Unsafe }` inside a closure is refused. Workers cannot
+   allocate or wrap their own aligned buffers; allocation must happen before
+   the task spawn and handles passed as plain data. Needed: an aligned buffer
+   type that is `Shareable`/sendable, or `std.mem` pool support with
+   alignment.
+6. **No writable/anonymous mmap, `mlock`, or `madvise` control.** Public
+   memory mapping is read-only (`std.sys.Fs.mmap_ro_os`), and the only cache
+   hint is `std.sys.advise_file`. There is no public
+   `std.sys.Fs.mmap_rw`, `std.os.mlock`/`munlock`, or per-range
+   `madvise(MADV_DONTNEED/WILLNEED)` for pager slots. Needed: writable mapping
+   for a scratch arena, page pinning for the dense path, and explicit
+   page-cache control per expert slot.
+7. **Build/entry friction (not a safety hole).** A local package with `ffi`
+   may provide `std.Unsafe` only in its declared manifest `entry` root, so a
+   package with several test programs needs either several packages or a
+   `workspace.blood` member to make each program root. In this work,
+   `bl.pread.main` was refused as "expected exactly one build entry"; moving
+   the file/namespace to `ptest.blood` / `bl.ptest` fixed it. Also a
+   `CStr` made inside `provide { std.mem.Arena }` must be used before that
+   block ends (our first `open(O_DIRECT)` failed with a dead path until the
+   `open` call moved inside the Arena block).

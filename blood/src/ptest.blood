@@ -1,0 +1,117 @@
+/// Parallel pread throughput test, safe API only.
+///
+/// Opens a model file with `std.sys.Fs.open`, then uses
+/// `std.tasks.run_workers` (8 threads) and `std.sys.Fs.read_at` (pread into a
+/// reusable `Bytes` buffer) on expert-sized blocks of 0.6 to 2 MiB.
+///
+/// Usage: pread_test MODEL BLOCKSIZE WORKERS NBLOCKS PASSES
+namespace bl.ptest
+
+fn err_line(msg: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("pread_test: $msg")
+    1u8
+}
+
+/// Deterministic 4 KiB-aligned pseudo-random offset for block `i`.
+fn block_off(i: u64, nblocks: u64, blocksize: u64, size: u64) -> u64 {
+    let span: u64 = size - blocksize
+    let slots: u64 = span / 4096u64
+    if slots == 0u64 { return 0u64 }
+    let raw: u64 = (i * 7919u64 + 104729u64) % slots
+    let _ = nblocks
+    raw * 4096u64
+}
+
+pub fn main() -> u8 {
+  provide { std.sys.SystemFs, std.sys.SystemEnv, std.sys.SystemStdio, std.tasks.Tasks = std.tasks.PoolTasks } {
+    let args: Vec<str> = std.os.args()
+    if args.len() != 5u64 {
+        std.sys.Stdio.eprintln("usage: pread_test MODEL BLOCKSIZE WORKERS NBLOCKS PASSES")
+        return 2u8
+    }
+    let model: str = args[0]
+    let blocksize: u64 = std.num.parse_u64(args[1]) ?? 0u64
+    let workers: u64 = std.num.parse_u64(args[2]) ?? 0u64
+    let nblocks: u64 = std.num.parse_u64(args[3]) ?? 0u64
+    let passes: u64 = std.num.parse_u64(args[4]) ?? 0u64
+    if blocksize < 4096u64 || blocksize % 4096u64 != 0u64 || workers == 0u64 || nblocks == 0u64 || passes == 0u64 {
+        return err_line("blocksize must be a multiple of 4096; workers, nblocks, passes > 0")
+    }
+    let fd_opt: Option<std.os.Fd> = try {
+        .Some(std.sys.Fs.open(model, std.sys.OpenHow.Read)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let fd: std.os.Fd = match move fd_opt {
+        .Some(v) => v,
+        .None => return err_line("cannot open model file"),
+    }
+    defer {
+        let _ = try { std.sys.Fs.close(fd)?; true } catch { std.sys.IoError { .. } => false }
+        ()
+    }
+    let size_opt: Option<u64> = try {
+        .Some(std.sys.Fs.size(fd)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let size: u64 = match size_opt {
+        .Some(v) => v,
+        .None => return err_line("cannot stat model file"),
+    }
+    if blocksize > size {
+        return err_line("blocksize larger than file")
+    }
+    let total: u64 = nblocks * blocksize
+    let out: str = "mode: safe_api\n"
+    out.push("blocksize: ")
+    out.push_u64(blocksize)
+    out.push("\nworkers: ")
+    out.push_u64(workers)
+    out.push("\nnblocks: ")
+    out.push_u64(nblocks)
+    out.push("\ntotal_bytes: ")
+    out.push_u64(total)
+    out.push("\n")
+    for pass_i in 0..passes {
+        let t0: u64 = std.perf.now_ns()
+        let got_vec: Vec<u64> = std.tasks.run_workers<u64>(workers, |w: u64| -> u64 {
+            let buf: std.bytes.Bytes = std.bytes.Bytes.with_capacity(blocksize)
+            let got: u64 = 0u64
+            for k in 0..nblocks {
+                if k % workers != w { continue }
+                let off: u64 = block_off(k, nblocks, blocksize, size)
+                buf.clear()
+                let n: u64 = try {
+                    std.sys.Fs.read_at(fd, off, blocksize, mut buf)?
+                } catch {
+                    std.sys.IoError { .. } => 0u64,
+                }
+                got += n
+            }
+            got
+        })
+        let t1: u64 = std.perf.now_ns()
+        let sum: u64 = 0u64
+        for v in got_vec { sum += v }
+        let elapsed: u64 = t1 - t0
+        let ms: f64 = elapsed.to_f64() / 1_000_000.0f64
+        let mbs: f64 = (sum.to_f64() / 1_000_000.0f64) / (elapsed.to_f64() / 1_000_000_000.0f64)
+        out.push("pass ")
+        out.push_u64(pass_i)
+        out.push(": bytes=")
+        out.push_u64(sum)
+        out.push(" ms=")
+        out.push("$ms")
+        out.push(" mb_per_s=")
+        out.push("$mbs")
+        out.push("\n")
+    }
+    try {
+        std.sys.Stdio.write_out(out)?
+        0u8
+    } catch {
+        std.sys.IoError { .. } => err_line("stdout write failed"),
+    }
+  }
+}

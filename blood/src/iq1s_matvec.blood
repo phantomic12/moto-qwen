@@ -1,0 +1,199 @@
+/// IQ1_S x q8_K matvec in safe Blood using `std.simd`.
+///
+/// Same data layout as llama.cpp:
+///   block_iq1_s = 50 bytes: fp16 d, u8 qs[32], u16 qh[8]
+///   block_q8_K  = 292 bytes: f32 d, i8 qs[256], i16 bsums[16]
+/// Math matches `ggml_vec_dot_iq1_s_q8_K_generic`; the 32-element grid dot
+/// uses `std.simd.i8x32.sdot` over a 32-lane vector of decoded grid values.
+///
+/// Usage: iq1s_matvec MODEL OFFSET ROWS BLOCKS Q8FILE REFYFILE
+namespace bl.iq1s
+
+const IQ1S_BLOCK_BYTES: u64 = 50u64
+const Q8K_BLOCK_BYTES: u64 = 292u64
+const IQ1S_DELTA: f32 = 0.125f32
+
+/// Dot one row (blocks * 256 columns) of IQ1_S weights with the q8_K vector.
+pub fn dot_row(iq: [u8], q8: [u8], row_off: u64, blocks: u64) -> f32 {
+    let sumf: f32 = 0.0f32
+    for bi in 0..blocks {
+        let blk: u64 = row_off + bi * IQ1S_BLOCK_BYTES
+        let q8b: u64 = bi * Q8K_BLOCK_BYTES
+        let d: f32 = std.f16.from_bits(std.bytes.load_u16_le(iq, blk)).to_f32()
+        let qd: f32 = std.f32.from_bits(std.bytes.load_u32_le(q8, q8b))
+        let qs_off: u64 = blk + 2u64
+        let qh_off: u64 = blk + 34u64
+        let q8qs_off: u64 = q8b + 4u64
+        let bsums_off: u64 = q8b + 260u64
+        let sumi: i32 = 0i32
+        let sumi1: i32 = 0i32
+        for ib in 0..8u64 {
+            let qh: u32 = std.bytes.load_u16_le(iq, qh_off + 2u64 * ib).to_u32()
+            let ls: i32 = (2u32 * ((qh >> 12u32) & 7u32) + 1u32).to_i32()
+            let delta: i32 = if (qh & 0x8000u32) != 0u32 { -1i32 } else { 1i32 }
+            let w: [i8; 32] = [0i8; 32]
+            for l in 0..4u64 {
+                let qbyte: u32 = iq[qs_off + 4u64 * ib + l].to_u32()
+                let idx: u64 = (qbyte | (((qh >> (3u32 * l.to_u32())) & 7u32) << 8u32)).to_u64()
+                let g: u64 = GRID[idx]
+                for j in 0..8u64 {
+                    w[l * 8u64 + j] = ((g >> (8u64 * j)) & 0xFFu64).to_i8()
+                }
+            }
+            let wv = std.simd.i8x32.from_array(w)
+            let qv = std.simd.i8x32.load(q8, q8qs_off + ib * 32u64)
+            let pr = std.simd.i8x32.sdot(std.simd.i32x8.splat(0i32), wv, qv)
+            let lsum: i32 = std.simd.i32x8.reduce_add(pr)
+            sumi += ls * lsum
+            let bs0: i32 = std.bytes.load_u16_le(q8, bsums_off + 4u64 * ib).to_i16().to_i32()
+            let bs1: i32 = std.bytes.load_u16_le(q8, bsums_off + 4u64 * ib + 2u64).to_i16().to_i32()
+            sumi1 += ls * delta * (bs0 + bs1)
+        }
+        sumf += d * qd * (sumi.to_f32() + IQ1S_DELTA * sumi1.to_f32())
+    }
+    sumf
+}
+
+/// Whole matrix matvec: `rows` rows, each `blocks` blocks.
+pub fn matvec(iq: [u8], q8: [u8], rows: u64, blocks: u64, mut y: [f32]) {
+    let row_bytes: u64 = blocks * IQ1S_BLOCK_BYTES
+    for r in 0..rows {
+        y[r] = dot_row(iq, q8, r * row_bytes, blocks)
+    }
+}
+
+fn main_err(msg: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("iq1s_matvec: $msg")
+    1u8
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args: Vec<str> = std.os.args()
+    if args.len() != 6u64 {
+        std.sys.Stdio.eprintln("usage: iq1s_matvec MODEL OFFSET ROWS BLOCKS Q8FILE REFYFILE")
+        return 2u8
+    }
+    let model_path: str = args[0]
+    let offset: u64 = std.num.parse_u64(args[1]) ?? 0u64
+    let rows: u64 = std.num.parse_u64(args[2]) ?? 0u64
+    let blocks: u64 = std.num.parse_u64(args[3]) ?? 0u64
+    let q8_path: str = args[4]
+    let ref_path: str = args[5]
+    if rows == 0u64 || blocks == 0u64 {
+        return main_err("rows and blocks must be > 0")
+    }
+    let row_bytes: u64 = blocks * IQ1S_BLOCK_BYTES
+    let need: u64 = rows * row_bytes
+    let map_opt: Option<std.ReadMap> = try {
+        .Some(std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(model_path))?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let map: std.ReadMap = match move map_opt {
+        .Some(m) => move m,
+        .None => return main_err("cannot map model file"),
+    }
+    defer {
+        let _ = try { std.ReadMap.close(move map)?; true } catch { std.os.Errno { .. } => false }
+        ()
+    }
+    let all: [u8] = std.ReadMap.view_of(map)
+    if offset > all.len || need > all.len - offset {
+        return main_err("slice outside file")
+    }
+    let iq: [u8] = all[offset..offset + need]
+    let q8_opt: Option<Vec<u8>> = try {
+        .Some(std.sys.Fs.read_os(std.path.OsPath.from_str(q8_path))?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let q8_vec: Vec<u8> = match move q8_opt {
+        .Some(v) => move v,
+        .None => return main_err("cannot read q8 file"),
+    }
+    let q8: [u8] = q8_vec.view_of()
+    if q8.len != blocks * Q8K_BLOCK_BYTES {
+        return main_err("q8 file has wrong size")
+    }
+    let ref_opt: Option<Vec<u8>> = try {
+        .Some(std.sys.Fs.read_os(std.path.OsPath.from_str(ref_path))?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let ref_vec: Vec<u8> = match move ref_opt {
+        .Some(v) => move v,
+        .None => return main_err("cannot read ref file"),
+    }
+    let refb: [u8] = ref_vec.view_of()
+    if refb.len != rows * 4u64 {
+        return main_err("ref file has wrong size")
+    }
+    let y: [f32; 4096] = [0.0f32; 4096]
+    if rows > 4096u64 {
+        return main_err("rows > 4096 not supported by this fixed buffer")
+    }
+    // Warm up, then time a fixed number of full matvec passes.
+    matvec(iq, q8, rows, blocks, mut y)
+    let iters: u64 = 50u64
+    let t0: u64 = std.perf.now_ns()
+    for _k in 0..iters {
+        matvec(iq, q8, rows, blocks, mut y)
+    }
+    let t1: u64 = std.perf.now_ns()
+    let elapsed_ns: u64 = t1 - t0
+    // Compare with the reference float output.
+    let max_err: f32 = 0.0f32
+    let max_ref: f32 = 0.0f32
+    let sq_err: f64 = 0.0f64
+    let sq_ref: f64 = 0.0f64
+    for r in 0..rows {
+        let rv: f32 = std.f32.from_bits(std.bytes.load_u32_le(refb, r * 4u64))
+        let dv: f32 = std.f32.abs(y[r] - rv)
+        if dv > max_err { max_err = dv }
+        let ar: f32 = std.f32.abs(rv)
+        if ar > max_ref { max_ref = ar }
+        sq_err += dv.to_f64() * dv.to_f64()
+        sq_ref += rv.to_f64() * rv.to_f64()
+    }
+    let rms_rel: f64 = (sq_err / (sq_ref + 1e-30f64)).sqrt()
+    let ns_per: u64 = elapsed_ns / iters
+    let out: str = "rows: "
+    out.push_u64(rows)
+    out.push(" blocks: ")
+    out.push_u64(blocks)
+    out.push(" cols: ")
+    out.push_u64(blocks * 256u64)
+    out.push("\nbytes: ")
+    out.push_u64(need)
+    out.push("\nns_per_matvec: ")
+    out.push_u64(ns_per)
+    out.push("\nms_per_matvec: ")
+    let ms: f64 = ns_per.to_f64() / 1_000_000.0f64
+    out.push("$ms")
+    out.push("\ngb_per_s: ")
+    let gbs: f64 = (need.to_f64() / 1_000_000_000.0f64) / (ns_per.to_f64() / 1_000_000_000.0f64)
+    out.push("$gbs")
+    out.push("\ny0: ")
+    out.push("${y[0]}")
+    out.push("\nref0: ")
+    let ref0: f32 = std.f32.from_bits(std.bytes.load_u32_le(refb, 0u64))
+    out.push("$ref0")
+    out.push("\ny1: ")
+    out.push("${y[1]}")
+    out.push("\nref1: ")
+    let ref1: f32 = std.f32.from_bits(std.bytes.load_u32_le(refb, 4u64))
+    out.push("$ref1")
+    out.push("\nmax_abs_err: ")
+    out.push("$max_err")
+    out.push("\nmax_abs_ref: ")
+    out.push("$max_ref")
+    out.push("\nrms_rel: ")
+    out.push("$rms_rel")
+    out.push("\n")
+    try {
+        std.sys.Stdio.write_out(out)?
+        0u8
+    } catch {
+        std.sys.IoError { .. } => main_err("stdout write failed"),
+    }
+}

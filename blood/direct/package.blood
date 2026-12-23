@@ -1,0 +1,17 @@
+/// Separate local FFI package for the O_DIRECT + aligned-buffer test.
+/// A local package that declares `ffi` and `entry` may provide `std.Unsafe`
+/// in its program root.
+Package {
+    name: "bld"
+    src: "src"
+    entry: "bld.direct.main"
+    ffi: Ffi {
+        symbols: [
+            "open",
+            "close",
+            "pread",
+            "posix_memalign",
+            "free",
+        ]
+    }
+}
