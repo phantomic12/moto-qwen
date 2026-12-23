@@ -1,0 +1,98 @@
+{
+  "url": "http://10.95.63.115:8000/",
+  "prompt": "In two short sentences, greet someone using a local AI on a phone.",
+  "reply": "Hey there! Your phone's got a brain now — hope it's a good one.",
+  "done": true,
+  "viewport": {
+    "w": 390,
+    "h": 844,
+    "dpr": 1
+  },
+  "page_title": "rtwo local AI",
+  "status_text": "model ready",
+  "stream_snapshots": [
+    {
+      "t_ms": 3600,
+      "chars": 3,
+      "text": "Hey"
+    },
+    {
+      "t_ms": 3800,
+      "chars": 9,
+      "text": "Hey there"
+    },
+    {
+      "t_ms": 4000,
+      "chars": 10,
+      "text": "Hey there!"
+    },
+    {
+      "t_ms": 4200,
+      "chars": 15,
+      "text": "Hey there! Your"
+    },
+    {
+      "t_ms": 4400,
+      "chars": 21,
+      "text": "Hey there! Your phone"
+    },
+    {
+      "t_ms": 4600,
+      "chars": 23,
+      "text": "Hey there! Your phone's"
+    },
+    {
+      "t_ms": 4800,
+      "chars": 27,
+      "text": "Hey there! Your phone's got"
+    },
+    {
+      "t_ms": 5000,
+      "chars": 35,
+      "text": "Hey there! Your phone's got a brain"
+    },
+    {
+      "t_ms": 5200,
+      "chars": 39,
+      "text": "Hey there! Your phone's got a brain now"
+    },
+    {
+      "t_ms": 5400,
+      "chars": 41,
+      "text": "Hey there! Your phone's got a brain now —"
+    },
+    {
+      "t_ms": 5600,
+      "chars": 46,
+      "text": "Hey there! Your phone's got a brain now — hope"
+    },
+    {
+      "t_ms": 5800,
+      "chars": 49,
+      "text": "Hey there! Your phone's got a brain now — hope it"
+    },
+    {
+      "t_ms": 6000,
+      "chars": 53,
+      "text": "Hey there! Your phone's got a brain now — hope it's a"
+    },
+    {
+      "t_ms": 6200,
+      "chars": 58,
+      "text": "Hey there! Your phone's got a brain now — hope it's a good"
+    },
+    {
+      "t_ms": 6400,
+      "chars": 63,
+      "text": "Hey there! Your phone's got a brain now — hope it's a good one."
+    }
+  ],
+  "requests": [
+    "http://10.95.63.115:8000/",
+    "http://10.95.63.115:8000/api/status",
+    "http://10.95.63.115:8000/api/chat",
+    "http://10.95.63.115:8000/api/status"
+  ],
+  "screenshot": "chat-390-reboot3.png",
+  "final_text": "Chat runs on the phone. The first reply after boot can be slow.\nIn two short sentences, greet someone using a local AI on a phone.\nHey there! Your phone's got a brain now — hope it's a good one."
+}

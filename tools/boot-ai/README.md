@@ -25,6 +25,9 @@ with Qwen4-35B-A3B UD-IQ1_S and the expert pager (`docs/qwen4-35b-phone.md`).
 | `proof/chat-390.png` | Screenshot of the page at 390x844 after a real streamed reply. |
 | `proof/browser-result.json` | Viewport, requests, stream snapshots, reply text. |
 | `proof/phone-run.txt` | Real phone run: manual test, hotspot test, reboot timings, replies. |
+| `proof/reboots.txt` | Three repeat cold reboots: timings, hotspot IP, reply, MemAvailable, LMK. |
+| `proof/chat-390-reboot1.png` ... `-3.png` | Phone screenshot at 390x844 after each repeat reboot. |
+| `proof/browser-result-reboot1.json` ... `-3.json` | Browser results for the three repeat reboots. |
 | `proof/chat-390-phone.png` | Phone screenshot at 390x844 over USB forward (ctx 4096 test). |
 | `proof/browser-result-phone.json` | Phone run browser result (ctx 4096 test). |
 | `proof/chat-390-hotspot.png` | Phone screenshot at 390x844 over the hotspot after a real reboot (ctx 16384). |
@@ -139,13 +142,43 @@ Full details in `proof/phone-run.txt`.
     tokens at 6.05 t/s; browser roundtrip 7.9 s. MemAvailable after reply
     1,009,856 KiB; no LMK kill in logcat.
 
+### 2.2 Three repeat cold reboots (2026-12-23)
+
+`--no-reasoning-preserve` was added to the model args; the old "may use more
+reasoning tokens" warning is gone (the server logs one info line: "consider
+enabling it via --reasoning-preserve"). Each reboot used `adb reboot` over USB
+adb, with the final config (`LLAMA_CTX=16384`, hotspot `rtwo-ai`, `AGENT_SSH=0`,
+`ENABLE_ADB_TCP=1`). Each row: reboot to `/api/status=ready` over USB, hotspot
+check, laptop join (gateway read from the laptop), headless Chrome reply at
+390x844 over the hotspot, then MemAvailable and LMK kills after the reply.
+Full facts: `proof/reboots.txt`.
+
+| Reboot | boot_completed | Serving ready | Hotspot | Hotspot IP = laptop gateway | Reply | MemAvailable after | LMK kills | Gen |
+|---|---:|---:|---|---|---|---:|---:|---:|
+| 1 | 36 s | 54 s | up (rc=0) | 10.224.172.13 | real, 63 chars | 944,764 KiB | 0 | 6.84 t/s |
+| 2 | 36 s | 55 s | up (rc=0) | 10.168.246.219 | real, 63 chars | 938,288 KiB | 0 | 6.15 t/s |
+| 3 | 36 s | 55 s | up (rc=0) | 10.95.63.115 | real, 63 chars | 833,820 KiB | 0 | 5.90 t/s |
+
+Prompt each time: "In two short sentences, greet someone using a local AI on a
+phone." Reply each time: `Hey there! Your phone's got a brain now — hope it's a
+good one.` Screenshots: `proof/chat-390-reboot{1,2,3}.png`. Browser round trip
+7-8 s. `started.log` each time: `model_alive=1 proxy_alive=1 agent_alive=0`,
+`oom_score_adj=-1000`, cmdline has `--reasoning off --no-reasoning-preserve`,
+server `n_ctx_slot=16384`. /healthz `ok`, /api/status `ready`, / 9188 bytes.
+
+**Laptop note:** on reboot 3 the first `netsh wlan connect` got a stale default
+gateway (the reboot-2 IP) and curls timed out. Re-running
+`netsh wlan connect name=rtwo-ai ssid=rtwo-ai` gave the correct gateway and the
+page answered. Retry the join or re-read the gateway; this was a Windows
+association issue, not a phone failure.
+
 **Still open / notes:**
 
-- Only one cold reboot was measured so far; repeat a few to trust it.
-- The laptop was joined to `rtwo-ai` only for the test. The phone keeps
+- The hook fail-safe is covered by the stub tests (missing model binary or
+  model file: proxy and hotspot still start, exit 0), not by breaking the real
+  phone on purpose.
+- The laptop was joined to `rtwo-ai` only for the tests. The phone keeps
   serving on its Wi-Fi LAN address too (`192.168.1.147:8000` in this run).
-- `--reasoning off` is passed, but llama-server still warns that reasoning
-  preserving is on by default (`--no-reasoning-preserve` turns it off).
 - The earlier host test with the small Qwen3 model (`proof/transcript.txt`)
   is still valid for the proxy code path.
 
@@ -191,7 +224,7 @@ Order at boot:
    `llama-server-pager` with `--load-mode mmap --lazy-mode on
    -ot per_layer_token_embd=CPU --perf --metrics -c 16384 -ctk q4_0 -ctv q4_0
    -t 4 -ngl 0 --fit off --no-mmproj --no-warmup --reasoning off
-   --host 127.0.0.1 --port 8080 -np 1 --no-webui --seed 1 --temp 0
+   --no-reasoning-preserve --host 127.0.0.1 --port 8080 -np 1 --no-webui --seed 1 --temp 0
    --cache-ram 0 --no-cache-idle-slots`, and set `oom_score_adj=-1000`.
    Use `LLAMA_CTX=4096` for a first manual test if you want headroom; the
    final config uses `16384` (the safe full-context limit from the phone KV

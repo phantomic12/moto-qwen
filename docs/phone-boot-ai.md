@@ -420,11 +420,22 @@ after the reply, no LMK kill). The hotspot subnet changes per start, so use
 the laptop's default gateway as the phone IP. Details:
 `tools/boot-ai/README.md` section 2.1 and `tools/boot-ai/proof/phone-run.txt`.
 
-**Main risk:** memory and repeatability. The model needs most of free RAM, and
-only one cold reboot was measured so far. Keep `oom_score_adj=-1000`, keep
-`LLAMA_CTX=16384` or lower, watch `MemAvailable` and thermal, and repeat cold
-reboots before trusting it. `--reasoning off` is passed, but llama-server still
-warns reasoning preserving is on by default (`--no-reasoning-preserve`).
+**Three repeat cold reboots (2026-12-23):** all three passed over USB adb.
+`adb reboot` -> `/api/status=ready` took 54 s, 55 s, 55 s; the hotspot came up
+each time (`cmd wifi start-softap` rc=0); the laptop read a different gateway
+each boot (10.224.172.13, 10.168.246.219, 10.95.63.115) and got a real 63-char
+reply; `MemAvailable` after the reply was 944,764 / 938,288 / 833,820 KiB; LMK
+kills 0 each time; gen 6.84 / 6.15 / 5.90 t/s. `--reasoning off
+--no-reasoning-preserve` is passed, so reasoning is fully off and the old
+warning is gone. Full table: `tools/boot-ai/README.md` section 2.2 and
+`tools/boot-ai/proof/reboots.txt`.
+
+**Main risk:** memory and laptop Wi-Fi timing. The model needs most of free
+RAM, and `MemAvailable` after a reply fell from about 0.9 GiB to about 0.8 GiB
+over the three reboots. Keep `oom_score_adj=-1000`, keep `LLAMA_CTX=16384` or
+lower, and watch `MemAvailable` and thermal. On the third reboot the laptop's
+first Wi-Fi join got a stale default gateway; a retry with the explicit SSID
+fixed it.
 
 **Laptop connection (verified):** the laptop joins the phone's Wi-Fi hotspot
 `rtwo-ai` (password `rtwo-qwen4-ai`), finds the phone's address as its own

@@ -165,7 +165,7 @@ start_model() {
     --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU \
     --perf --metrics \
     -c "$LLAMA_CTX" -ctk "$LLAMA_CTK" -ctv "$LLAMA_CTV" -t "$LLAMA_THREADS" -ngl 0 --fit off \
-    --no-mmproj --no-warmup --reasoning off \
+    --no-mmproj --no-warmup --reasoning off --no-reasoning-preserve \
     --host "$LLAMA_HOST" --port "$LLAMA_PORT" -np 1 --no-webui \
     --seed 1 --temp 0 --cache-ram 0 --no-cache-idle-slots
   if [ -n "$API_KEY" ]; then

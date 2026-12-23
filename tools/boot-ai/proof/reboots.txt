@@ -1,0 +1,44 @@
+boot-ai repeat cold reboots - 2026-12-23
+Phone: rtwo ZY22JH55BV, Android 16, Magisk 31100, no screen.
+Host: Fedora over USB adb. Laptop: Windows PC (Intel AX211) joining hotspot rtwo-ai.
+Final config: LLAMA_CTX=16384, -ctk q4_0 -ctv q4_0, KV paged env, 2500 MB LRU,
+--reasoning off --no-reasoning-preserve, hotspot rtwo-ai / rtwo-qwen4-ai,
+PROXY_TOKEN= empty, AGENT_SSH=0, ENABLE_ADB_TCP=1, START_DELAY=12.
+All three reboots used `adb reboot` over USB adb.
+
+| # | Reboot at | boot_completed | script done | serving ready | Hotspot | Hotspot IP / laptop gateway | Reply | MemAvailable after | LMK kills | Gen |
+|---|---|---|---:|---:|---:|---|---|---|---:|---:|---:|
+| 1 | 02:54:27 | 36 s | 54 s | 54 s | up (rc=0) | 10.224.172.13 | real, 63 chars | 944,764 KiB | 0 | 6.84 t/s |
+| 2 | 02:55:42 | 36 s | 55 s | 55 s | up (rc=0) | 10.168.246.219 | real, 63 chars | 938,288 KiB | 0 | 6.15 t/s |
+| 3 | 02:56:57 | 36 s | 55 s | 55 s | up (rc=0) | 10.95.63.115 | real, 63 chars | 833,820 KiB | 0 | 5.90 t/s |
+
+Prompt used each time (headless Chrome, 390x844, over the hotspot):
+"In two short sentences, greet someone using a local AI on a phone."
+Reply each time: "Hey there! Your phone's got a brain now — hope it's a good one."
+Screenshots: proof/chat-390-reboot1.png, chat-390-reboot2.png, chat-390-reboot3.png
+Browser results: proof/browser-result-reboot1.json, -2.json, -3.json
+
+Per-reboot facts:
+- Reboot 1: /healthz ok, /api/status ready, / 9188 bytes. Model pid 6728 proxy 6752.
+  oom_score_adj=-1000; cmdline has --reasoning off --no-reasoning-preserve;
+  server n_ctx_slot=16384; no reasoning warning (info line: "consider enabling it
+  via --reasoning-preserve"). Server prompt 11.19 t/s, gen 6.84 t/s, total 6.02 s.
+  Browser round trip 7 s. started.log model_alive=1 proxy_alive=1 agent_alive=0.
+- Reboot 2: /healthz ok, /api/status ready, / 9188 bytes. Model pid 6734 proxy 6758.
+  Same checks pass. Server prompt 11.47 t/s, gen 6.15 t/s, total 6.24 s.
+  Browser round trip 8 s.
+- Reboot 3: /healthz ok, /api/status ready, / 9188 bytes. Model pid 6796 proxy 6820.
+  Same checks pass. Server prompt 10.37 t/s, gen 5.90 t/s, total 6.72 s.
+  Browser round trip 8 s. First laptop join attempt right after boot got a stale
+  default gateway (10.168.246.219, the reboot-2 IP) and all curls timed out;
+  a re-join with `netsh wlan connect name=rtwo-ai ssid=rtwo-ai` got the correct
+  gateway 10.95.63.115 and the page answered. This is a Windows association
+  retry issue, not a phone failure.
+
+Final state after reboot 3:
+- /data/adb/service.d/91-boot-ai.sh installed (755), 99-tuning.sh kept.
+- model pid 6796 (oom_score_adj=-1000), proxy pid 6820, both alive.
+- /healthz ok, /api/status ready over USB forward.
+- hotspot rtwo-ai up on wlan2 10.95.63.115/24, adb TCP port 5555 on.
+- config: PROXY_TOKEN empty, AGENT_SSH=0, ENABLE_ADB_TCP=1.
+- Laptop disconnected from rtwo-ai after the test.
