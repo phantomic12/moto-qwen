@@ -61,12 +61,14 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     for i in 0..cols { x[i] = std.f32.from_bits(std.bytes.load_u32_le(xb, i * 4u64)) }
     let y: [f32; 4096] = [0.0f32; 4096]
     let q16: [i16; 6144] = [0i16; 6144]
+    let q8a: [i8; 6144] = [0i8; 6144]
+    let qsum: [f32; 256] = [0.0f32; 256]
     let qd: [f32; 256] = [0.0f32; 256]
     let qsx: [f32; 256] = [0.0f32; 256]
     let bs16: [i16; 400] = [0i16; 400]
     if kind == "q4_0" {
-        bl.kern.quant_q8_0(x, cols, mut qd, mut q16)
-        bl.kern.matvec_q4_0(all, abs_off, rows, cols / 32u64, q16, qd, mut y)
+        bl.kern.quant_q8_0(x, cols, mut qd, mut q8a, mut qsum)
+        bl.kern.matvec_q4_0(all, abs_off, rows, cols / 32u64, q8a, qd, qsum, mut y)
     } else if kind == "q4_1" {
         bl.kern.quant_q8_1(x, cols, mut qd, mut qsx, mut q16)
         bl.kern.matvec_q4_1(all, abs_off, rows, cols / 32u64, q16, qd, qsx, mut y)
@@ -78,7 +80,8 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         bl.kern.matvec_q3_k(all, abs_off, rows, cols / 256u64, q16, qd, bs16, mut y)
     } else if kind == "q6_k" {
         bl.kern.quant_q8_k(x, cols, mut qd, mut q16, mut bs16)
-        bl.kern.matvec_q6_k(all, abs_off, rows, cols / 256u64, q16, qd, bs16, mut y)
+        for i in 0..cols { q8a[i] = q16[i].to_i8() }
+        bl.kern.matvec_q6_k(all, abs_off, rows, cols / 256u64, q8a, qd, bs16, mut y)
     } else {
         return err("kind must be q4_0 q4_1 q2_k q3_k q6_k")
     }

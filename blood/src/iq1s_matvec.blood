@@ -12,17 +12,21 @@ const IQ1S_BLOCK_BYTES: u64 = 50u64
 const Q8K_BLOCK_BYTES: u64 = 292u64
 const IQ1S_DELTA: f32 = 0.125f32
 
-/// One 32-value IQ1_S ib: build the weights with two f64x2 grid pairs, then
-/// VPMADDWD with pre-widened q8, scaled by ls.
+/// One 32-value IQ1_S ib: build the weights with two f64x2 grid pairs, add
+/// one to turn {-1,0,1} into unsigned {0,1,2}, then `u8x32.maddubs` with the
+/// i8 q8 activations and `i16x16.madd` with the ls scale.
 @inline(always) @overflow(wrap)
-fn ib_madd_f64(
+fn ib_maddubs(
     blkq: [u8],
     qs: [u8],
     qh: [u8],
-    q16blk: [i16],
+    q8i: [i8],
+    q8base: u64,
     bsblk: [i32],
     ib: u64,
-) -> (simd<i32, 8>, i32) {
+    mut wbuf: [u8; 32],
+    ones: simd<u8, 32>,
+) -> (simd<i32, 8>, i32, i32) {
     let qh0: u32 = std.bytes.load_u16_le(qh, 2u64 * ib).to_u32()
     let ls: i32 = (2u32 * ((qh0 >> 12u32) & 7u32) + 1u32).to_i32()
     let delta: i32 = if (qh0 & 0x8000u32) != 0u32 { -1i32 } else { 1i32 }
@@ -31,34 +35,29 @@ fn ib_madd_f64(
     let idx1: u64 = (((qs4 >> 8u32) & 0xFFu32) | ((qh0 << 5u32) & 0x700u32)).to_u64()
     let g0: u64 = GRID[idx0]
     let g1: u64 = GRID[idx1]
-    let wbuf_a: [u8; 16] = [0u8; 16]
     let va = std.simd.f64x2.from_array([std.f64.from_bits(g0), std.f64.from_bits(g1)])
-    std.simd.f64x2.store(va, mut wbuf_a, 0u64)
+    std.simd.f64x2.store(va, mut wbuf, 0u64)
     let idx2: u64 = (((qs4 >> 16u32) & 0xFFu32) | ((qh0 << 2u32) & 0x700u32)).to_u64()
     let idx3: u64 = ((qs4 >> 24u32) | ((qh0 >> 1u32) & 0x700u32)).to_u64()
     let g2: u64 = GRID[idx2]
     let g3: u64 = GRID[idx3]
-    let wbuf_b: [u8; 16] = [0u8; 16]
     let vb = std.simd.f64x2.from_array([std.f64.from_bits(g2), std.f64.from_bits(g3)])
-    std.simd.f64x2.store(vb, mut wbuf_b, 0u64)
-    let w8a = std.simd.i8x16.load(wbuf_a, 0u64)
-    let w8b = std.simd.i8x16.load(wbuf_b, 0u64)
-    let q8a = std.simd.i16x16.load_slice(q16blk, ib * 32u64)
-    let q8b = std.simd.i16x16.load_slice(q16blk, ib * 32u64 + 16u64)
-    let pa = std.simd.i16x16.madd(std.simd.i16x16.widen_i8(w8a), q8a)
-    let pb = std.simd.i16x16.madd(std.simd.i16x16.widen_i8(w8b), q8b)
-    let p = std.simd.i32x8.wrapping_add(pa, pb)
-    let scaled = p * std.simd.i32x8.splat(ls)
-    (scaled, ls * delta * bsblk[ib])
+    std.simd.f64x2.store(vb, mut wbuf, 16u64)
+    let wv = std.simd.u8x32.wrapping_add(std.simd.u8x32.load(wbuf, 0u64), ones)
+    let q8v = std.simd.i8x32.load_slice(q8i, q8base + ib * 32u64)
+    let pairs = std.simd.u8x32.maddubs(wv, q8v)
+    let p = std.simd.i16x16.madd(pairs, std.simd.i16x16.splat(ls.to_i16()))
+    let bsum = bsblk[ib]
+    (p, ls * bsum, ls * delta * bsum)
 }
 
 /// Dot one row (blocks * 256 columns) of IQ1_S weights with the q8_K vector.
-/// q16 is the activation widened to i16 once; qd is q8_K block d; bsum is the
-/// sum of the two 16-value bsums for each 32-column ib.
+/// q8i is the activation i8 values packed 256 per block; qd is q8_K block d;
+/// bsum is the sum of the two 16-value bsums for each 32-column ib.
 @overflow(wrap)
 pub fn dot_row(
     iq: [u8],
-    q16: [i16],
+    q8i: [i8],
     qd: [f32],
     bsum: [i32],
     row_off: u64,
@@ -66,35 +65,34 @@ pub fn dot_row(
 ) -> f32 {
     let sumf: f32 = 0.0f32
     let zero = std.simd.i32x8.splat(0i32)
-    let wbuf_a: [u8; 16] = [0u8; 16]
-    let wbuf_b: [u8; 16] = [0u8; 16]
+    let ones = std.simd.u8x32.splat(1u8)
+    let wbuf: [u8; 32] = [0u8; 32]
     for bi in 0..blocks {
         let blk_off: u64 = row_off + bi * IQ1S_BLOCK_BYTES
         let blkq: [u8] = iq[blk_off..blk_off + 50u64]
         let qs: [u8] = blkq[2u64..34u64]
         let qh: [u8] = blkq[34u64..50u64]
-        let q16blk: [i16] = q16[bi * 256u64..bi * 256u64 + 256u64]
         let bsblk: [i32] = bsum[bi * 8u64..bi * 8u64 + 8u64]
         let sumi = zero
+        let bsum_ls: i32 = 0i32
         let sumi1: i32 = 0i32
         for ib in 0..8u64 {
-            let (p, s) = ib_madd_f64(blkq, qs, qh, q16blk, bsblk, ib)
+            let (p, bcorr, dcorr) = ib_maddubs(blkq, qs, qh, q8i, bi * 256u64, bsblk, ib, mut wbuf, ones)
             sumi = std.simd.i32x8.wrapping_add(sumi, p)
-            sumi1 += s
+            bsum_ls += bcorr
+            sumi1 += dcorr
         }
-        let isum: i32 = std.simd.i32x8.reduce_add(sumi)
+        let isum: i32 = std.simd.i32x8.reduce_add(sumi) - bsum_ls
         let d: f32 = std.f16.from_bits(std.bytes.load_u16_le(blkq, 0u64)).to_f32()
         sumf += d * qd[bi] * (isum.to_f32() + IQ1S_DELTA * sumi1.to_f32())
     }
-    let _ = wbuf_a
-    let _ = wbuf_b
     sumf
 }
 
 /// Whole matrix matvec: `rows` rows, each `blocks` blocks.
 pub fn matvec(
     iq: [u8],
-    q16: [i16],
+    q8i: [i8],
     qd: [f32],
     bsum: [i32],
     rows: u64,
@@ -103,7 +101,7 @@ pub fn matvec(
 ) {
     let row_bytes: u64 = blocks * IQ1S_BLOCK_BYTES
     for r in 0..rows {
-        y[r] = dot_row(iq, q16, qd, bsum, r * row_bytes, blocks)
+        y[r] = dot_row(iq, q8i, qd, bsum, r * row_bytes, blocks)
     }
 }
 
@@ -177,15 +175,15 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     if rows > 4096u64 {
         return main_err("rows > 4096 not supported by this fixed buffer")
     }
-    // Activation-side precompute: widen q8 to i16 once and keep qd / bsums.
-    let q16_vec: Vec<i16> = Vec.with_capacity(blocks * 256u64)
+    // Activation-side precompute: pack q8 as i8 and keep qd / bsums.
+    let q8i_vec: Vec<i8> = Vec.with_capacity(blocks * 256u64)
     let qd_vec: Vec<f32> = Vec.with_capacity(blocks)
     let bsum_vec: Vec<i32> = Vec.with_capacity(blocks * 8u64)
     for bi in 0..blocks {
         let q8b: u64 = bi * Q8K_BLOCK_BYTES
         qd_vec.push(std.f32.from_bits(std.bytes.load_u32_le(q8, q8b)))
         for j in 4u64..260u64 {
-            q16_vec.push(q8[q8b + j].to_i8().to_i16())
+            q8i_vec.push(q8[q8b + j].to_i8())
         }
         for s in 0..8u64 {
             let b0: i32 = std.bytes.load_u16_le(q8, q8b + 260u64 + 4u64 * s).to_i16().to_i32()
@@ -193,15 +191,15 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             bsum_vec.push(b0 + b1)
         }
     }
-    let q16: [i16] = q16_vec.view_of()
+    let q8i: [i8] = q8i_vec.view_of()
     let qd: [f32] = qd_vec.view_of()
     let bsum: [i32] = bsum_vec.view_of()
     // Warm up, then time a fixed number of full matvec passes.
-    matvec(iq, q16, qd, bsum, rows, blocks, mut y)
+    matvec(iq, q8i, qd, bsum, rows, blocks, mut y)
     let iters: u64 = 50u64
     let t0: u64 = std.perf.now_ns()
     for _k in 0..iters {
-        matvec(iq, q16, qd, bsum, rows, blocks, mut y)
+        matvec(iq, q8i, qd, bsum, rows, blocks, mut y)
     }
     let t1: u64 = std.perf.now_ns()
     let elapsed_ns: u64 = t1 - t0

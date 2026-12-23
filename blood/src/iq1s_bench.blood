@@ -415,6 +415,60 @@ pub fn dot_row_v8_acc8(iq: [u8], q16: [i16], qd: [f32], bsum: [i32], row_off: u6
     sumf
 }
 
+/// v9: f64x2 grid build + (grid+1) unsigned bytes, u8x32.maddubs with i8 q8,
+/// i16x16.madd with ls, sum correction from q8 bsums.
+@overflow(wrap)
+pub fn dot_row_v9_maddubs(iq: [u8], q8: [u8], row_off: u64, blocks: u64) -> f32 {
+    let sumf: f32 = 0.0f32
+    let zero = std.simd.i32x8.splat(0i32)
+    let ones = std.simd.u8x32.splat(1u8)
+    let wbuf: [u8; 32] = [0u8; 32]
+    for bi in 0..blocks {
+        let blkq: [u8] = iq[row_off + bi * 50u64 .. row_off + bi * 50u64 + 50u64]
+        let qs: [u8] = blkq[2u64..34u64]
+        let qh: [u8] = blkq[34u64..50u64]
+        let q8b: u64 = bi * 292u64
+        let q8qs: u64 = q8b + 4u64
+        let bsums_off: u64 = q8b + 260u64
+        let d: f32 = fp16_at(blkq, 0u64)
+        let qdv: f32 = std.f32.from_bits(std.bytes.load_u32_le(q8, q8b))
+        let sumi = zero
+        let bsum_ls: i32 = 0i32
+        let sumi1: i32 = 0i32
+        for ib in 0..8u64 {
+            let qh0: u32 = std.bytes.load_u16_le(qh, 2u64 * ib).to_u32()
+            let ls: i32 = (2u32 * ((qh0 >> 12u32) & 7u32) + 1u32).to_i32()
+            let delta: i32 = if (qh0 & 0x8000u32) != 0u32 { -1i32 } else { 1i32 }
+            let qs4: u32 = std.bytes.load_u32_le(qs, 4u64 * ib)
+            let idx0: u64 = ((qs4 & 0xFFu32) | ((qh0 << 8u32) & 0x700u32)).to_u64()
+            let idx1: u64 = (((qs4 >> 8u32) & 0xFFu32) | ((qh0 << 5u32) & 0x700u32)).to_u64()
+            let g0: u64 = bl.iq1s.GRID[idx0]
+            let g1: u64 = bl.iq1s.GRID[idx1]
+            let va = std.simd.f64x2.from_array([std.f64.from_bits(g0), std.f64.from_bits(g1)])
+            std.simd.f64x2.store(va, mut wbuf, 0u64)
+            let idx2: u64 = (((qs4 >> 16u32) & 0xFFu32) | ((qh0 << 2u32) & 0x700u32)).to_u64()
+            let idx3: u64 = ((qs4 >> 24u32) | ((qh0 >> 1u32) & 0x700u32)).to_u64()
+            let g2: u64 = bl.iq1s.GRID[idx2]
+            let g3: u64 = bl.iq1s.GRID[idx3]
+            let vb = std.simd.f64x2.from_array([std.f64.from_bits(g2), std.f64.from_bits(g3)])
+            std.simd.f64x2.store(vb, mut wbuf, 16u64)
+            let wv = std.simd.u8x32.wrapping_add(std.simd.u8x32.load(wbuf, 0u64), ones)
+            let qv = std.simd.i8x32.load(q8, q8qs + ib * 32u64)
+            let pairs = std.simd.u8x32.maddubs(wv, qv)
+            let p = std.simd.i16x16.madd(pairs, std.simd.i16x16.splat(ls.to_i16()))
+            sumi = std.simd.i32x8.wrapping_add(sumi, p)
+            let bs0: i32 = std.bytes.load_u16_le(q8, bsums_off + 4u64 * ib).to_i16().to_i32()
+            let bs1: i32 = std.bytes.load_u16_le(q8, bsums_off + 4u64 * ib + 2u64).to_i16().to_i32()
+            let bsum = bs0 + bs1
+            bsum_ls += ls * bsum
+            sumi1 += ls * delta * bsum
+        }
+        let isum: i32 = std.simd.i32x8.reduce_add(sumi) - bsum_ls
+        sumf += d * qdv * (isum.to_f32() + IQ1S_DELTA * sumi1.to_f32())
+    }
+    sumf
+}
+
 fn dot_row_kind(iq: [u8], q8: [u8], q16: [i16], qd: [f32], bsum: [i32], rows: u64, blocks: u64, kind: u64, mut y: [f32]) {
     let row_bytes: u64 = blocks * 50u64
     for r in 0..rows {
@@ -429,6 +483,7 @@ fn dot_row_kind(iq: [u8], q8: [u8], q16: [i16], qd: [f32], bsum: [i32], rows: u6
             6u64 => dot_row_v6_f64(iq, q16, qd, bsum, off, blocks),
             7u64 => dot_row_v7_acc4(iq, q16, qd, bsum, off, blocks),
             8u64 => dot_row_v8_acc8(iq, q16, qd, bsum, off, blocks),
+            9u64 => dot_row_v9_maddubs(iq, q8, off, blocks),
             _ => 0.0f32,
         }
     }
@@ -638,7 +693,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let qd: [f32] = qd_vec.view_of()
     let bsum: [i32] = bsum_vec.view_of()
 
-    for kind in 0..9u64 {
+    for kind in 0..10u64 {
         dot_row_kind(iq, q8, q16, qd, bsum, rows, blocks, kind, mut y)
         let t0 = std.perf.now_ns()
         for _k in 0..iters {
@@ -667,6 +722,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         if kind == 6u64 { out.push("v6_madd_f64pair: ") }
         if kind == 7u64 { out.push("v7_madd_f64_acc4: ") }
         if kind == 8u64 { out.push("v8_madd_f64_acc8: ") }
+        if kind == 9u64 { out.push("v9_maddubs: ") }
         out.push("ns=")
         out.push_u64(ns)
         out.push(" gb_s=")

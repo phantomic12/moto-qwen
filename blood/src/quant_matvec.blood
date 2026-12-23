@@ -101,32 +101,31 @@ pub fn dot_row_q4k(w: [u8], q16: [i16], qd: [f32], bsum: [i32], row_off: u64, bl
     sumf
 }
 
-/// Q6_K block: ql 128 bytes + qh 64 bytes hold 256 6-bit values (biased by
-/// 32); scales are 16 signed bytes, one per 16 columns. We keep the unbiased
-/// 0..63 weight and subtract 32 * sum(scale * bsum16) once per block.
+/// Q6_K block with byte-pair multiply-add on 32 weights per step:
+/// `u8x32.maddubs` + `i16x16.madd` with a scale vector of the two 16-column
+/// signed scales.
 @overflow(wrap)
-pub fn dot_row_q6k(w: [u8], q16: [i16], qd: [f32], bsum16: [i16], row_off: u64, blocks: u64) -> f32 {
+pub fn dot_row_q6k(w: [u8], q8: [i8], qd: [f32], bsum16: [i16], row_off: u64, blocks: u64) -> f32 {
     let sumf: f32 = 0.0f32
-    let zero = std.simd.i32x8.splat(0i32)
+    let acc0 = std.simd.i32x8.splat(0i32)
     let m15 = std.simd.u8x32.splat(15u8)
     let m30 = std.simd.u8x32.splat(0x30u8)
     let sh2 = std.simd.u8x32.splat(2u8)
     let sh4 = std.simd.u8x32.splat(4u8)
     let sc16: [i16; 16] = [0i16; 16]
-    let facc = std.simd.f32x8.splat(0.0f32)
-    let fbias = std.simd.f32x8.splat(0.0f32)
+    let m8: [bool; 16] = [false, false, false, false, false, false, false, false, true, true, true, true, true, true, true, true]
+    let mask8 = std.simd.boolx16.from_array(m8)
     for bi in 0..blocks {
         let off: u64 = row_off + bi * Q6K_BLOCK_BYTES
         let blk: [u8] = w[off..off + 210u64]
         let ql: [u8] = blk[0u64..128u64]
         let qh: [u8] = blk[128u64..192u64]
         let sc: [u8] = blk[192u64..208u64]
-        let q16blk: [i16] = q16[bi * 256u64..bi * 256u64 + 256u64]
         let bs16blk: [i16] = bsum16[bi * 16u64..bi * 16u64 + 16u64]
         for i in 0..16u64 {
             sc16[i] = sc[i].to_i8().to_i16()
         }
-        let acc = zero
+        let acc = acc0
         for j in 0..2u64 {
             let qlb: [u8] = ql[64u64 * j..64u64 * j + 64u64]
             let qhb: [u8] = qh[32u64 * j..32u64 * j + 32u64]
@@ -137,28 +136,38 @@ pub fn dot_row_q6k(w: [u8], q16: [i16], qd: [f32], bsum16: [i16], row_off: u64, 
             let w1u = (ql1 & m15) | ((qhv << sh2) & m30)
             let w2u = ((ql0 >> sh4) & m15) | (qhv & m30)
             let w3u = ((ql1 >> sh4) & m15) | ((qhv >> sh2) & m30)
-            let colbase: u64 = 128u64 * j
+            let colbase: u64 = bi * 256u64 + 128u64 * j
             let scbase: u64 = 8u64 * j
-            acc = std.simd.i32x8.wrapping_add(acc, std.simd.i16x16.madd(std.simd.i16x16.widen_u8(lo16_u8(w0u)) * std.simd.i16x16.splat(sc16[scbase]), std.simd.i16x16.load_slice(q16blk, colbase)))
-            acc = std.simd.i32x8.wrapping_add(acc, std.simd.i16x16.madd(std.simd.i16x16.widen_u8(hi16_u8(w0u)) * std.simd.i16x16.splat(sc16[scbase + 1u64]), std.simd.i16x16.load_slice(q16blk, colbase + 16u64)))
-            acc = std.simd.i32x8.wrapping_add(acc, std.simd.i16x16.madd(std.simd.i16x16.widen_u8(lo16_u8(w1u)) * std.simd.i16x16.splat(sc16[scbase + 2u64]), std.simd.i16x16.load_slice(q16blk, colbase + 32u64)))
-            acc = std.simd.i32x8.wrapping_add(acc, std.simd.i16x16.madd(std.simd.i16x16.widen_u8(hi16_u8(w1u)) * std.simd.i16x16.splat(sc16[scbase + 3u64]), std.simd.i16x16.load_slice(q16blk, colbase + 48u64)))
-            acc = std.simd.i32x8.wrapping_add(acc, std.simd.i16x16.madd(std.simd.i16x16.widen_u8(lo16_u8(w2u)) * std.simd.i16x16.splat(sc16[scbase + 4u64]), std.simd.i16x16.load_slice(q16blk, colbase + 64u64)))
-            acc = std.simd.i32x8.wrapping_add(acc, std.simd.i16x16.madd(std.simd.i16x16.widen_u8(hi16_u8(w2u)) * std.simd.i16x16.splat(sc16[scbase + 5u64]), std.simd.i16x16.load_slice(q16blk, colbase + 80u64)))
-            acc = std.simd.i32x8.wrapping_add(acc, std.simd.i16x16.madd(std.simd.i16x16.widen_u8(lo16_u8(w3u)) * std.simd.i16x16.splat(sc16[scbase + 6u64]), std.simd.i16x16.load_slice(q16blk, colbase + 96u64)))
-            acc = std.simd.i32x8.wrapping_add(acc, std.simd.i16x16.madd(std.simd.i16x16.widen_u8(hi16_u8(w3u)) * std.simd.i16x16.splat(sc16[scbase + 7u64]), std.simd.i16x16.load_slice(q16blk, colbase + 112u64)))
+            let s0 = std.simd.i16x16.select(mask8, std.simd.i16x16.splat(sc16[scbase + 1u64]), std.simd.i16x16.splat(sc16[scbase]))
+            let s1 = std.simd.i16x16.select(mask8, std.simd.i16x16.splat(sc16[scbase + 3u64]), std.simd.i16x16.splat(sc16[scbase + 2u64]))
+            let s2 = std.simd.i16x16.select(mask8, std.simd.i16x16.splat(sc16[scbase + 5u64]), std.simd.i16x16.splat(sc16[scbase + 4u64]))
+            let s3 = std.simd.i16x16.select(mask8, std.simd.i16x16.splat(sc16[scbase + 7u64]), std.simd.i16x16.splat(sc16[scbase + 6u64]))
+            let p0 = std.simd.u8x32.maddubs(w0u, std.simd.i8x32.load_slice(q8, colbase))
+            let p1 = std.simd.u8x32.maddubs(w1u, std.simd.i8x32.load_slice(q8, colbase + 32u64))
+            let p2 = std.simd.u8x32.maddubs(w2u, std.simd.i8x32.load_slice(q8, colbase + 64u64))
+            let p3 = std.simd.u8x32.maddubs(w3u, std.simd.i8x32.load_slice(q8, colbase + 96u64))
+            acc = std.simd.i32x8.wrapping_add(acc, std.simd.i16x16.madd(p0, s0))
+            acc = std.simd.i32x8.wrapping_add(acc, std.simd.i16x16.madd(p1, s1))
+            acc = std.simd.i32x8.wrapping_add(acc, std.simd.i16x16.madd(p2, s2))
+            acc = std.simd.i32x8.wrapping_add(acc, std.simd.i16x16.madd(p3, s3))
         }
         let d: f32 = fp16_at(blk, 208u64)
         let scale_f: f32 = qd[bi] * d
-        facc = std.simd.f32x8.fma(std.simd.f32x8.splat(scale_f), std.simd.i32x8.to_f32(acc), facc)
+        let sumi: i32 = std.simd.i32x8.reduce_add(acc)
+        sumf += scale_f * sumi.to_f32()
         let scv = std.simd.i16x16.from_array(sc16)
         let bs16 = std.simd.i16x16.load_slice(bs16blk, 0u64)
         let biasv = std.simd.i16x16.madd(scv, bs16)
-        fbias = std.simd.f32x8.fma(std.simd.f32x8.splat(-32.0f32 * scale_f), std.simd.i32x8.to_f32(biasv), fbias)
+        sumf += (-32.0f32 * scale_f) * std.simd.i32x8.reduce_add(biasv).to_f32()
     }
-    sumf = std.simd.f32x8.reduce_add(facc) + std.simd.f32x8.reduce_add(fbias)
-    let _ = zero
     sumf
+}
+
+fn matvec_q6k(w: [u8], q8: [i8], qd: [f32], bsum16: [i16], rows: u64, blocks: u64, mut y: [f32]) {
+    let row_bytes: u64 = blocks * Q6K_BLOCK_BYTES
+    for r in 0..rows {
+        y[r] = dot_row_q6k(w, q8, qd, bsum16, r * row_bytes, blocks)
+    }
 }
 
 fn matvec_q4k(w: [u8], q16: [i16], qd: [f32], bsum: [i32], rows: u64, blocks: u64, mut y: [f32]) {
@@ -168,12 +177,6 @@ fn matvec_q4k(w: [u8], q16: [i16], qd: [f32], bsum: [i32], rows: u64, blocks: u6
     }
 }
 
-fn matvec_q6k(w: [u8], q16: [i16], qd: [f32], bsum16: [i16], rows: u64, blocks: u64, mut y: [f32]) {
-    let row_bytes: u64 = blocks * Q6K_BLOCK_BYTES
-    for r in 0..rows {
-        y[r] = dot_row_q6k(w, q16, qd, bsum16, r * row_bytes, blocks)
-    }
-}
 
 fn main_err(msg: str) -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("quant_matvec: $msg")
@@ -250,6 +253,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     }
     // Activation-side precompute: widen q8 to i16 once, and keep qd / bsums.
     let q16_vec: Vec<i16> = Vec.with_capacity(blocks * 256u64)
+    let q8_vec: Vec<i8> = Vec.with_capacity(blocks * 256u64)
     let qd_vec: Vec<f32> = Vec.with_capacity(blocks)
     let bsum_vec: Vec<i32> = Vec.with_capacity(blocks * 8u64)
     let bsum16_vec: Vec<i16> = Vec.with_capacity(blocks * 16u64)
@@ -257,7 +261,9 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         let q8b: u64 = bi * Q8K_BLOCK_BYTES
         qd_vec.push(std.f32.from_bits(std.bytes.load_u32_le(q8, q8b)))
         for j in 4u64..260u64 {
-            q16_vec.push(q8[q8b + j].to_i8().to_i16())
+            let qv: i8 = q8[q8b + j].to_i8()
+            q8_vec.push(qv)
+            q16_vec.push(qv.to_i16())
         }
         for s in 0..8u64 {
             let b0: i32 = std.bytes.load_u16_le(q8, q8b + 260u64 + 4u64 * s).to_i16().to_i32()
@@ -269,6 +275,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
     }
     let q16: [i16] = q16_vec.view_of()
+    let q8i: [i8] = q8_vec.view_of()
     let qd: [f32] = qd_vec.view_of()
     let bsum: [i32] = bsum_vec.view_of()
     let bsum16: [i16] = bsum16_vec.view_of()
@@ -276,7 +283,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     if is_q4k {
         matvec_q4k(w, q16, qd, bsum, rows, blocks, mut y)
     } else {
-        matvec_q6k(w, q16, qd, bsum16, rows, blocks, mut y)
+        matvec_q6k(w, q8i, qd, bsum16, rows, blocks, mut y)
     }
     let iters: u64 = 50u64
     let t0: u64 = std.perf.now_ns()
@@ -284,7 +291,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         if is_q4k {
             matvec_q4k(w, q16, qd, bsum, rows, blocks, mut y)
         } else {
-            matvec_q6k(w, q16, qd, bsum16, rows, blocks, mut y)
+            matvec_q6k(w, q8i, qd, bsum16, rows, blocks, mut y)
         }
     }
     let t1: u64 = std.perf.now_ns()

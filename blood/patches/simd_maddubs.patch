@@ -1,0 +1,456 @@
+diff --git a/compiler/asm/native/intrinsics.blood b/compiler/asm/native/intrinsics.blood
+index f730b1b..7c0d6be 100644
+--- a/compiler/asm/native/intrinsics.blood
++++ b/compiler/asm/native/intrinsics.blood
+@@ -421,7 +421,7 @@ fn NativeCode.lane_op(mut c: NativeCode, b: NativeBody, dst: Option<u32>, ty: u3
+     let count: u64 = match kind {
+         .Select | .Alignr | .Fma | .UDot | .SDot | .UsDot => 3
+         .ReduceAdd | .PopCount | .Movemask | .WidenU8 | .WidenI8 => 1
+-        .Load | .LoadSlice | .Store | .StoreSlice | .SatAdd | .SatSub | .Swizzle | .Madd | .Compress => 2
++        .Load | .LoadSlice | .Store | .StoreSlice | .SatAdd | .SatSub | .Swizzle | .Madd | .MaddUbs | .Compress => 2
+     }
+     if args.len() != count { fail NativeGap.Inst(.LaneArgs) }
+     let a = args[0]
+@@ -505,7 +505,7 @@ fn NativeCode.lane_op(mut c: NativeCode, b: NativeBody, dst: Option<u32>, ty: u3
+             c.write(.A5, b.reg(d), .Acc, 4)
+             c.lane_next(v, top)
+         }
+-        .Compress => fail NativeGap.Inst(.LaneOp)
++        .Compress | .MaddUbs => fail NativeGap.Inst(.LaneOp)
+         .Madd => {
+             if !(v.s is .I32) || !(v.w == 4 || v.w == 8) || v.n != 4 { fail NativeGap.Inst(.LaneMaddResultShape) }
+             let av = native_lanes(b, b.ty(args[0]))?
+diff --git a/compiler/bir/bir_ops_gen.blood b/compiler/bir/bir_ops_gen.blood
+index 93f6507..74124ac 100644
+--- a/compiler/bir/bir_ops_gen.blood
++++ b/compiler/bir/bir_ops_gen.blood
+@@ -236,7 +236,7 @@ pub enum LayoutQuery { Size, Align }
+ @derive(Eq, bind.Pack, Copy)
+ pub enum LaneOpKind {
+     Load, LoadSlice, Store, Movemask, Select, Swizzle, Alignr, Fma, SatAdd, SatSub, ReduceAdd, PopCount, StoreSlice,
+-    UDot, SDot, Madd, WidenU8, WidenI8, UsDot, Compress,
++    UDot, SDot, Madd, MaddUbs, WidenU8, WidenI8, UsDot, Compress,
+ }
+ 
+ /// Whether this lane kind writes through a place, stated once so the verifier and the emitter
+@@ -247,7 +247,7 @@ pub fn LaneOpKind.stores_place(k: LaneOpKind) -> bool {
+         LaneOpKind.Store | LaneOpKind.StoreSlice => true,
+         LaneOpKind.Load | LaneOpKind.LoadSlice | LaneOpKind.Movemask | LaneOpKind.Select | LaneOpKind.Swizzle
+         | LaneOpKind.Alignr | LaneOpKind.Fma | LaneOpKind.SatAdd | LaneOpKind.SatSub | LaneOpKind.ReduceAdd
+-        | LaneOpKind.PopCount | LaneOpKind.UDot | LaneOpKind.SDot | LaneOpKind.Madd | LaneOpKind.WidenU8
++        | LaneOpKind.PopCount | LaneOpKind.UDot | LaneOpKind.SDot | LaneOpKind.Madd | LaneOpKind.MaddUbs | LaneOpKind.WidenU8
+         | LaneOpKind.WidenI8 | LaneOpKind.UsDot | LaneOpKind.Compress => false
+     }
+ }
+diff --git a/compiler/cfg/emit_bir_ops/intrinsics.blood b/compiler/cfg/emit_bir_ops/intrinsics.blood
+index 96b6ef6..ad2fc07 100644
+--- a/compiler/cfg/emit_bir_ops/intrinsics.blood
++++ b/compiler/cfg/emit_bir_ops/intrinsics.blood
+@@ -68,7 +68,7 @@ priv fn intr_family(row: blood.intrinsics.IntrinsicId) -> IntrFamily {
+         | blood.intrinsics.IntrinsicId.SimdSatAdd | blood.intrinsics.IntrinsicId.SimdSatSub
+         | blood.intrinsics.IntrinsicId.SimdReduceAdd | blood.intrinsics.IntrinsicId.SimdPopcount
+         | blood.intrinsics.IntrinsicId.SimdStoreSlice | blood.intrinsics.IntrinsicId.SimdUdot
+-        | blood.intrinsics.IntrinsicId.SimdSdot | blood.intrinsics.IntrinsicId.SimdMadd
++        | blood.intrinsics.IntrinsicId.SimdSdot | blood.intrinsics.IntrinsicId.SimdMadd | blood.intrinsics.IntrinsicId.SimdMaddUbs
+         | blood.intrinsics.IntrinsicId.SimdWidenU8 | blood.intrinsics.IntrinsicId.SimdWidenI8
+         | blood.intrinsics.IntrinsicId.SimdUsdot | blood.intrinsics.IntrinsicId.SimdCompress => IntrFamily.Simd
+         blood.intrinsics.IntrinsicId.CellDropAt | blood.intrinsics.IntrinsicId.CellLoadAt | blood.intrinsics.IntrinsicId.CellStoreAt
+@@ -603,6 +603,9 @@ priv fn write_simd_intrinsic(env: WriteEnv, g: Cfg, dst: u32, row: blood.intrins
+         blood.intrinsics.IntrinsicId.SimdMadd => {
+             compiler.BirOp.LaneOp { dst: Option.Some(dst), ty: dt, kind: compiler.LaneOpKind.Madd, args: [write_arg(args[0])?, write_arg(args[1])?], place: Option.None, bounds: compiler.Bounds.Proved }
+         }
++        blood.intrinsics.IntrinsicId.SimdMaddUbs => {
++            compiler.BirOp.LaneOp { dst: Option.Some(dst), ty: dt, kind: compiler.LaneOpKind.MaddUbs, args: [write_arg(args[0])?, write_arg(args[1])?], place: Option.None, bounds: compiler.Bounds.Proved }
++        }
+         blood.intrinsics.IntrinsicId.SimdWidenU8 => {
+             compiler.BirOp.LaneOp { dst: Option.Some(dst), ty: dt, kind: compiler.LaneOpKind.WidenU8, args: [write_arg(args[0])?], place: Option.None, bounds: compiler.Bounds.Proved }
+         }
+diff --git a/compiler/check/contracts/requires.blood b/compiler/check/contracts/requires.blood
+index 4ffd7f3..52f0f40 100644
+--- a/compiler/check/contracts/requires.blood
++++ b/compiler/check/contracts/requires.blood
+@@ -15,7 +15,7 @@ pub fn predicate_read(op: str, context: PredicateContext) -> bool {
+         "simd_load" | "simd_load_slice" | "simd_lane" | "simd_movemask" | "simd_splat"
+         | "simd_select" | "simd_swizzle" | "simd_alignr" | "simd_fma" | "simd_sat_add"
+         | "simd_sat_sub" | "simd_reduce_add" | "simd_popcount" | "simd_from_array" | "simd_to_array"
+-        | "simd_udot" | "simd_sdot" | "simd_usdot" | "simd_compress" | "simd_madd" | "simd_widen_u8" | "simd_widen_i8" => true
++        | "simd_udot" | "simd_sdot" | "simd_usdot" | "simd_compress" | "simd_madd" | "simd_maddubs" | "simd_widen_u8" | "simd_widen_i8" => true
+         "buf_slice" => !(context is PredicateContext.Guard)
+         _ => false
+     }
+diff --git a/compiler/check/sig/node/export.blood b/compiler/check/sig/node/export.blood
+index e2dfa67..d778be5 100644
+--- a/compiler/check/sig/node/export.blood
++++ b/compiler/check/sig/node/export.blood
+@@ -272,6 +272,14 @@ pub fn sn_intrinsic_types(intrinsic: Option<str>, params: Vec<blood.SigParam>, r
+             }
+             if !ok { fail sn_intrinsic_refusal(body, "@intrinsic(\"simd_madd\") requires `(simd<i16, 8|16>, simd<i16, 8|16>) -> simd<i32, 4|8>`") }
+         }
++        if id is blood.intrinsics.IntrinsicId.SimdMaddUbs {
++            let ok = match sn_simd_shape(types, ret) {
++                Option.Some((true, 16, w)) if w == 8 || w == 16 =>
++                    params.len() == 2 && sn_simd_exact(types, params[0].ty, false, 8, w * 2) && sn_simd_exact(types, params[1].ty, true, 8, w * 2)
++                _ => false
++            }
++            if !ok { fail sn_intrinsic_refusal(body, "@intrinsic(\"simd_maddubs\") requires `(simd<u8, 16|32>, simd<i8, 16|32>) -> simd<i16, 8|16>`") }
++        }
+         if id is blood.intrinsics.IntrinsicId.SimdWidenU8 || id is blood.intrinsics.IntrinsicId.SimdWidenI8 {
+             let signed = id is blood.intrinsics.IntrinsicId.SimdWidenI8
+             let ok = match sn_simd_shape(types, ret) {
+diff --git a/compiler/comptime/fold/state.blood b/compiler/comptime/fold/state.blood
+index 86b72fe..07e45d2 100644
+--- a/compiler/comptime/fold/state.blood
++++ b/compiler/comptime/fold/state.blood
+@@ -443,7 +443,7 @@ priv fn ct_lane_op_args(op: compiler.BirOp) -> (Option<u32>, Option<u32>) {
+                 },
+                 compiler.LaneOpKind.Store | compiler.LaneOpKind.Movemask | compiler.LaneOpKind.Select | compiler.LaneOpKind.Swizzle
+                 | compiler.LaneOpKind.Alignr | compiler.LaneOpKind.Fma | compiler.LaneOpKind.SatAdd | compiler.LaneOpKind.SatSub
+-                | compiler.LaneOpKind.StoreSlice | compiler.LaneOpKind.UDot | compiler.LaneOpKind.SDot | compiler.LaneOpKind.Madd
++                | compiler.LaneOpKind.StoreSlice | compiler.LaneOpKind.UDot | compiler.LaneOpKind.SDot | compiler.LaneOpKind.Madd | compiler.LaneOpKind.MaddUbs
+                 | compiler.LaneOpKind.WidenU8 | compiler.LaneOpKind.WidenI8 | compiler.LaneOpKind.UsDot | compiler.LaneOpKind.Compress => (.None, .None),
+             }
+         },
+diff --git a/compiler/comptime/lane_fold.blood b/compiler/comptime/lane_fold.blood
+index b83b7d9..46fd660 100644
+--- a/compiler/comptime/lane_fold.blood
++++ b/compiler/comptime/lane_fold.blood
+@@ -253,7 +253,7 @@ priv fn ct_fold_lane_op(
+         },
+         compiler.LaneOpKind.Store | compiler.LaneOpKind.Movemask | compiler.LaneOpKind.Select | compiler.LaneOpKind.Swizzle
+         | compiler.LaneOpKind.Alignr | compiler.LaneOpKind.Fma | compiler.LaneOpKind.SatAdd | compiler.LaneOpKind.SatSub
+-        | compiler.LaneOpKind.StoreSlice | compiler.LaneOpKind.UDot | compiler.LaneOpKind.SDot | compiler.LaneOpKind.Madd
++        | compiler.LaneOpKind.StoreSlice | compiler.LaneOpKind.UDot | compiler.LaneOpKind.SDot | compiler.LaneOpKind.Madd | compiler.LaneOpKind.MaddUbs
+         | compiler.LaneOpKind.WidenU8 | compiler.LaneOpKind.WidenI8 | compiler.LaneOpKind.UsDot | compiler.LaneOpKind.Compress => return .None,
+     }
+     .Some(blood.eval.heap_put_move(mut heap, blood.eval.Cell.Record { fields: out }))
+diff --git a/compiler/eval/interp_simd.blood b/compiler/eval/interp_simd.blood
+index 8ccc4e1..f14462d 100644
+--- a/compiler/eval/interp_simd.blood
++++ b/compiler/eval/interp_simd.blood
+@@ -375,6 +375,28 @@ priv fn eval_lane_op(m: compiler.BirModule, dst: Option<u32>, ty: u32, kind: com
+             }
+             eval_set(mut f, d, move heap_own(mut h, move Cell.Record { fields: out }, mut clk, f)?)?
+         }
++        compiler.LaneOpKind.MaddUbs => {
++            let Option.Some(d) = dst else { fail Gap { what: "lane maddubs missing dst" } }
++            let LaneShape.Scalar { scalar, width } = lane_shape(m, ty)? else { fail Gap { what: "lane maddubs expects int vector" } }
++            if !(scalar is compiler.BirScalar.I16) || !(width == 8 || width == 16) { fail Gap { what: "lane maddubs expects simd<i16, 8|16>" } }
++            let in_w = width * 2
++            let ar = lane_arg(args, 0, "lane maddubs")?; let br = lane_arg(args, 1, "lane maddubs")?
++            let av = eval_reg(f, ar)?; let bv = eval_reg(f, br)?
++            lane_reserve_check(clk, f, width)?
++            let af = lane_fields(av, in_w, h)?
++            let bf = lane_fields(bv, in_w, h)?
++            let out: Vec<Val> = Vec.with_capacity(width)
++            for k in 0..width {
++                let a0 = eval_bits(af[k * 2])? & 0xff
++                let b0 = scalar_sext(eval_bits(bf[k * 2])? & 0xff, 8)
++                let a1 = eval_bits(af[k * 2 + 1])? & 0xff
++                let b1 = scalar_sext(eval_bits(bf[k * 2 + 1])? & 0xff, 8)
++                let prod: i64 = a0.to_i64() * b0 + a1.to_i64() * b1
++                let cl: i64 = if prod > 32767i64 { 32767i64 } else if prod < -32768i64 { -32768i64 } else { prod }
++                out.push(Val.Bits { bits: cl.to_u64() & 0xffffu64 })
++            }
++            eval_set(mut f, d, move heap_own(mut h, move Cell.Record { fields: out }, mut clk, f)?)?
++        }
+         compiler.LaneOpKind.WidenU8 | compiler.LaneOpKind.WidenI8 => {
+             let Option.Some(d) = dst else { fail Gap { what: "lane widen missing dst" } }
+             let LaneShape.Scalar { scalar, width } = lane_shape(m, ty)? else { fail Gap { what: "lane widen expects int vector" } }
+diff --git a/compiler/ir/intrinsics.blood b/compiler/ir/intrinsics.blood
+index dd25005..06c37c7 100644
+--- a/compiler/ir/intrinsics.blood
++++ b/compiler/ir/intrinsics.blood
+@@ -204,6 +204,7 @@ pub enum IntrinsicId {
+     SimdUdot,
+     SimdSdot,
+     SimdMadd,
++    SimdMaddUbs,
+     SimdWidenU8,
+     SimdWidenI8,
+     /// 64-bit carry-less multiply: low 64 bits of the GF(2) polynomial product of two `u64`s.
+@@ -446,6 +447,7 @@ priv const ROW_TARGET_OS_ENUM: Row = Row { id: IntrinsicId.TargetOsEnum, total:
+ priv const ROW_SIMD_UDOT: Row = Row { id: IntrinsicId.SimdUdot, total: true, deterministic: true, result: Slot.Absent, args: [Slot.AnyView, Slot.AnyView, Slot.AnyView], types: [Want.SimdAny, Want.SimdAny, Want.SimdAny], ret: Want.SimdAny }
+ priv const ROW_SIMD_SDOT: Row = Row { id: IntrinsicId.SimdSdot, total: true, deterministic: true, result: Slot.Absent, args: [Slot.AnyView, Slot.AnyView, Slot.AnyView], types: [Want.SimdAny, Want.SimdAny, Want.SimdAny], ret: Want.SimdAny }
+ priv const ROW_SIMD_MADD: Row = Row { id: IntrinsicId.SimdMadd, total: true, deterministic: true, result: Slot.Absent, args: [Slot.AnyView, Slot.AnyView], types: [Want.SimdAny, Want.SimdAny], ret: Want.SimdAny }
++priv const ROW_SIMD_MADDUBS: Row = Row { id: IntrinsicId.SimdMaddUbs, total: true, deterministic: true, result: Slot.Absent, args: [Slot.AnyView, Slot.AnyView], types: [Want.SimdAny, Want.SimdAny], ret: Want.SimdAny }
+ priv const ROW_SIMD_WIDEN_U8: Row = Row { id: IntrinsicId.SimdWidenU8, total: true, deterministic: true, result: Slot.Absent, args: [Slot.AnyView], types: [Want.SimdAny], ret: Want.SimdAny }
+ priv const ROW_SIMD_WIDEN_I8: Row = Row { id: IntrinsicId.SimdWidenI8, total: true, deterministic: true, result: Slot.Absent, args: [Slot.AnyView], types: [Want.SimdAny], ret: Want.SimdAny }
+ priv const ROW_CLMUL_U64: Row = Row { id: IntrinsicId.ClmulU64, total: true, deterministic: true, result: Slot.Absent, args: [Slot.AnyView, Slot.AnyView], types: [Want.Word { bits: 64 }, Want.Word { bits: 64 }], ret: Want.Word { bits: 64 } }
+@@ -484,7 +486,7 @@ priv const ROW_INTERRUPT_TAKE: Row = Row { id: IntrinsicId.InterruptTake, total:
+ priv const ROW_BUF_PUSH_WITHIN_CAP: Row = Row { id: IntrinsicId.BufPushWithinCap, total: true, deterministic: false, result: Slot.Absent, args: [Slot.BufWrite, Slot.Elem], types: [Want.Buf, Want.Elem], ret: Want.ResultUnitT }
+ priv const ROW_SLICE_SPLIT_AT_MUT: Row = Row { id: IntrinsicId.SliceSplitAtMut, total: false, deterministic: true, result: Slot.Absent, args: [Slot.AnyMut, Slot.AnyView], views_first: true, types: [Want.Slice, Want.Index], ret: Want.SlicePair }
+ 
+-pub const ROWS: [Row; 169] = [
++pub const ROWS: [Row; 170] = [
+     ROW_SIZE_OF, ROW_ALIGN_OF, ROW_ATOMIC_ADDR, ROW_ATOMIC_COMPARE_EXCHANGE, ROW_ATOMIC_COMPARE_EXCHANGE_AT, ROW_ATOMIC_FENCE,
+     ROW_ATOMIC_FETCH_ADD, ROW_ATOMIC_FETCH_ADD_AT, ROW_ATOMIC_FETCH_AND, ROW_ATOMIC_FETCH_AND_AT, ROW_ATOMIC_FETCH_OR, ROW_ATOMIC_FETCH_OR_AT,
+     ROW_ATOMIC_FETCH_SUB, ROW_ATOMIC_FETCH_SUB_AT, ROW_ATOMIC_INTO_INNER, ROW_ATOMIC_LOAD, ROW_ATOMIC_LOAD_AT, ROW_ATOMIC_STORE,
+@@ -509,7 +511,7 @@ pub const ROWS: [Row; 169] = [
+     ROW_CRYPTO_SHA256_BLOCKS, ROW_RT_JOB_PARTS, ROW_RT_BUF_FROM_PARTS, ROW_SIMD_STORE_SLICE, ROW_RT_ROOT_ADDR, ROW_RT_TLS_ADDR,
+     ROW_CURRENT_TID, ROW_TARGET_OS, ROW_TYPE_ID_LO, ROW_TYPE_ID_HI, ROW_STATE_ABI_LO, ROW_STATE_ABI_HI,
+     ROW_RT_SLICE_PTR, ROW_RT_SLICE_MUT_AT, ROW_TARGET_OS_ENUM,
+-    ROW_SIMD_UDOT, ROW_SIMD_SDOT, ROW_SIMD_MADD, ROW_SIMD_WIDEN_U8, ROW_SIMD_WIDEN_I8, ROW_CLMUL_U64, ROW_CRC32_IEEE_UPDATE, ROW_TRY_CRYPTO_AES_CTR_XOR, ROW_TRY_CRYPTO_GHASH_BLOCKS, ROW_TRY_CRYPTO_SHA512_BLOCKS, ROW_RT_FREE_GUARDED, ROW_CELL_DROP_AT, ROW_TRY_CRYPTO_SHA1_BLOCKS,
++    ROW_SIMD_UDOT, ROW_SIMD_SDOT, ROW_SIMD_MADD, ROW_SIMD_MADDUBS, ROW_SIMD_WIDEN_U8, ROW_SIMD_WIDEN_I8, ROW_CLMUL_U64, ROW_CRC32_IEEE_UPDATE, ROW_TRY_CRYPTO_AES_CTR_XOR, ROW_TRY_CRYPTO_GHASH_BLOCKS, ROW_TRY_CRYPTO_SHA512_BLOCKS, ROW_RT_FREE_GUARDED, ROW_CELL_DROP_AT, ROW_TRY_CRYPTO_SHA1_BLOCKS,
+     ROW_F32_FLOOR, ROW_F32_CEIL, ROW_F32_TRUNC, ROW_F64_FLOOR, ROW_F64_CEIL, ROW_F64_TRUNC, ROW_RT_BIND_BORROW,
+     ROW_CARRYING_ADD, ROW_BORROWING_SUB, ROW_VOLATILE_ZERO_SLICE,
+     ROW_SIMD_USDOT, ROW_SIMD_COMPRESS,
+@@ -533,11 +535,11 @@ priv const META_TOTAL: u64 = 1 << 8
+ priv const META_DETERMINISTIC: u64 = 1 << 9
+ priv const META_TARGET_ABI: u64 = 1 << 10
+ 
+-priv const ROW_META: [u64; 169] = {
+-    let out = [0u64; 169]
++priv const ROW_META: [u64; 170] = {
++    let out = [0u64; 170]
+     let rows = ROWS
+     let _ = out[if rows.len == out.len { 0 } else { out.len }]
+-    for k in 0..169 {
++    for k in 0..170 {
+         let r = rows[k]
+         let argc = r.args.len()
+         let _ = out[if argc <= 10 { 0 } else { out.len }]
+@@ -567,8 +569,8 @@ priv const ROW_META: [u64; 169] = {
+ 
+ /// Pure copy 1-byte ordinal-to-id table derived at compile time from `ROWS`, so `from_ordinal`
+ /// reads `.rodata` directly without copying or retaining the non-copy `ROWS` array.
+-const ROW_IDS: [IntrinsicId; 169] = {
+-    let out = [IntrinsicId.SizeOf; 169]
++const ROW_IDS: [IntrinsicId; 170] = {
++    let out = [IntrinsicId.SizeOf; 170]
+     let rows = ROWS
+     let _ = out[if rows.len == out.len { 0 } else { out.len }]
+     for k in 0..out.len {
+@@ -637,7 +639,7 @@ pub fn row_at(id: IntrinsicId) -> Row {
+         IntrinsicId.TypeIdHi => ROW_TYPE_ID_HI, IntrinsicId.StateAbiLo => ROW_STATE_ABI_LO, IntrinsicId.StateAbiHi => ROW_STATE_ABI_HI,
+         IntrinsicId.RtSlicePtr => ROW_RT_SLICE_PTR, IntrinsicId.RtSliceMutAt => ROW_RT_SLICE_MUT_AT,
+         IntrinsicId.TargetOsEnum => ROW_TARGET_OS_ENUM, IntrinsicId.SimdUdot => ROW_SIMD_UDOT,
+-        IntrinsicId.SimdSdot => ROW_SIMD_SDOT, IntrinsicId.SimdMadd => ROW_SIMD_MADD,
++        IntrinsicId.SimdSdot => ROW_SIMD_SDOT, IntrinsicId.SimdMadd => ROW_SIMD_MADD, IntrinsicId.SimdMaddUbs => ROW_SIMD_MADDUBS,
+         IntrinsicId.SimdWidenU8 => ROW_SIMD_WIDEN_U8, IntrinsicId.SimdWidenI8 => ROW_SIMD_WIDEN_I8,
+         IntrinsicId.ClmulU64 => ROW_CLMUL_U64,
+         IntrinsicId.Crc32IeeeUpdate => ROW_CRC32_IEEE_UPDATE,
+@@ -769,7 +771,7 @@ pub fn id_of(text: str) -> Option<IntrinsicId> {
+             "rt_root_addr" => Option.Some(IntrinsicId.RtRootAddr), "state_abi_lo" => Option.Some(IntrinsicId.StateAbiLo),
+             "state_abi_hi" => Option.Some(IntrinsicId.StateAbiHi), "rt_slice_ptr" => Option.Some(IntrinsicId.RtSlicePtr),
+             "wake_one_u32" => Option.Some(IntrinsicId.WakeOneU32), "wrapping_add" => Option.Some(IntrinsicId.WrappingAdd),
+-            "simd_sat_add" => Option.Some(IntrinsicId.SimdSatAdd), "simd_sat_sub" => Option.Some(IntrinsicId.SimdSatSub), "simd_swizzle" => Option.Some(IntrinsicId.SimdSwizzle), "wrapping_mul" => Option.Some(IntrinsicId.WrappingMul), "wrapping_sub" => Option.Some(IntrinsicId.WrappingSub),
++            "simd_maddubs" => Option.Some(IntrinsicId.SimdMaddUbs), "simd_sat_add" => Option.Some(IntrinsicId.SimdSatAdd), "simd_sat_sub" => Option.Some(IntrinsicId.SimdSatSub), "simd_swizzle" => Option.Some(IntrinsicId.SimdSwizzle), "wrapping_mul" => Option.Some(IntrinsicId.WrappingMul), "wrapping_sub" => Option.Some(IntrinsicId.WrappingSub),
+             _ => Option.None
+         },
+         13 => match text {
+diff --git a/compiler/llvm/body/effects.blood b/compiler/llvm/body/effects.blood
+index e4dbfa6..2398fa9 100644
+--- a/compiler/llvm/body/effects.blood
++++ b/compiler/llvm/body/effects.blood
+@@ -568,7 +568,7 @@ pub fn op_memory_class(m: BirModule, mut memo: EmitMemo, f: BirFunction, abi: Fn
+             LaneOpKind.Alignr => if bounds_trap_free(b, bounds) { FnMemory.None } else { FnMemory.Impure }
+             LaneOpKind.Movemask | LaneOpKind.Select | LaneOpKind.Swizzle | LaneOpKind.Fma
+             | LaneOpKind.SatAdd | LaneOpKind.SatSub | LaneOpKind.ReduceAdd | LaneOpKind.PopCount
+-            | LaneOpKind.UDot | LaneOpKind.SDot | LaneOpKind.Madd | LaneOpKind.WidenU8
++            | LaneOpKind.UDot | LaneOpKind.SDot | LaneOpKind.Madd | LaneOpKind.MaddUbs | LaneOpKind.WidenU8
+             | LaneOpKind.WidenI8 | LaneOpKind.UsDot | LaneOpKind.Compress => FnMemory.None
+         }
+         BirOp.StrConst { .. } | BirOp.StrLen { .. } | BirOp.StrEq { .. } | BirOp.ExtractEnumTag { .. }
+diff --git a/compiler/llvm/simd/lane_arith.blood b/compiler/llvm/simd/lane_arith.blood
+index 2d6d013..8e1285e 100644
+--- a/compiler/llvm/simd/lane_arith.blood
++++ b/compiler/llvm/simd/lane_arith.blood
+@@ -21,7 +21,7 @@ priv fn lane_vec_kind(kind: LaneOpKind) -> bool {
+     match kind {
+         LaneOpKind.Load | LaneOpKind.LoadSlice | LaneOpKind.Select | LaneOpKind.Swizzle
+         | LaneOpKind.Alignr | LaneOpKind.Fma | LaneOpKind.SatAdd | LaneOpKind.SatSub | LaneOpKind.PopCount
+-        | LaneOpKind.UDot | LaneOpKind.SDot | LaneOpKind.Madd | LaneOpKind.WidenU8 | LaneOpKind.WidenI8 | LaneOpKind.UsDot | LaneOpKind.Compress => true
++        | LaneOpKind.UDot | LaneOpKind.SDot | LaneOpKind.Madd | LaneOpKind.MaddUbs | LaneOpKind.WidenU8 | LaneOpKind.WidenI8 | LaneOpKind.UsDot | LaneOpKind.Compress => true
+         _ => false
+     }
+ }
+diff --git a/compiler/llvm/simd/lane_ops.blood b/compiler/llvm/simd/lane_ops.blood
+index 832327d..051c8ba 100644
+--- a/compiler/llvm/simd/lane_ops.blood
++++ b/compiler/llvm/simd/lane_ops.blood
+@@ -257,15 +257,67 @@ priv fn emit_lane_madd(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, dst: Opt
+     let av = load_lane_value(mut out, mut fe, ctx.c.f, args[0], in_vt, lane_align(ap.align))
+     let bv = load_lane_value(mut out, mut fe, ctx.c.f, args[1], in_vt, lane_align(bp.align))
+     let n = fresh_tmp(mut fe)
+-    emit_ir3(mut out, fe, "  %lmadd_a_~n = sext ~0 ~1 to ~2\n", n, in_vt, av, wide_vt)
+-    emit_ir3(mut out, fe, "  %lmadd_b_~n = sext ~0 ~1 to ~2\n", n, in_vt, bv, wide_vt)
+-    emit_ir1(mut out, fe, "  %lmadd_m_~n = mul ~0 %lmadd_a_~n, %lmadd_b_~n\n", n, wide_vt)
+-    emit_ir3(mut out, fe, "  %lmadd_e_~n = shufflevector ~0 %lmadd_m_~n, ~0 poison, ~1 ~2\n", n, wide_vt, out_vt, lane_stride_mask(0, 2, w))
+-    emit_ir3(mut out, fe, "  %lmadd_o_~n = shufflevector ~0 %lmadd_m_~n, ~0 poison, ~1 ~2\n", n, wide_vt, out_vt, lane_stride_mask(1, 2, w))
+-    emit_ir1(mut out, fe, "  %lmadd_r_~n = add ~0 %lmadd_e_~n, %lmadd_o_~n\n", n, out_vt)
++    let isa = fn_simd_isa(ctx.c.simd_isa, ctx.c.simd_features)
++    if isa is SimdIsa.X86Ssse3 || isa is SimdIsa.X86Avx2 || isa is SimdIsa.X86Avx512Bw {
++        let name = if w == 8u64 { "llvm.x86.avx2.pmadd.wd" } else { "llvm.x86.sse2.pmadd.wd" }
++        let decl = if w == 8u64 { "declare <8 x i32> @$name(<16 x i16>, <16 x i16>) nounwind readnone" } else { "declare <4 x i32> @$name(<8 x i16>, <8 x i16>) nounwind readnone" }
++        fe.traps.sites.push(c_decl(name, decl))
++        let call_args: str = "${in_vt} ${av}, ${in_vt} ${bv}"
++        emit_ir3(mut out, fe, "  %lmadd_r_~n = call ~0 @~1(~2)\n", n, out_vt, name, call_args)
++    } else {
++        emit_ir3(mut out, fe, "  %lmadd_a_~n = sext ~0 ~1 to ~2\n", n, in_vt, av, wide_vt)
++        emit_ir3(mut out, fe, "  %lmadd_b_~n = sext ~0 ~1 to ~2\n", n, in_vt, bv, wide_vt)
++        emit_ir1(mut out, fe, "  %lmadd_m_~n = mul ~0 %lmadd_a_~n, %lmadd_b_~n\n", n, wide_vt)
++        emit_ir3(mut out, fe, "  %lmadd_e_~n = shufflevector ~0 %lmadd_m_~n, ~0 poison, ~1 ~2\n", n, wide_vt, out_vt, lane_stride_mask(0, 2, w))
++        emit_ir3(mut out, fe, "  %lmadd_o_~n = shufflevector ~0 %lmadd_m_~n, ~0 poison, ~1 ~2\n", n, wide_vt, out_vt, lane_stride_mask(1, 2, w))
++        emit_ir1(mut out, fe, "  %lmadd_r_~n = add ~0 %lmadd_e_~n, %lmadd_o_~n\n", n, out_vt)
++    }
+     bind_lane_vec(mut out, fe, d, ctx.vt, "%lmadd_r_$n", ctx.al)
+ }
+ 
++priv fn emit_lane_maddubs(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, dst: Option<u32>, args: Vec<u32>) fails { BodyGap } {
++    let Option.Some(d) = dst else { fail BodyGap { reason: "lane maddubs missing dst" } }
++    if args.len() != 2 { fail BodyGap { reason: "lane maddubs args" } }
++    let w = ctx.w
++    if !(ctx.parts.scalar is BirScalar.I16) || ctx.parts.bool_lane || !(w == 8u64 || w == 16u64) {
++        fail BodyGap { reason: "lane maddubs result shape" }
++    }
++    let n_bytes = w * 2u64
++    let Option.Some(ap) = lane_emit_parts(ctx.m, body_reg_ty(ctx.c, args[0])) else { fail BodyGap { reason: "lane maddubs operand type" } }
++    let Option.Some(bp) = lane_emit_parts(ctx.m, body_reg_ty(ctx.c, args[1])) else { fail BodyGap { reason: "lane maddubs operand type" } }
++    if !(ap.scalar is BirScalar.U8) || ap.bool_lane || ap.width.to_u64() != n_bytes
++        || !(bp.scalar is BirScalar.I8) || bp.bool_lane || bp.width.to_u64() != n_bytes {
++        fail BodyGap { reason: "lane maddubs shape" }
++    }
++    let in_vt = "<${n_bytes} x i8>"
++    let av = load_lane_value(mut out, mut fe, ctx.c.f, args[0], in_vt, lane_align(ap.align))
++    let bv = load_lane_value(mut out, mut fe, ctx.c.f, args[1], in_vt, lane_align(bp.align))
++    let n = fresh_tmp(mut fe)
++    let isa = fn_simd_isa(ctx.c.simd_isa, ctx.c.simd_features)
++    if w == 16u64 && (isa is SimdIsa.X86Avx2 || isa is SimdIsa.X86Avx512Bw) {
++        let name = "llvm.x86.avx2.pmadd.ub.sw"
++        fe.traps.sites.push(c_decl(name, "declare <16 x i16> @$name(<32 x i8>, <32 x i8>) nounwind readnone"))
++        let call_args: str = "${in_vt} ${av}, ${in_vt} ${bv}"
++        emit_ir3(mut out, fe, "  %lmub_r_~n = call ~0 @~1(~2)\n", n, ctx.vt, name, call_args)
++    } else if w == 8u64 && (isa is SimdIsa.X86Ssse3 || isa is SimdIsa.X86Avx2 || isa is SimdIsa.X86Avx512Bw) {
++        let name = "llvm.x86.ssse3.pmadd.ub.sw.128"
++        fe.traps.sites.push(c_decl(name, "declare <8 x i16> @$name(<16 x i8>, <16 x i8>) nounwind readnone"))
++        let call_args: str = "${in_vt} ${av}, ${in_vt} ${bv}"
++        emit_ir3(mut out, fe, "  %lmub_r_~n = call ~0 @~1(~2)\n", n, ctx.vt, name, call_args)
++    } else {
++        let in16 = "<${n_bytes} x i16>"
++        let name = "llvm.sadd.sat.v${w}i16"
++        fe.traps.sites.push(c_decl(name, "declare ${ctx.vt} @$name(${ctx.vt}, ${ctx.vt}) nounwind readnone"))
++        emit_ir3(mut out, fe, "  %lmub_a_~n = zext ~0 ~1 to ~2\n", n, in_vt, av, in16)
++        emit_ir3(mut out, fe, "  %lmub_b_~n = sext ~0 ~1 to ~2\n", n, in_vt, bv, in16)
++        emit_ir1(mut out, fe, "  %lmub_m_~n = mul ~0 %lmub_a_~n, %lmub_b_~n\n", n, in16)
++        emit_ir3(mut out, fe, "  %lmub_e_~n = shufflevector ~0 %lmub_m_~n, ~0 poison, ~1 ~2\n", n, in16, ctx.vt, lane_stride_mask(0, 2, w))
++        emit_ir3(mut out, fe, "  %lmub_o_~n = shufflevector ~0 %lmub_m_~n, ~0 poison, ~1 ~2\n", n, in16, ctx.vt, lane_stride_mask(1, 2, w))
++        emit_ir4(mut out, fe, "  %lmub_r_~n = call ~0 @~1(~0 %lmub_e_~n, ~0 %lmub_o_~n)\n", n, ctx.vt, name, "", "")
++    }
++    bind_lane_vec(mut out, fe, d, ctx.vt, "%lmub_r_$n", ctx.al)
++}
++
+ priv fn emit_lane_widen(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, kind: LaneOpKind, dst: Option<u32>, args: Vec<u32>) fails { BodyGap } {
+     let Option.Some(d) = dst else { fail BodyGap { reason: "lane widen missing dst" } }
+     if args.len() != 1 { fail BodyGap { reason: "lane widen args" } }
+@@ -514,6 +566,7 @@ pub fn emit_lane_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut
+         LaneOpKind.Madd => emit_lane_madd(mut out, mut fe, ctx, dst, args)?
+         LaneOpKind.WidenU8 | LaneOpKind.WidenI8 => emit_lane_widen(mut out, mut fe, ctx, kind, dst, args)?
+         LaneOpKind.UsDot => emit_lane_usdot(mut out, mut fe, ctx, dst, args)?
++        LaneOpKind.MaddUbs => emit_lane_maddubs(mut out, mut fe, ctx, dst, args)?
+         LaneOpKind.Compress => emit_lane_compress(mut out, mut fe, ctx, dst, args)?
+     }
+ }
+@@ -550,6 +603,21 @@ pub fn push_lane_op_decls(m: BirModule, isa: SimdIsa, dotprod: bool, ty: u32, ki
+                 set.push(c_decl("llvm.aarch64.neon.sdot.v4i32.v16i8", "declare <4 x i32> @llvm.aarch64.neon.sdot.v4i32.v16i8(<4 x i32>, <16 x i8>, <16 x i8>) nounwind readnone"))
+             }
+         }
++        LaneOpKind.Madd => if isa is SimdIsa.X86Ssse3 || isa is SimdIsa.X86Avx2 || isa is SimdIsa.X86Avx512Bw {
++            let name = if w == 8u64 { "llvm.x86.avx2.pmadd.wd" } else { "llvm.x86.sse2.pmadd.wd" }
++            let decl = if w == 8u64 { "declare <8 x i32> @$name(<16 x i16>, <16 x i16>) nounwind readnone" } else { "declare <4 x i32> @$name(<8 x i16>, <8 x i16>) nounwind readnone" }
++            set.push(c_decl(name, decl))
++        }
++        LaneOpKind.MaddUbs => {
++            if w == 16u64 && (isa is SimdIsa.X86Avx2 || isa is SimdIsa.X86Avx512Bw) {
++                set.push(c_decl("llvm.x86.avx2.pmadd.ub.sw", "declare <16 x i16> @llvm.x86.avx2.pmadd.ub.sw(<32 x i8>, <32 x i8>) nounwind readnone"))
++            } else if w == 8u64 && (isa is SimdIsa.X86Ssse3 || isa is SimdIsa.X86Avx2 || isa is SimdIsa.X86Avx512Bw) {
++                set.push(c_decl("llvm.x86.ssse3.pmadd.ub.sw.128", "declare <8 x i16> @llvm.x86.ssse3.pmadd.ub.sw.128(<16 x i8>, <16 x i8>) nounwind readnone"))
++            } else {
++                let name = "llvm.sadd.sat.v${w}i16"
++                set.push(c_decl(name, "declare $vt @$name($vt, $vt) nounwind readnone"))
++            }
++        }
+         LaneOpKind.Movemask => if (isa is SimdIsa.Neon || isa is SimdIsa.NeonCrypto) && (w == 16 || w == 32 || w == 64) {
+             set.push(c_decl("llvm.aarch64.neon.addp.v16i8", "declare <16 x i8> @llvm.aarch64.neon.addp.v16i8(<16 x i8>, <16 x i8>) nounwind readnone"))
+             if w == 16 {
+diff --git a/compiler/llvm/unit/export.blood b/compiler/llvm/unit/export.blood
+index 02a39ea..ac86fce 100644
+--- a/compiler/llvm/unit/export.blood
++++ b/compiler/llvm/unit/export.blood
+@@ -348,7 +348,7 @@ priv fn export_op_is_trap_free(op: BirOp) -> bool {
+                 | LaneOpKind.StoreSlice | LaneOpKind.Alignr => bounds_trap_free(bounds, BoundsPolicy.Checked)
+                 LaneOpKind.Movemask | LaneOpKind.Select | LaneOpKind.Swizzle | LaneOpKind.Fma
+                 | LaneOpKind.SatAdd | LaneOpKind.SatSub | LaneOpKind.ReduceAdd | LaneOpKind.PopCount
+-                | LaneOpKind.UDot | LaneOpKind.SDot | LaneOpKind.Madd | LaneOpKind.WidenU8
++                | LaneOpKind.UDot | LaneOpKind.SDot | LaneOpKind.Madd | LaneOpKind.MaddUbs | LaneOpKind.WidenU8
+                 | LaneOpKind.WidenI8 | LaneOpKind.UsDot | LaneOpKind.Compress => true
+             }
+         }
+diff --git a/compiler/own/plan/s2_prune/xfer.blood b/compiler/own/plan/s2_prune/xfer.blood
+index d1f316c..915c55b 100644
+--- a/compiler/own/plan/s2_prune/xfer.blood
++++ b/compiler/own/plan/s2_prune/xfer.blood
+@@ -391,7 +391,7 @@ priv fn intrinsic_xfer(id: blood.intrinsics.IntrinsicId) -> IntrinsicXfer {
+         | .BufferCopies | .Steps | .TestCheck | .VolatileZeroBytes | .VolatileZeroSlice => IntrinsicXfer.Clear
+         // SIMD lane, memory, and arithmetic ops produce raw vectors or scalars (unlike SimdFromArray/SimdToArray copies).
+         .SimdLane | .SimdSplat | .SimdLoad | .SimdLoadSlice | .SimdStore | .SimdStoreSlice | .SimdMovemask | .SimdSelect | .SimdSwizzle | .SimdAlignr
+-        | .SimdFma | .SimdSatAdd | .SimdSatSub | .SimdReduceAdd | .SimdPopcount | .SimdUdot | .SimdSdot | .SimdMadd | .SimdWidenU8 | .SimdWidenI8
++        | .SimdFma | .SimdSatAdd | .SimdSatSub | .SimdReduceAdd | .SimdPopcount | .SimdUdot | .SimdSdot | .SimdMadd | .SimdMaddUbs | .SimdWidenU8 | .SimdWidenI8
+         | .SimdUsdot | .SimdCompress => IntrinsicXfer.Clear
+         // Atomics and park/wake return raw addresses, scalars, or unit; none propagate tracked loans.
+         .AtomicAddr | .AtomicFence | .AtomicCompareExchange | .AtomicCompareExchangeAt | .AtomicFetchAdd | .AtomicFetchAddAt | .AtomicFetchAnd
+diff --git a/compiler/prove/bir/op_types.blood b/compiler/prove/bir/op_types.blood
+index c1571db..d4add43 100644
+--- a/compiler/prove/bir/op_types.blood
++++ b/compiler/prove/bir/op_types.blood
+@@ -385,6 +385,14 @@ priv fn verify_op_types(m: compiler.BirModule, f: compiler.BirFunction, inst: co
+                     let bt = m.types[type_idx_rule(m, regs[args[1].to_u64()], compiler.VerifyRule.BinaryRight)?]
+                     req_rule(at is compiler.BirTypeNode.Simd { lane: compiler.BirScalar.I16, width: aw } && aw == w2 && bt is compiler.BirTypeNode.Simd { lane: compiler.BirScalar.I16, width: bw } && bw == w2, compiler.VerifyRule.BinaryRight)?
+                 }
++                compiler.LaneOpKind.MaddUbs => {
++                    let ok = tn is compiler.BirTypeNode.Simd { lane: compiler.BirScalar.I16, width: w } && (w == 8u32 || w == 16u32)
++                    req_rule(ok && dst is Option.Some { value: d } && regs[d.to_u64()] == ty && args.len() == 2 && place is Option.None, compiler.VerifyRule.BinaryResult)?
++                    let w2 = match tn { compiler.BirTypeNode.Simd { width, .. } => width * 2u32, _ => 0u32 }
++                    let at = m.types[type_idx_rule(m, regs[args[0].to_u64()], compiler.VerifyRule.BinaryLeft)?]
++                    let bt = m.types[type_idx_rule(m, regs[args[1].to_u64()], compiler.VerifyRule.BinaryRight)?]
++                    req_rule(at is compiler.BirTypeNode.Simd { lane: compiler.BirScalar.U8, width: aw } && aw == w2 && bt is compiler.BirTypeNode.Simd { lane: compiler.BirScalar.I8, width: bw } && bw == w2, compiler.VerifyRule.BinaryRight)?
++                }
+                 compiler.LaneOpKind.WidenU8 | compiler.LaneOpKind.WidenI8 => {
+                     let ok = tn is compiler.BirTypeNode.Simd { lane: compiler.BirScalar.I16, width: w } && simd_width_ok(w)
+                     req_rule(ok && dst is Option.Some { value: d } && regs[d.to_u64()] == ty && args.len() == 1 && place is Option.None, compiler.VerifyRule.UnaryResult)?
+diff --git a/compiler/prove/domain/check.blood b/compiler/prove/domain/check.blood
+index 8cc5c75..28b2386 100644
+--- a/compiler/prove/domain/check.blood
++++ b/compiler/prove/domain/check.blood
+@@ -94,7 +94,7 @@ priv fn vb_check_op(types: Vec<compiler.BirTypeNode>, f: compiler.BirFunction, m
+                 compiler.LaneOpKind.Movemask | compiler.LaneOpKind.Select | compiler.LaneOpKind.Swizzle
+                 | compiler.LaneOpKind.Fma | compiler.LaneOpKind.SatAdd | compiler.LaneOpKind.SatSub
+                 | compiler.LaneOpKind.ReduceAdd | compiler.LaneOpKind.PopCount | compiler.LaneOpKind.UDot
+-                | compiler.LaneOpKind.SDot | compiler.LaneOpKind.Madd | compiler.LaneOpKind.WidenU8
++                | compiler.LaneOpKind.SDot | compiler.LaneOpKind.Madd | compiler.LaneOpKind.MaddUbs | compiler.LaneOpKind.WidenU8
+                 | compiler.LaneOpKind.WidenI8 | compiler.LaneOpKind.UsDot
+                 | compiler.LaneOpKind.Compress => match bounds {
+                     compiler.Bounds.Checked | compiler.Bounds.Proved => bounds
+diff --git a/std/simd.blood b/std/simd.blood
+index dc2b67b..f7edee8 100644
+--- a/std/simd.blood
++++ b/std/simd.blood
+@@ -245,6 +245,9 @@ pub fn std.simd.u8x16.udot(acc: simd<u32, 4>, a: simd<u8, 16>, b: simd<u8, 16>)
+ /// 2^32 when added to `acc`): lowers to `LaneOpKind.UsDot` (x86-64 AVX-512 VNNI `vpdpbusd` when
+ /// enabled, else exact widening multiply-add).
+ pub fn std.simd.u8x16.usdot(acc: simd<i32, 4>, a: simd<u8, 16>, b: simd<i8, 16>) -> simd<i32, 4> = @intrinsic("simd_usdot");
++/// Eight signed `i16` sums of adjacent byte pairs: `a[2*k]*b[2*k] + a[2*k+1]*b[2*k+1]`,
++/// saturated to `i16` (x86 `vpmaddubsw`; portable widening fallback elsewhere).
++pub fn std.simd.u8x16.maddubs(a: simd<u8, 16>, b: simd<i8, 16>) -> simd<i16, 8> = @intrinsic("simd_maddubs");
+ /// Packs lanes where `mask[i]` is `true` into the lowest output lanes preserving order,
+ /// zero-filling the trailing lanes. Lowers to `LaneOpKind.Compress` (x86-64 AVX-512 VBMI2
+ /// `vpcompressb` when enabled, else portable fallback).
+@@ -305,6 +308,9 @@ pub fn std.simd.u8x32.select(m: simd<bool, 32>, t: simd<u8, 32>, f: simd<u8, 32>
+ /// 2^32 when added to `acc`): lowers to `LaneOpKind.UsDot` (x86-64 AVX-512 VNNI `vpdpbusd` when
+ /// enabled, else exact widening multiply-add).
+ pub fn std.simd.u8x32.usdot(acc: simd<i32, 8>, a: simd<u8, 32>, b: simd<i8, 32>) -> simd<i32, 8> = @intrinsic("simd_usdot");
++/// Sixteen signed `i16` sums of adjacent byte pairs: `a[2*k]*b[2*k] + a[2*k+1]*b[2*k+1]`,
++/// saturated to `i16` (x86 AVX2 `vpmaddubsw`; portable widening fallback elsewhere).
++pub fn std.simd.u8x32.maddubs(a: simd<u8, 32>, b: simd<i8, 32>) -> simd<i16, 16> = @intrinsic("simd_maddubs");
+ /// Packs lanes where `mask[i]` is `true` into the lowest output lanes preserving order,
+ /// zero-filling the trailing lanes. Lowers to `LaneOpKind.Compress` (x86-64 AVX-512 VBMI2
+ /// `vpcompressb` when enabled, else portable fallback).

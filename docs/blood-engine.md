@@ -1118,3 +1118,127 @@ where Blood exposes them, remove the remaining per-block slice/bounds work in
 the graniter and Qwen decode paths, and raise the Granite prompt batch size
 beyond 5 only after the kernel is faster. Start the phone port when the x86
 decode ratio is near or above 1.5x.
+
+## Step 5: byte-pair multiply-add (`maddubs`) and the FFI ceiling
+
+Date: 2026-12-23. Same Fedora host, Intel i5-10210U, 4 cores / 8 threads,
+15 GiB RAM, unpinned clock (2.40 GHz at the start of the final run and
+3.40 GHz at the next sample), rootless Podman image `d4f828389f8a` with
+Clang 21.1.8, 8 threads (`BLOOD_THREADS=8`). The 5-token prompt and 32 greedy
+tokens are the same as in Steps 3 and 4. llama.cpp T8 reference numbers are
+the same-session figures from Step 4: Granite prompt 80.52 / decode 59.40
+t/s, Qwen3 prompt 64.39 / decode 27.11 t/s.
+
+### Results table
+
+| Step | Change | Granite prompt t/s | Granite decode t/s | Qwen3 prompt t/s | Qwen3 decode t/s |
+|---|---|---:|---:|---:|---:|
+| Step 4 baseline | scalar/widened `i16x16.madd` kernels | 26.30 | 23.07 | 17.83 | 16.18 |
+| 5a | existing `std.simd` only (u8.usdot, widening/pairs) | 25.94 | 22.87 | 18.25 | 16.15 |
+| 5b | new `simd_maddubs` + explicit x86 `pmadd.wd` lowering | 28.52 | 25.49 | 16.46 | 15.65 |
+| 5c | two-block Q4_0 unroll and `f32` precomputed `qsum` correction | 29.36 | 25.97 | 20.51 | 17.28 |
+| 5 final | same as 5c, second confirmation run | 28.80 | 25.22 | 20.35 | 17.13 |
+
+Final 8-thread timings: Granite prompt 173.6 ms / 28.80 t/s, decode 1229.4 ms
+/ 25.22 t/s; Qwen3 prompt 245.7 ms / 20.35 t/s, decode 1809.9 ms / 17.13 t/s.
+
+| Model | Blood prompt / llama T8 | Blood decode / llama T8 |
+|---|---:|---:|
+| Granite MoE | 28.80 / 80.52 = 0.358x | 25.22 / 59.40 = 0.425x |
+| Qwen3-1.7B | 20.35 / 64.39 = 0.316x | 17.13 / 27.11 = 0.632x |
+
+All 32 greedy ids match llama.cpp on both models at 8 threads after the final
+change:
+- Qwen3: `12095,13,576,6722,315,279,3639,4180,374,6515,11,422,727,13,576,6722,315,279,3639,15072,374,7148,13,576,6722,315,279,3639,4180,315,5159,374`
+- Granite: `2716,297,30,461,322,10769,438,45600,32,203,203,9927,44,6180,438,322,18926,432,45600,49,203,10963,44,886,18926,432,45600,438,2716,297,32,203`
+
+### Step 1: what existing `std.simd` could express
+
+The existing surface has `u8x16.usdot` / `u8x32.usdot` and
+`i16x16.madd`, but no byte-pair multiply-add with signed saturation. The
+shortest existing composition still widens bytes to `i16` or uses scalar
+`usdot` loops that LLVM does not lower to one `vpmaddubsw`:
+
+- IQ1_S microbench (`iq1s_bench`, same 512x8 slice, 8 threads):
+  `v6_madd_f64pair` 164.9 us vs new `v9_maddubs` 224.1 us. IQ1_S stores a
+  grid index plus correction and needs extra table work, so `maddubs` is not
+  a win there; the engine does not use IQ1_S in the Qwen3/Granite path.
+- Q4_0/Q6_K in the engine with only existing `usdot` variants was slower than
+  the Step 4 baseline (Granite 25.94 / 22.87, Qwen3 18.25 / 16.15), so the
+  existing shape was not enough.
+
+### Step 2: new compiler intrinsic and patch
+
+Added `simd_maddubs` to Blood:
+
+- `std.simd`: `u8x16.maddubs(a: simd<u8,16>, b: simd<i8,16>) -> simd<i16,8>`
+  and `u8x32.maddubs(...) -> simd<i16,16>`. Semantics are per-pair
+  `u8 * i8` products summed with saturating `i16` add.
+- x86_64 lowering: 32-byte form uses `llvm.x86.avx2.pmadd.ub.sw` (assembly
+  contains `vpmaddubsw`); 16-byte form uses
+  `llvm.x86.ssse3.pmadd.ub.sw.128`.
+- Other targets (including arm64): portable fallback widens to `i16`,
+  multiplies, deinterleaves the even/odd products and uses
+  `llvm.sadd.sat.v{8|16}i16`. The arm64 IR probe emits `mul <16 x i16>` and
+  `llvm.sadd.sat.v8i16`; it relies on LLVM's NEON selection, not a dedicated
+  `smull`/`sdot` intrinsic. This is a known limitation of the patch.
+- Also fixed `LaneOpKind.Madd` x86 lowering to use explicit
+  `llvm.x86.avx2.pmadd.wd` (16 lane) / `llvm.x86.sse2.pmadd.wd` (8 lane)
+  after LLVM had expanded `madd(pairs, splat(1))` into slow
+  `vpmovsxwd`/`vphaddd`. The native asm backend refuses `.MaddUbs` with
+  `NativeGap.Inst(.LaneOp)`.
+
+Patch size against dev commit `cb80720623cdddd17f3681102982d8a5ba7c3696`:
+17 files changed, 145 insertions, 28 deletions; 456 diff lines / 35,733 bytes.
+The complete diff is kept at `blood/patches/simd_maddubs.patch`.
+
+Compiler checks:
+- Compiler source `blood-stage1 check` passed (exit 0).
+- Existing lane-op interpreter test suite in the container:
+  `blood-stage1 test compiler/eval/interp_simd_tests.blood` passed 22/22
+  (`executed=22 passed=22 failed=0 refused=0`, exit 0).
+- Project `blood-stage1 check` passed; all binaries release-built with the
+  new stage1.
+
+### Step 3: FFI ceiling on the same slice
+
+A tiny C kernel (`blood/ref/ffi_q6k_ceil.c`) with the real
+`_mm256_maddubs_epi16` path is linked through a local FFI package
+(`/home/yoav/blood/ffibench`, `Ffi { symbols: ["q6k_ceil"], common: Link { c_sources: ["src/kernel.c"], c_flags: ["-O3", "-pthread"] } }`).
+It reads the same Qwen3 Q6_K slice (offset 5960256, 512 rows, 8 blocks,
+`data/q8_q6k.bin`), uses the same `join16` scale vector and the same Q6_K
+algorithm, and measures 50 matvec iterations:
+
+| Path | 1 thread | 8 threads |
+|---|---:|---:|
+| C FFI `maddubs` ceiling | 62.4 us/matvec | 31.6 us/matvec |
+| Blood `quant_matvec` Q6_K | 76.2 us/matvec | not run standalone; engine path at 8 threads |
+
+The single-thread gap is 76.2 vs 62.4 us (about 18%). The 8-thread C run is
+2x faster than its own single-thread run and reaches about 27 GB/s on this
+860 KB slice, so it is memory-bandwidth bound. The FFI number is a ceiling
+for the Q6_K kernel, not a reason to replace Blood: Blood is now close to
+the C kernel on the same slice and the compiler is no longer the main gap.
+
+### Step 4: small wins tried
+
+- **Q4_0 two-block unroll** in `dot_row_q4_0` and `gemm_row_q4_0`: kept. It
+  raised Qwen3 prompt from 16.4 to 18.9 t/s and with the next change to 20.5.
+- **`qsum` as `[f32]`**: quantization stores `-8 * sum(q)` directly, so the
+  Q4_0 kernels do `corr += d * qsum[bi]` without an integer convert and
+  shift. Kept; Qwen3 decode rose from 15.7 to 17.1 t/s.
+- **32 rows per thread chunk**: tested in all 16-row kernels; tokens matched,
+  but Granite decode moved 25.97 to 25.73 t/s and Qwen3 decode 17.28 to
+  17.20 t/s. No gain, reverted to 16 rows.
+- **q8 pointer bump once per block**: tested in `dot_row_q4_0`; it kept
+  tokens matching but Qwen3 decode fell to 14.0 t/s. Reverted to indexed
+  loads.
+
+### Should the phone port start now?
+
+No. The 8-thread ratios are still 0.32-0.36x on prompt and 0.43-0.63x on
+decode on this x86 host, below the earlier 1.5x decode target. The quantized
+kernels now use `vpmaddubsw` where it wins, and the Q6_K slice is within
+about 18% of the C FFI ceiling, but Granite prompt/decode and Qwen3 prompt
+still need kernel work (smaller unpack/bounds overhead and a batched MoE
+prompt path) before a phone port locks in the engine.
