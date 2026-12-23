@@ -1923,3 +1923,30 @@ These are shared-phone timings with the resident model competing for the device;
 ### Ratios
 
 Short-prompt ratios remain the Step 10 medians (unchanged batch paths): Granite 0.610x prompt / 0.591x decode of llama.cpp T8; Qwen3 0.479x prompt / 0.663x decode. The Qwen 512 prompt vs token-by-token baseline is 45.38 / 18.23 = 2.49x (old vector path 3.23x; the exact helper traded some speed for 32/32 parity). Granite long prompts now match the baseline path at ~1.0x (512 prompt 31.62 s; 989 prompt 95.59 s vs baseline 101.57 s).
+
+
+## Granite chunk drift fix, q8_0 KV, phone thread ceiling (2026-12-23)
+
+### Granite chunk drift
+- Debug comparison of chunk32 vs token latents on P32 isolated the first >1e-5 difference at layer 0, token 1, attention output: chunk `-24.309652` vs token `-24.309769` (1.17e-4).
+- Two causes: (1) chunk attention used explicit `f32x8.fma` and blocked-lane dot reduction, while the token path computes scalar mul+add in token order; (2) chunk V used the Q3_K q8 GEMM path, whose low bits differ from token Q3_K q16 matvec (`v[1] 1.045329` vs `1.0453293`).
+- Fix: Granite chunk attention now uses scalar token-order dot/value (`attention_chunk_exact_scalar`), Granite chunk V uses per-token `matvec_q3_k` with q16 activations, and the Granite chunk branch is re-enabled for prompts >5 tokens.
+- 32/32 greedy ids match token baseline:
+  - P32: `1182,636,32,203,203,1318,18926,432,45600,438,2716,297,32,203,203,10921`.
+  - G512: `1182,18926,32,203,203,1318,18926,432,45600,438` repeating; 32/32 match.
+  - G989: `45600,438,1318,18926,432,45600,438,322,10769,322,432` repeating; 32/32 match `engine_base2`.
+- Granite G512 prompt: 15303.1 ms, 33.46 t/s (token baseline 31618.7 ms, 16.19 t/s). G989 prompt: 40722.9 ms, 24.29 t/s (token baseline 100869.2 ms, 9.80 t/s).
+
+### q8_0 KV cache (Qwen)
+- Qwen K/V stored as int8 with one fp16 scale per 32-value block (`kvq` bytes + `kvsc` u16 scales).
+- Memory: 57,344 values/token -> 60,928 B/token (59.5 KiB) with scales, vs 229,376 B/token f32 (36.8% of f32). 12,000 tokens = 731.1 MB = 0.681 GiB (~697 MiB), fits next to the phone pager.
+- Qwen Q512 with q8_0 KV gives the exact same 32 greedy ids as f32 KV: `4180,315,5159,13,576,6722,315,9625,374,279,3639` repeated, ending `...279`. Prompt 22416.5 ms, 22.84 t/s.
+- Qwen Q1k: prompt 40479.3 ms, 25.30 t/s. Q4k (4096): prompt 265512.4 ms, 15.43 t/s (q8_0 dequant overhead; prior f32 online 248571 ms, 16.48 t/s).
+
+### Phone Q6_K thread reps (shared phone pager stayed running)
+- 5 reps each, ns per 512x2048 Q6_K matvec (860,160 B, ~3.2 GB/s at 1 thread):
+  - 1 thread: median 346,681 ns, spread 238,222-447,419 (209,197 ns)
+  - 2 threads: median 410,334 ns, spread 383,127-417,060 (33,933 ns)
+  - 4 threads: median 282,371 ns, spread 250,117-327,151 (77,034 ns)
+  - 8 threads: median 273,142 ns, spread 252,684-417,036 (164,352 ns)
+- Extra threads do not improve throughput; 1T/4T/8T are within noise and 2T is slower. At ~3.1-3.2 GB/s this is below phone DRAM bandwidth: single-core compute/latency-bound with scheduling noise/thread overhead on the shared device, not memory-bandwidth-limited.
