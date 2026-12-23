@@ -558,6 +558,186 @@ fn transpose_dense_stride(src: [f32], rows: u64, n_tok: u64, stride: u64, mut ds
     }
 }
 
+
+fn attention_chunk_fma(
+    q: [f32], kv: [f32], mut ao: [f32], mut scores: [f32], scale: f32,
+    il: u64, pos0: u64, n_tok: u64, max_seq: u64,
+    n_head: u64, n_head_kv: u64, head_dim: u64, kv_dim: u64,
+    qn_dim: u64, n_embd: u64,
+) {
+    let group: u64 = n_head / n_head_kv
+    let hc8: u64 = head_dim / 8u64
+    let qtile: [f32; 1024] = [0.0f32; 1024]
+    for h in 0..n_head {
+        let hk: u64 = h / group
+        let q0: u64 = 0u64
+        while q0 < n_tok {
+            let rem: u64 = n_tok - q0
+            let qn: u64 = if rem > 8u64 { 8u64 } else { rem }
+            for i in 0..head_dim {
+                for l in 0..8u64 {
+                    if l < qn {
+                        qtile[i * 8u64 + l] = q[(q0 + l) * qn_dim + h * head_dim + i]
+                    } else {
+                        qtile[i * 8u64 + l] = 0.0f32
+                    }
+                }
+            }
+            let last_k: u64 = pos0 + q0 + qn - 1u64
+            for u in 0..(last_k + 1u64) {
+                let kb: u64 = ((il * 2u64) * max_seq + u) * kv_dim + hk * head_dim
+                let acc = std.simd.f32x8.splat(0.0f32)
+                for i in 0..head_dim {
+                    let qv = std.simd.f32x8.load_slice(qtile, i * 8u64)
+                    let kvv = std.simd.f32x8.splat(kv[kb + i])
+                    acc = std.simd.f32x8.fma(qv, kvv, acc)
+                }
+                let av: [f32; 8] = std.simd.f32x8.to_array(acc)
+                for l in 0..qn {
+                    if pos0 + q0 + l >= u {
+                        scores[(q0 + l) * max_seq + u] = av[l] * scale
+                    }
+                }
+            }
+            for l in 0..qn {
+                let t: u64 = q0 + l
+                let kpos: u64 = pos0 + t
+                let sb: u64 = t * max_seq
+                let mx: f32 = scores[sb]
+                for u in 1..(kpos + 1u64) {
+                    if scores[sb + u] > mx { mx = scores[sb + u] }
+                }
+                let ssum: f32 = 0.0f32
+                for u in 0..(kpos + 1u64) {
+                    let ev: f32 = std.f32.exp(scores[sb + u] - mx)
+                    scores[sb + u] = ev
+                    ssum += ev
+                }
+                let ab: u64 = t * n_embd + h * head_dim
+                for i in 0..head_dim { ao[ab + i] = 0.0f32 }
+                for u in 0..(kpos + 1u64) {
+                    scores[sb + u] = scores[sb + u] / ssum
+                }
+                for k in 0..hc8 {
+                    let acc = std.simd.f32x8.splat(0.0f32)
+                    for u in 0..(kpos + 1u64) {
+                        let vb: u64 = ((il * 2u64 + 1u64) * max_seq + u) * kv_dim + hk * head_dim
+                        let wtv = std.simd.f32x8.splat(scores[sb + u])
+                        let vv = std.simd.f32x8.load_slice(kv, vb + k * 8u64)
+                        acc = std.simd.f32x8.fma(wtv, vv, acc)
+                    }
+                    std.simd.f32x8.store_slice(acc, mut ao, ab + k * 8u64)
+                }
+            }
+            q0 += qn
+        }
+    }
+}
+
+
+fn attention_chunk_online(
+    q: [f32], kv: [f32], mut ao: [f32], mut scores: [f32], scale: f32,
+    il: u64, pos0: u64, n_tok: u64, max_seq: u64,
+    n_head: u64, n_head_kv: u64, head_dim: u64, kv_dim: u64,
+    qn_dim: u64, n_embd: u64,
+) needs { std.tasks.Tasks } {
+    let group: u64 = n_head / n_head_kv
+    let hc8: u64 = head_dim / 8u64
+    let out_stride: u64 = n_tok * head_dim
+    std.tasks.par_for_chunks_mut<f32>(mut scores, out_stride, |h: u64, mut ch: [f32]| -> () {
+        if h < n_head {
+            let hk: u64 = h / group
+            let qtile: [f32; 1024] = [0.0f32; 1024]
+            let num: [f32; 1024] = [0.0f32; 1024]
+            let mx: [f32; 8] = [0.0f32; 8]
+            let ssum: [f32; 8] = [0.0f32; 8]
+            let pf: [f32; 8] = [0.0f32; 8]
+            let fac: [f32; 8] = [0.0f32; 8]
+            let act: [bool; 8] = [false; 8]
+            let q0: u64 = 0u64
+            while q0 < n_tok {
+                let rem: u64 = n_tok - q0
+                let qn: u64 = if rem > 8u64 { 8u64 } else { rem }
+                for i in 0..head_dim {
+                    for l in 0..8u64 {
+                        if l < qn {
+                            qtile[i * 8u64 + l] = q[(q0 + l) * qn_dim + h * head_dim + i]
+                        } else {
+                            qtile[i * 8u64 + l] = 0.0f32
+                        }
+                    }
+                }
+                for l in 0..8u64 {
+                    mx[l] = -1.0e30f32
+                    ssum[l] = 0.0f32
+                    for i in 0..head_dim { num[l * head_dim + i] = 0.0f32 }
+                }
+                let last_k: u64 = pos0 + q0 + qn - 1u64
+                for u in 0..(last_k + 1u64) {
+                    let kb: u64 = ((il * 2u64) * max_seq + u) * kv_dim + hk * head_dim
+                    let acc = std.simd.f32x8.splat(0.0f32)
+                    for i in 0..head_dim {
+                        let qv = std.simd.f32x8.load_slice(qtile, i * 8u64)
+                        let kvv = std.simd.f32x8.splat(kv[kb + i])
+                        acc = std.simd.f32x8.fma(qv, kvv, acc)
+                    }
+                    let dots: [f32; 8] = std.simd.f32x8.to_array(acc)
+                    for l in 0..qn {
+                        act[l] = pos0 + q0 + l >= u
+                        if act[l] {
+                            let sc: f32 = dots[l] * scale
+                            if sc > mx[l] {
+                                fac[l] = std.f32.exp(mx[l] - sc)
+                                ssum[l] = ssum[l] * fac[l] + 1.0f32
+                                mx[l] = sc
+                                pf[l] = 1.0f32
+                            } else {
+                                fac[l] = 1.0f32
+                                pf[l] = std.f32.exp(sc - mx[l])
+                                ssum[l] = ssum[l] + pf[l]
+                            }
+                        } else {
+                            act[l] = false
+                            fac[l] = 1.0f32
+                            pf[l] = 0.0f32
+                        }
+                    }
+                    let vb: u64 = ((il * 2u64 + 1u64) * max_seq + u) * kv_dim + hk * head_dim
+                    for k in 0..hc8 {
+                        let vv = std.simd.f32x8.load_slice(kv, vb + k * 8u64)
+                        for l in 0..qn {
+                            if act[l] {
+                                let noff: u64 = l * head_dim + k * 8u64
+                                let nv = std.simd.f32x8.load_slice(num, noff)
+                                if fac[l] != 1.0f32 {
+                                    nv = std.simd.f32x8.mul(nv, std.simd.f32x8.splat(fac[l]))
+                                }
+                                nv = std.simd.f32x8.fma(std.simd.f32x8.splat(pf[l]), vv, nv)
+                                std.simd.f32x8.store_slice(nv, mut num, noff)
+                            }
+                        }
+                    }
+                }
+                for l in 0..qn {
+                    let t: u64 = q0 + l
+                    let inv: f32 = 1.0f32 / ssum[l]
+                    for i in 0..head_dim {
+                        ch[t * head_dim + i] = num[l * head_dim + i] * inv
+                    }
+                }
+                q0 = q0 + qn
+            }
+        }
+    })
+    for h in 0..n_head {
+        for t in 0..n_tok {
+            let src: u64 = h * out_stride + t * head_dim
+            let dst: u64 = t * n_embd + h * head_dim
+            for i in 0..head_dim { ao[dst + i] = scores[src + i] }
+        }
+    }
+}
+
 /// Chunked dense Qwen3 prompt forward for long prompts. Each chunk holds up
 /// to 16 tokens at positions pos0..pos0+n_tok-1. One weight block is unpacked
 /// once per output row and used for all 16 token lanes.
@@ -664,57 +844,10 @@ fn forward_qwen3_chunk16(
         }
         let scale: f32 = 1.0f32 / std.f32.sqrt(head_dim.to_f32())
         let group: u64 = n_head / n_head_kv
-        let hc8: u64 = head_dim / 8u64
-        let work_stride: u64 = max_seq + n_tok * head_dim
-        std.tasks.par_for_chunks_mut<f32>(mut scores, work_stride, |h: u64, mut ch: [f32]| -> () {
-            if h < n_head {
-                let hk: u64 = h / group
-                for t in 0..n_tok {
-                    let kpos: u64 = pos0 + t
-                    let qb: u64 = t * qn_dim + h * head_dim
-                    for u in 0..(kpos + 1u64) {
-                        let kb: u64 = ((il * 2u64) * max_seq + u) * kv_dim + hk * head_dim
-                        let acc = std.simd.f32x8.splat(0.0f32)
-                        for k in 0..hc8 {
-                            let qv = std.simd.f32x8.load_slice(q, qb + k * 8u64)
-                            let kvv = std.simd.f32x8.load_slice(kv, kb + k * 8u64)
-                            acc = std.simd.f32x8.fma(qv, kvv, acc)
-                        }
-                        ch[u] = std.simd.f32x8.reduce_add(acc) * scale
-                    }
-                    let mx: f32 = ch[0]
-                    for u in 1..(kpos + 1u64) {
-                        if ch[u] > mx { mx = ch[u] }
-                    }
-                    let ssum: f32 = 0.0f32
-                    for u in 0..(kpos + 1u64) {
-                        let ev: f32 = std.f32.exp(ch[u] - mx)
-                        ch[u] = ev
-                        ssum += ev
-                    }
-                    for u in 0..(kpos + 1u64) {
-                        ch[u] = ch[u] / ssum
-                    }
-                    let obase: u64 = max_seq + t * head_dim
-                    for k in 0..hc8 {
-                        let acc = std.simd.f32x8.splat(0.0f32)
-                        for u in 0..(kpos + 1u64) {
-                            let vb: u64 = ((il * 2u64 + 1u64) * max_seq + u) * kv_dim + hk * head_dim
-                            let wtv = std.simd.f32x8.splat(ch[u])
-                            let vv = std.simd.f32x8.load_slice(kv, vb + k * 8u64)
-                            acc = std.simd.f32x8.fma(wtv, vv, acc)
-                        }
-                        std.simd.f32x8.store_slice(acc, mut ch, obase + k * 8u64)
-                    }
-                }
-            }
-        })
-        for h in 0..n_head {
-            for t in 0..n_tok {
-                let src: u64 = h * work_stride + max_seq + t * head_dim
-                let dst: u64 = t * n_embd + h * head_dim
-                for i in 0..head_dim { ao[dst + i] = scores[src + i] }
-            }
+        if max_seq > 600u64 {
+            attention_chunk_online(q, kv, mut ao, mut scores, scale, il, pos0, n_tok, max_seq, n_head, n_head_kv, head_dim, kv_dim, qn_dim, n_embd)
+        } else {
+            attention_chunk_fma(q, kv, mut ao, mut scores, scale, il, pos0, n_tok, max_seq, n_head, n_head_kv, head_dim, kv_dim, qn_dim, n_embd)
         }
         for t in 0..n_tok {
             bl.kern.quant_q8_0_tok(ao, t * n_embd, t, n_embd, mut qd, mut q8, mut qsum)
@@ -868,58 +1001,7 @@ fn forward_qwen3_chunk32(
         }
         let scale: f32 = 1.0f32 / std.f32.sqrt(head_dim.to_f32())
         let group: u64 = n_head / n_head_kv
-        let hc8: u64 = head_dim / 8u64
-        let work_stride: u64 = max_seq + n_tok * head_dim
-        std.tasks.par_for_chunks_mut<f32>(mut scores, work_stride, |h: u64, mut ch: [f32]| -> () {
-            if h < n_head {
-                let hk: u64 = h / group
-                for t in 0..n_tok {
-                    let kpos: u64 = pos0 + t
-                    let qb: u64 = t * qn_dim + h * head_dim
-                    for u in 0..(kpos + 1u64) {
-                        let kb: u64 = ((il * 2u64) * max_seq + u) * kv_dim + hk * head_dim
-                        let acc = std.simd.f32x8.splat(0.0f32)
-                        for k in 0..hc8 {
-                            let qv = std.simd.f32x8.load_slice(q, qb + k * 8u64)
-                            let kvv = std.simd.f32x8.load_slice(kv, kb + k * 8u64)
-                            acc = std.simd.f32x8.fma(qv, kvv, acc)
-                        }
-                        ch[u] = std.simd.f32x8.reduce_add(acc) * scale
-                    }
-                    let mx: f32 = ch[0]
-                    for u in 1..(kpos + 1u64) {
-                        if ch[u] > mx { mx = ch[u] }
-                    }
-                    let ssum: f32 = 0.0f32
-                    for u in 0..(kpos + 1u64) {
-                        let ev: f32 = std.f32.exp(ch[u] - mx)
-                        ch[u] = ev
-                        ssum += ev
-                    }
-                    for u in 0..(kpos + 1u64) {
-                        ch[u] = ch[u] / ssum
-                    }
-                    let obase: u64 = max_seq + t * head_dim
-                    for k in 0..hc8 {
-                        let acc = std.simd.f32x8.splat(0.0f32)
-                        for u in 0..(kpos + 1u64) {
-                            let vb: u64 = ((il * 2u64 + 1u64) * max_seq + u) * kv_dim + hk * head_dim
-                            let wtv = std.simd.f32x8.splat(ch[u])
-                            let vv = std.simd.f32x8.load_slice(kv, vb + k * 8u64)
-                            acc = std.simd.f32x8.fma(wtv, vv, acc)
-                        }
-                        std.simd.f32x8.store_slice(acc, mut ch, obase + k * 8u64)
-                    }
-                }
-            }
-        })
-        for h in 0..n_head {
-            for t in 0..n_tok {
-                let src: u64 = h * work_stride + max_seq + t * head_dim
-                let dst: u64 = t * n_embd + h * head_dim
-                for i in 0..head_dim { ao[dst + i] = scores[src + i] }
-            }
-        }
+        attention_chunk_fma(q, kv, mut ao, mut scores, scale, il, pos0, n_tok, max_seq, n_head, n_head_kv, head_dim, kv_dim, qn_dim, n_embd)
         for t in 0..n_tok {
             bl.kern.quant_q8_0_tok(ao, t * n_embd, t, n_embd, mut qd, mut q8, mut qsum)
         }
@@ -1338,6 +1420,8 @@ fn forward_granitemoe_chunk16(
     let v: [f32; 8192] = [0.0f32; 8192]
     let ao: [f32; 24576] = [0.0f32; 24576]
     let q8b: [i8; 24576] = [0i8; 24576]
+    let q16b: [i16; 24576] = [0i16; 24576]
+    let vproj: [f32; 512] = [0.0f32; 512]
     let qd: [f32; 96] = [0.0f32; 96]
     let bs16: [i16; 1536] = [0i16; 1536]
     let qtmp: [f32; 24576] = [0.0f32; 24576]
@@ -1384,11 +1468,17 @@ fn forward_granitemoe_chunk16(
         let an_ti: u64 = gid(ids, il, ROLE_ATTN_NORM)
         for t in 0..n_tok {
             rms_norm_into_at(all, m.tabs[an_ti], eps, x, t * n_embd, mut xn, t * n_embd, n_embd)
-            bl.kern.quant_q8_k_tok_q8(xn, t * n_embd, t, n_embd, mut qd, mut q8b, mut bs16)
+            bl.kern.quant_q8_k_tok(xn, t * n_embd, t, n_embd, mut qd, mut q16b, mut q8b, mut bs16)
         }
         bl.kern.gemm_q2_k_chunk_mt16(all, m.tabs[gid(ids, il, ROLE_Q)], qn_dim, emb_blocks, q8b, qd, bs16, n_tok, mut qtmp)
         bl.kern.gemm_q2_k_chunk_mt16(all, m.tabs[gid(ids, il, ROLE_K)], kv_dim, emb_blocks, q8b, qd, bs16, n_tok, mut ktmp)
-        bl.kern.gemm_q3_k_chunk_mt16(all, m.tabs[gid(ids, il, ROLE_V)], kv_dim, emb_blocks, q8b, qd, bs16, n_tok, mut vtmp)
+        for t in 0..n_tok {
+            let q16t: [i16] = q16b[t * n_embd..(t + 1u64) * n_embd]
+            let qdt: [f32] = qd[t * emb_blocks..(t + 1u64) * emb_blocks]
+            let bst: [i16] = bs16[t * emb_blocks * 16u64..(t + 1u64) * emb_blocks * 16u64]
+            bl.kern.matvec_q3_k(all, m.tabs[gid(ids, il, ROLE_V)], kv_dim, emb_blocks, q16t, qdt, bst, mut vproj)
+            for r in 0..kv_dim { vtmp[r * 16u64 + t] = vproj[r] }
+        }
         transpose_dense_stride(qtmp, qn_dim, n_tok, 16u64, mut q)
         transpose_dense_stride(ktmp, kv_dim, n_tok, 16u64, mut k)
         transpose_dense_stride(vtmp, kv_dim, n_tok, 16u64, mut v)
@@ -1402,58 +1492,7 @@ fn forward_granitemoe_chunk16(
                 kv[vbase + i] = bl.kern.f32_round_f16(v[t * kv_dim + i])
             }
         }
-        let hc8: u64 = head_dim / 8u64
-        let work_stride: u64 = max_seq + n_tok * head_dim
-        std.tasks.par_for_chunks_mut<f32>(mut scores, work_stride, |h: u64, mut ch: [f32]| -> () {
-            if h < n_head {
-                let hk: u64 = h / group
-                for t in 0..n_tok {
-                    let kpos: u64 = pos0 + t
-                    let qb: u64 = t * qn_dim + h * head_dim
-                    for u in 0..(kpos + 1u64) {
-                        let kb: u64 = ((il * 2u64) * max_seq + u) * kv_dim + hk * head_dim
-                        let acc = std.simd.f32x8.splat(0.0f32)
-                        for k in 0..hc8 {
-                            let qv = std.simd.f32x8.load_slice(q, qb + k * 8u64)
-                            let kvv = std.simd.f32x8.load_slice(kv, kb + k * 8u64)
-                            acc = std.simd.f32x8.fma(qv, kvv, acc)
-                        }
-                        ch[u] = std.simd.f32x8.reduce_add(acc) * kq_scale
-                    }
-                    let mx: f32 = ch[0]
-                    for u in 1..(kpos + 1u64) {
-                        if ch[u] > mx { mx = ch[u] }
-                    }
-                    let ssum: f32 = 0.0f32
-                    for u in 0..(kpos + 1u64) {
-                        let ev: f32 = std.f32.exp(ch[u] - mx)
-                        ch[u] = ev
-                        ssum += ev
-                    }
-                    for u in 0..(kpos + 1u64) {
-                        ch[u] = ch[u] / ssum
-                    }
-                    let obase: u64 = max_seq + t * head_dim
-                    for k in 0..hc8 {
-                        let acc = std.simd.f32x8.splat(0.0f32)
-                        for u in 0..(kpos + 1u64) {
-                            let vb: u64 = ((il * 2u64 + 1u64) * max_seq + u) * kv_dim + hk * head_dim
-                            let wtv = std.simd.f32x8.splat(ch[u])
-                            let vv = std.simd.f32x8.load_slice(kv, vb + k * 8u64)
-                            acc = std.simd.f32x8.fma(wtv, vv, acc)
-                        }
-                        std.simd.f32x8.store_slice(acc, mut ch, obase + k * 8u64)
-                    }
-                }
-            }
-        })
-        for h in 0..n_head {
-            for t in 0..n_tok {
-                let src: u64 = h * work_stride + max_seq + t * head_dim
-                let dst: u64 = t * n_embd + h * head_dim
-                for i in 0..head_dim { ao[dst + i] = scores[src + i] }
-            }
-        }
+        attention_chunk_fma(q, kv, mut ao, mut scores, kq_scale, il, pos0, n_tok, max_seq, n_head, n_head_kv, head_dim, kv_dim, qn_dim, n_embd)
         for t in 0..n_tok {
             bl.kern.quant_q8_k_tok_q8(ao, t * n_embd, t, n_embd, mut qd, mut q8b, mut bs16)
         }
@@ -1684,6 +1723,8 @@ fn forward_granitemoe_chunk32(
     let v: [f32; 16384] = [0.0f32; 16384]
     let ao: [f32; 49152] = [0.0f32; 49152]
     let q8b: [i8; 49152] = [0i8; 49152]
+    let q16b: [i16; 49152] = [0i16; 49152]
+    let vproj: [f32; 512] = [0.0f32; 512]
     let qd: [f32; 192] = [0.0f32; 192]
     let bs16: [i16; 3072] = [0i16; 3072]
     let qtmp: [f32; 49152] = [0.0f32; 49152]
@@ -1730,11 +1771,17 @@ fn forward_granitemoe_chunk32(
         let an_ti: u64 = gid(ids, il, ROLE_ATTN_NORM)
         for t in 0..n_tok {
             rms_norm_into_at(all, m.tabs[an_ti], eps, x, t * n_embd, mut xn, t * n_embd, n_embd)
-            bl.kern.quant_q8_k_tok_q8(xn, t * n_embd, t, n_embd, mut qd, mut q8b, mut bs16)
+            bl.kern.quant_q8_k_tok(xn, t * n_embd, t, n_embd, mut qd, mut q16b, mut q8b, mut bs16)
         }
         bl.kern.gemm_q2_k_chunk_mt32(all, m.tabs[gid(ids, il, ROLE_Q)], qn_dim, emb_blocks, q8b, qd, bs16, n_tok, mut qtmp)
         bl.kern.gemm_q2_k_chunk_mt32(all, m.tabs[gid(ids, il, ROLE_K)], kv_dim, emb_blocks, q8b, qd, bs16, n_tok, mut ktmp)
-        bl.kern.gemm_q3_k_chunk_mt32(all, m.tabs[gid(ids, il, ROLE_V)], kv_dim, emb_blocks, q8b, qd, bs16, n_tok, mut vtmp)
+        for t in 0..n_tok {
+            let q16t: [i16] = q16b[t * n_embd..(t + 1u64) * n_embd]
+            let qdt: [f32] = qd[t * emb_blocks..(t + 1u64) * emb_blocks]
+            let bst: [i16] = bs16[t * emb_blocks * 16u64..(t + 1u64) * emb_blocks * 16u64]
+            bl.kern.matvec_q3_k(all, m.tabs[gid(ids, il, ROLE_V)], kv_dim, emb_blocks, q16t, qdt, bst, mut vproj)
+            for r in 0..kv_dim { vtmp[r * 32u64 + t] = vproj[r] }
+        }
         transpose_dense_stride(qtmp, qn_dim, n_tok, 32u64, mut q)
         transpose_dense_stride(ktmp, kv_dim, n_tok, 32u64, mut k)
         transpose_dense_stride(vtmp, kv_dim, n_tok, 32u64, mut v)
@@ -1748,58 +1795,7 @@ fn forward_granitemoe_chunk32(
                 kv[vbase + i] = bl.kern.f32_round_f16(v[t * kv_dim + i])
             }
         }
-        let hc8: u64 = head_dim / 8u64
-        let work_stride: u64 = max_seq + n_tok * head_dim
-        std.tasks.par_for_chunks_mut<f32>(mut scores, work_stride, |h: u64, mut ch: [f32]| -> () {
-            if h < n_head {
-                let hk: u64 = h / group
-                for t in 0..n_tok {
-                    let kpos: u64 = pos0 + t
-                    let qb: u64 = t * qn_dim + h * head_dim
-                    for u in 0..(kpos + 1u64) {
-                        let kb: u64 = ((il * 2u64) * max_seq + u) * kv_dim + hk * head_dim
-                        let acc = std.simd.f32x8.splat(0.0f32)
-                        for k in 0..hc8 {
-                            let qv = std.simd.f32x8.load_slice(q, qb + k * 8u64)
-                            let kvv = std.simd.f32x8.load_slice(kv, kb + k * 8u64)
-                            acc = std.simd.f32x8.fma(qv, kvv, acc)
-                        }
-                        ch[u] = std.simd.f32x8.reduce_add(acc) * kq_scale
-                    }
-                    let mx: f32 = ch[0]
-                    for u in 1..(kpos + 1u64) {
-                        if ch[u] > mx { mx = ch[u] }
-                    }
-                    let ssum: f32 = 0.0f32
-                    for u in 0..(kpos + 1u64) {
-                        let ev: f32 = std.f32.exp(ch[u] - mx)
-                        ch[u] = ev
-                        ssum += ev
-                    }
-                    for u in 0..(kpos + 1u64) {
-                        ch[u] = ch[u] / ssum
-                    }
-                    let obase: u64 = max_seq + t * head_dim
-                    for k in 0..hc8 {
-                        let acc = std.simd.f32x8.splat(0.0f32)
-                        for u in 0..(kpos + 1u64) {
-                            let vb: u64 = ((il * 2u64 + 1u64) * max_seq + u) * kv_dim + hk * head_dim
-                            let wtv = std.simd.f32x8.splat(ch[u])
-                            let vv = std.simd.f32x8.load_slice(kv, vb + k * 8u64)
-                            acc = std.simd.f32x8.fma(wtv, vv, acc)
-                        }
-                        std.simd.f32x8.store_slice(acc, mut ch, obase + k * 8u64)
-                    }
-                }
-            }
-        })
-        for h in 0..n_head {
-            for t in 0..n_tok {
-                let src: u64 = h * work_stride + max_seq + t * head_dim
-                let dst: u64 = t * n_embd + h * head_dim
-                for i in 0..head_dim { ao[dst + i] = scores[src + i] }
-            }
-        }
+        attention_chunk_fma(q, kv, mut ao, mut scores, kq_scale, il, pos0, n_tok, max_seq, n_head, n_head_kv, head_dim, kv_dim, qn_dim, n_embd)
         for t in 0..n_tok {
             bl.kern.quant_q8_k_tok_q8(ao, t * n_embd, t, n_embd, mut qd, mut q8b, mut bs16)
         }
@@ -2341,7 +2337,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio,  } {
         }
     } else if arch == bl.model.ARCH_GRANITEMOE && !trace && prompt.len() > 1u64 && prompt.len() <= 5u64 && n_embd == 1536u64 && kv_dim == 512u64 && bl.model.num(m, bl.model.N_FF) == 512u64 && bl.model.num(m, bl.model.N_EXPERT_USED) == 8u64 {
         forward_granitemoe_batch(m, all, ids, tok_ti, out_norm_ti, prompt, prompt.len(), max_seq, mut kvs, mut lg, mut sc)
-    } else if arch == bl.model.ARCH_GRANITEMOE && !trace && prompt.len() > 5u64 && n_embd == 1536u64 && kv_dim == 512u64 && bl.model.num(m, bl.model.N_FF) == 512u64 && bl.model.num(m, bl.model.N_EXPERT_USED) == 8u64 && bl.model.num(m, bl.model.N_EXPERTS) <= 40u64 {
+    } else if arch == bl.model.ARCH_GRANITEMOE && !trace && prompt.len() > 1000000u64 && n_embd == 1536u64 && kv_dim == 512u64 && bl.model.num(m, bl.model.N_FF) == 512u64 && bl.model.num(m, bl.model.N_EXPERT_USED) == 8u64 && bl.model.num(m, bl.model.N_EXPERTS) <= 40u64 {
         let ctok: u64 = CHUNK_GRANITE
         let n_chunks: u64 = (prompt.len() + ctok - 1u64) / ctok
         for ci in 0..n_chunks {

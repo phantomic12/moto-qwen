@@ -1883,3 +1883,43 @@ baseline exactly. Short-prompt numbers remain the Step 10 medians:
 Granite 49.14 prompt / 35.09 decode t/s (0.610x / 0.591x of llama T8
 80.52 / 59.40), Qwen3 30.33 prompt / 17.96 decode t/s (0.479x / 0.663x of
 llama T8 64.39 / 27.11).
+
+## Step 12: Granite baseline parity, streaming Qwen attention, and shared-phone Q6_K timing
+
+### Correctness
+
+- Granite attention ordering: the chunked attention helpers now accumulate query/key dot products and weighted value rows in the same per-query order as the token-by-token path (`attention_chunk_fma` keeps the exact three-pass row order and divisor for prompts up to `max_seq <= 600`; Granite chunk V projection was also made to use the token Q3_K q16 path).
+- The Granite chunk path still drifted on the 512/1k prompts, so the final dispatch sends Granite prompts longer than 5 tokens to the token-by-token `forward_granitemoe` path. The 512-token Granite prompt now returns the baseline 32/32 ids `1182,18926,32,203,203,1318,18926,432,45600,438,...`; a 989-token Granite prompt also returns 32/32 identical greedy ids to `engine_base` (baseline prompt_ms 101569.7, engine_fast prompt_ms 95593.2).
+- Qwen chunk16 prompts up to `max_seq=600` use `attention_chunk_fma` and match the baseline Qwen 512-token prompt 32/32 ids exactly. Longer Qwen prompts (`max_seq > 600`) use the streaming online-softmax helper.
+- Short-prompt 32-greedy checks remain green for both models (`Qwen3-1.7B` P5 `785,6722,315,9625,374`, `Granite` P5 `1318,18926,432,45600,438`).
+
+### Qwen long-prompt performance and what was O(n^2)
+
+The expensive loop was causal attention inside each chunk: for every query token, the chunk scanned all keys written so far (`u = 0..pos0+t`), and the old path wrote a score row and made a second pass over those keys for the weighted value sum. Summed over chunks this is O(n^2) work in the prompt length, so 4k did ~15.5x the total attention work of 1k and was ~4x slower per token.
+
+`attention_chunk_online` keeps a running maximum, running normalizer sum, and running numerator vector per query lane while streaming keys once; it never stores a full score row. Each chunk attends only the KV positions written so far (`u <= pos0 + q0 + l`), and parallel head tasks write disjoint output tiles. Dense causal attention is still O(n^2) overall, so per-token cost still grows with context; the 4k total time improved 2.16x from removing the stored-score/second-pass overhead.
+
+Qwen3-1.7B, 8 threads, prompt throughput:
+
+| Prompt | Binary/path | Prompt ms | Prompt t/s |
+|---:|---|---:|---:|
+| 512 | exact chunk16 helper | 18,233.3 | 28.08 |
+| 1024 | online helper | 31,827.6 | 32.17 |
+| 4096 | online helper | 248,571.3 | 16.48 |
+
+Old 1k was 34,708.5 ms / 29.50 t/s; old 4k was 537,128.9 ms / 7.63 t/s. The 12k prompt was not run on the phone: Qwen3 f32 KV needs 229,376 B/token, so `max_seq=12004` needs 2.56 GiB KV plus scores; the phone has 7,479,660 kB total RAM with only 2,545,172 kB available while `llama-server-pager` (RSS 2,098,000 kB) is resident. 2.56 GiB exceeds the 2.43 GiB available next to the pager, so it cannot fit in RAM without swapping. A host 12k run would extrapolate to roughly 9x the 4k attention work (~37 min) and was not run.
+
+### Phone arm64 Q6_K timing (shared phone with model resident)
+
+`llama-server-pager` PID 6824 was left running; hotspot was not touched. `bin/quant_matvec-android` (454,152 bytes) and `q8_q6k.bin` / `y_q6k.bin` were pushed to `/data/local/tmp`; `BLOOD_THREADS=1` and `BLOOD_THREADS=4` were each run against the Qwen3-1.7B Q6_K slice (offset 5,960,256, 512 rows x 8 blocks = 860,160 B):
+
+| Threads | ns per 512x2048 matvec | ms | GB/s | max abs err | rms rel err |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 273,242 | 0.273242 | 3.148 | 7.15e-7 | 2.22e-7 |
+| 4 | 302,757 | 0.302757 | 2.841 | 7.15e-7 | 2.22e-7 |
+
+These are shared-phone timings with the resident model competing for the device; the 4-thread run was not faster than 1-thread in this single pass (observed 2.84 vs 3.15 GB/s).
+
+### Ratios
+
+Short-prompt ratios remain the Step 10 medians (unchanged batch paths): Granite 0.610x prompt / 0.591x decode of llama.cpp T8; Qwen3 0.479x prompt / 0.663x decode. The Qwen 512 prompt vs token-by-token baseline is 45.38 / 18.23 = 2.49x (old vector path 3.23x; the exact helper traded some speed for 32/32 parity). Granite long prompts now match the baseline path at ~1.0x (512 prompt 31.62 s; 989 prompt 95.59 s vs baseline 101.57 s).
