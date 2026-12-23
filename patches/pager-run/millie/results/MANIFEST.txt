@@ -1,0 +1,24 @@
+Millie-1.1-35B-A3B-Ternary measured runs on rtwo (2026-12-22)
+
+DOWNLOAD.txt - repo, hash, runtime build, push and free-space facts
+dl.log, push.log - download and adb push logs
+quiet-millie.state - quiet runner state lines for quality and timing runs
+scripts/ - millie_run.sh, quality_run.sh, quality_turns.sh, quiet_millie.py,
+           analyze_millie.py, inspect_gguf.py
+prompts/ - short_session.txt, qa.txt, coding.txt
+runs/ - for each run: .log (llama-cli output), .csv (monitor trace),
+        .swap (VmSwap trace), .exit (exit code), .oom (oom_score_adj)
+  smoke_qa_r1     ctx 1024, qa.txt, quality (391, clean stop)
+  coding_qa_r1    ctx 4096, coding.txt, quality (palindrome, clean stop)
+  qa_turns_r1     ctx 4096, two turns via stdin (391, 782, clean stops)
+  t4k_r1          ctx 4096, session, 32 tok; state line lost on PC disconnect
+  t4k_r2_r1       ctx 4096, session, 32 tok; repeat with kills counted
+  t16k_r1         ctx 16384, session, 32 tok
+  t32k_r1         ctx 32768, session, 32 tok
+  t65k_r1         ctx 65536, session, 16 tok
+  t98k_r1         ctx 98304, session, 16 tok
+  t131k_r1        ctx 131072, session, 16 tok
+
+All runs exited 0. Timing runs use --ignore-eos; quality runs use card sampling
+without --ignore-eos. The qa_turns entry with wall=1.3s exit=1 in
+quiet-millie.state is the first failed script call (fixed before the real run).

@@ -1,0 +1,1 @@
+Write a Python function is_palindrome. Keep it short and include one line of explanation.

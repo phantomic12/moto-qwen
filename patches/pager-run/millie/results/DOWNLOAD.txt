@@ -1,0 +1,41 @@
+Millie-1.1-35B-A3B-Ternary download and push check (2026-12-22)
+
+Repo: llmsforall/Millie-1.1-35B-A3B-Ternary (Apache-2.0)
+Commit (HF API sha): 86408ede6ef932a47ad99141565e2dbe6b5e7643
+Files on HF main: Millie-1.1-35B-A3B-Ternary.gguf (8,310,684,160 B),
+Millie-1.1-35B-A3B-vision.gguf (295,428,032 B, optional), LICENSE, NOTICE,
+README.md, SHA256SUMS, chat_template.jinja, inference-settings.json,
+manifest.json, .gitattributes.
+Format: GGUF v3, architecture qwen35moe, 733 tensors, 50 KV.
+Custom tensor types: general.tensor_types = ["55=Q4_sym_g16_sq8_sg8",
+"57=Qt_sym_ms_g32_sq4_sg8"], general.file_type = 57.
+Stock llama.cpp b13584 (commit 30b3543c9) does not have these types.
+The Millie fork llmsforall/millie-runtime (MIT) contains them.
+
+PC download:
+  size   8,310,684,160 bytes (matches HF content-length)
+  sha256 9758b69fa24715580249c4879a20bbbe8eb5fff3c94c8cce7110d20eea195db9
+         (matches HF LFS oid, X-Linked-ETag and SHA256SUMS)
+  curl exit 0, 84.4 MB/s average
+
+Runtime binary:
+  source github.com/llmsforall/millie-runtime commit
+  41dd179b6367531e075ed001981d6b03ff90f3f1 (main, 10 commits; MIT)
+  built in WSL Ubuntu with Android NDK r29 (API 28, arm64-v8a, CPU only)
+  flags: -march=armv8.7a+fp16+dotprod+i8mm -fvectorize -ffp-model=fast
+  -fno-finite-math-only; GGML_NATIVE=OFF, OPENMP/LLAMAFILE/OPENSSL/CURL/CUDA/
+  HEXAGON/OPENCL OFF, BUILD_SHARED_LIBS=OFF
+  bin/llama-cli 129,459,752 bytes, ELF 64-bit ARM aarch64, Android 28
+  sha256 ec92f65b50482de7c78071305b6e018bcb4edd2f092d2ce0c1fe9e855ec4b013
+  pushed to /data/local/tmp/qwen4/bin/llama-cli-millie (hash matches phone)
+  --version: version: 1 (41dd179), built with Clang 21.0.0 for Android aarch64
+
+Phone push (WiFi adb to 192.168.1.147:5555):
+  destination /data/local/tmp/models/Millie-1.1-35B-A3B-Ternary.gguf
+  size 8,310,684,160 bytes; adb 9.5 MB/s in 833.5 s
+  phone sha256 9758b69fa24715580249c4879a20bbbe8eb5fff3c94c8cce7110d20eea195db9
+
+Free space (/data/local/tmp, same /data filesystem as /data/local/tmp/qwen4):
+  before: 1K-blocks 487248876, used 40215328, available 446902476 (426.2 GiB)
+  after:  1K-blocks 487248876, used 48438476, available 438679328 (418.4 GiB)
+  delta available: 8,223,148 KiB (8.31 GB file plus filesystem use)

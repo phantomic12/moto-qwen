@@ -15,6 +15,13 @@ at 98k**, and its **output control is broken** (rambles, repeats code, fake tool
 calls). Full numbers and logs are in the measured section at the end and in
 `patches/pager-run/maple/results/`.
 
+**Millie measured pointer:** Millie-1.1-35B-A3B-Ternary also ran on rtwo with a
+plain `llama-cli` built from its custom runtime fork. It is much slower than
+Maple or the Qwen4 pager (**about 7 prompt / 0.3 gen tok/s**), kept its output
+control clean in three tests, and caused **17-45 LMK kills at every tested
+context**, so it had **no 0-kill context**. Full numbers and logs are in the last
+section and in `patches/pager-run/millie/results/`.
+
 ## MoE-first shortlist
 
 Yoav is right: for this phone a dense model reads its whole file every token, while
@@ -26,7 +33,7 @@ So the shortlist is built around ternary MoEs.
 | Model / repo | Type | Total / active | Experts | File (real bytes) | Context, license | Runtime |
 |---|---|---|---:|---|---|---|
 | **Maple-Preview 20B-A1B** [deepgrove](https://huggingface.co/deepgrove/maple-preview-GGUF), [card](https://deepgrove.ai/maple-preview) | Trained ternary (19.58B of 20.21B ternary, ~1.65 bpw), 2026-08-04 | 20.21B / **1.49B** | 256, top-8, 24 layers, 3:1 SWA-512:GA | `maple-preview-TQ1_0-head-Q4_K.gguf` **4,984,016,416 B (4.98 GB)**; TQ2_0+Q4_K 5,901,782,560 B; TQ1_0+F16 5,431,316,000 B | 131,072, MIT | **Mainline llama.cpp** since v0.4.1 (PR [#27000](https://github.com/ggml-org/llama.cpp/pull/27000), merged 2026-09-14), CPU |
-| **Millie-1.1-35B-A3B-Ternary** [HF](https://huggingface.co/llmsforall/Millie-1.1-35B-A3B-Ternary) | Compressed from Qwen3.6-35B-A3B, ~90% ternary | 35B / 3B | 256, top-8 | `Millie-1.1-35B-A3B-Ternary.gguf` **8,310,684,160 B (8.31 GB)** (+0.30 GB vision optional) | long ctx (evals to 64K), Apache-2.0 | Custom [Millie Runtime](https://github.com/llmsforall/millie-runtime) (custom quant formats); low-memory hot-experts mode Metal only |
+| **Millie-1.1-35B-A3B-Ternary** [HF](https://huggingface.co/llmsforall/Millie-1.1-35B-A3B-Ternary) | Compressed from Qwen3.6-35B-A3B, ~90% ternary | 35B / 3B | 256, top-8 | `Millie-1.1-35B-A3B-Ternary.gguf` **8,310,684,160 B (8.31 GB)** (+0.30 GB vision optional) | long ctx (evals to 64K), Apache-2.0 | Custom [Millie Runtime](https://github.com/llmsforall/millie-runtime) (custom quant formats); low-memory hot-experts mode Metal only; Android arm64 CPU `llama-cli` built from the fork, measured slow (0.3 gen tok/s) |
 | **Ternary Nemotron 3.5 Lightning 30B-A3B** [GGUF](https://huggingface.co/boro64/Ternary-Nemotron-3.5-Lightning-30B-A3B-GGUF), [Nota](https://huggingface.co/nota-ai/Nemotron-3.5-Lightning-30B-A3B-Nota-Ternary-MLX-1014) | Post-training ternary + recovery training (Nota AI) | 30B / 3B | 128, top-6 + shared, 52 Mamba-2+MoE blocks | `Ternary-Nemotron-3.5-Lightning-30B-A3B-GGUF.gguf` **9,472,656,320 B (9.47 GB)** | 262K native (verified 341K), OpenMDW-1.1 | Stock llama.cpp b11555+ (`nemotron_h_moe`), CPU; original is MLX |
 | **Triq-27B-A3B-v1** [HF](https://huggingface.co/Shadoq/Triq-27B-A3B-v1) | Converted + distilled ternary Qwen4-style research model | 27.6B / 3.4B | 180, top-8, 40 layers | `Triq-27B-A3B-v1-Q2_0.gguf` **12,983,000,512 B (12.98 GB)** | long ctx, Apache-2.0 | llama.cpp b11556+ (Q2_0 rotated); research release |
 | **MonkeyPuzzle Qwen4-35B PTQ1.0 Ternary** [HF](https://huggingface.co/MonkeyPuzzle/MonkeyPuzzle-Qwen4-35B-PTQ1.0-Ternary) | Post-training ternary quant of Qwen4-35B-A3B | 56.82B incl. engram (35B-A3B trunk) | same as Qwen4 | trunk **9,610,551,328 B (9.61 GB)** + engram **11,520,258,240 B (11.52 GB)** = 21.13 GB | Qwen4 ctx, Apache-2.0 | Patched PrismML llama.cpp only (Hadamard/qwen4 patch) |
@@ -97,7 +104,7 @@ active params (Qwen4 ~3B active = 0.093 s, 10.7 tok/s).
 | Candidate (ranked by usable tok/s) | File / expert pool | Active / raw expert bytes per token | Est. misses with 2.5 GB cache | Est. tok/s | Context fit / verdict |
 |---|---:|---:|---:|---:|---|
 | **1. Maple-Preview 20B-A1B** (TQ1_0+Q4_K) | 4.98 GB / ~4.04 GB experts; dense ~1.0-1.3 GB resident | 1.49B / ~126 MB (8 of 256 × 24 layers) | 32K-64K: 1.5-2 GB cache → 19-32 MB; 128K: ~0.75 GB KV leaves ~0.8-1.2 GB cache → 38-57 MB | **8-12 tok/s** (32K-64K); **6-8 tok/s** (128K) | 131K native; KV 12 KiB/token f16 at 6 global layers → 128K ~1.5 GiB f16 / ~0.75 GiB q8. Fits at 32-64K; 128K tight but possible. **Best candidate.** |
-| 2. Millie-1.1-35B-A3B-Ternary | 8.31 GB / ~7 GB experts; dense ~1.3 GB | 3B / ~218 MB | ~60-75 MB (65% hit) | **4-5 tok/s** | Long context, but 128K KV + 2.5 GB cache + dense is tight. Custom runtime + pager port needed. |
+| 2. Millie-1.1-35B-A3B-Ternary | 8.31 GB / ~7 GB experts; dense ~1.3 GB | 3B / ~218 MB | ~60-75 MB (65% hit) | **4-5 tok/s** | Long context, but 128K KV + 2.5 GB cache + dense is tight. Custom runtime; plain Android CPU build measured at 7 prompt / 0.3 gen tok/s with heavy LMK kills (see last section). |
 | 3. MonkeyPuzzle Qwen4-35B PTQ1.0 | 21.13 GB (9.61 trunk + 11.52 engram) / same layout as current | ~3B / ~2-bit ternary experts (slightly larger than current IQ1_S) | similar to current ~37-50 MB | 5-7 tok/s, but quality much worse | Same 128K engram layout as current; needs Prism patches; ternary trunk is not smaller than current UD-IQ1_S. |
 | 4. Qwen3.6-35B-A3B TQ1_0 / TQ2_0 | 7.90 / 9.47 GB / ~7 GB experts | 3B / ~218 MB | ~60-75 MB | **4-5 tok/s** | Stock llama.cpp; raw quant quality bad/unknown; only slightly below Millie. |
 | 5. CAT-Q Qwen3-30B-A3B | 9.24 GB / ~7 GB experts; dense ~1.5 GB | ~3.3B / ~300 MB (8 of 128) | ~110 MB | **2.5-3 tok/s** | Fits with pager, but 10-point quality drop and slower than 6.0. |
@@ -174,7 +181,7 @@ fit line for rtwo (7.13 GiB RAM total, keep 6 GB for weights).
 | **Boole-1.7B** | GGUF `Boole-1.7B-Q1_0.gguf` **292,142,912 B (292 MB)**; packed safetensors 247.1 MB | 1.7B dense, 1-bit binary, derived from Qwen3-1.7B | Dense | Apache-2.0 | [GGUF](https://huggingface.co/precision-numerics/Boole-1.7B-GGUF), [card](https://huggingface.co/precision-numerics/Boole-1.7B) | **Yes:** 292 MB, well under 6 GB. |
 | **Triolet-1.7B** | GGUF Q2_0 **496,578,304 B**; TQ1_0 534,130,464 B; engine file 354,512,800 B (354.5 MB) | 1.7B dense ternary, distilled from LFM3-1.7B | Dense | LFM Open License v1.0 | [HF](https://huggingface.co/LISNlab/Triolet-1.7B), [GGUF](https://huggingface.co/mradermacher/Triolet-1.7B-GGUF) | **Yes:** 0.50 GB or less, well under 6 GB. |
 | **RegLUT** (kernels, not a model) | No model file; patch for llama.cpp | Runs 1B-7B ternary models (Falcon3 1B/3B/7B, BitNet b1.58 2B4T) | Kernel | MIT | [GitHub](https://github.com/oadtq/reglut), [arXiv 2612.08817](https://arxiv.org/abs/2612.08817) | No model to fit. Faster ternary prefill; not on our build. |
-| **Millie-1.1-35B-A3B-Ternary** | `Millie-1.1-35B-A3B-Ternary.gguf` **8,310,684,160 B (8.31 GB)** (+0.30 GB vision optional) | 35B / 3B active, ~90% ternary, 256 experts top-8 | MoE | Apache-2.0 (card and `LICENSE` file) | [HF](https://huggingface.co/llmsforall/Millie-1.1-35B-A3B-Ternary) | **No:** 8.31 GB > 6 GB. Custom Millie runtime; ships in the Millie iPhone app. |
+| **Millie-1.1-35B-A3B-Ternary** | `Millie-1.1-35B-A3B-Ternary.gguf` **8,310,684,160 B (8.31 GB)** (+0.30 GB vision optional) | 35B / 3B active, ~90% ternary, 256 experts top-8 | MoE | Apache-2.0 (card and `LICENSE` file) | [HF](https://huggingface.co/llmsforall/Millie-1.1-35B-A3B-Ternary) | **No:** 8.31 GB > 6 GB. Custom Millie runtime; ships in the Millie iPhone app. Measured on rtwo with a fork-built plain `llama-cli`: runs, but 0.3 gen tok/s and 17-45 LMK kills at every tested context. |
 | **BitNet b1.58 2B4T** (BiTNet) | `i2_s` **1.19 GB** | 2.4B dense ternary, 4K ctx | Dense | MIT | [HF](https://huggingface.co/microsoft/bitnet-b1.58-2B-4T) | **Yes:** 1.19 GB. Needs bitnet.cpp (main has known bugs) or an `i2_s` loader. |
 | **CAT-Q Qwen3-30B-A3B W1.58A16** | `Qwen3-30B-A3B-catq-q2_0.gguf` **9,243,195,360 B (9.24 GB)** | 30B / ~3.3B active, 128 experts top-8 | MoE | Apache-2.0 | [HF](https://huggingface.co/IntelLabsChina/CAT-Q) | **No:** 9.24 GB > 6 GB (unless paged). Research quant: 32.9% zeros, ~2.1 bits. |
 | **Geode Ternary Bonsai 2 2B NPU pack** | `T2/` pack **0.9 GB** (0.50 GiB ternary weights + 0.33 GiB vision; `T2/dense.bin` 533,363,968 B) | 2B-class dense hybrid (Bonsai 2 2B, Qwen3.5-2B base) | Dense | Apache-2.0 | [HF](https://huggingface.co/Maximilian228/Geode-Ternary-Bonsai-2-2B), [Geode](https://geode.tifu.xyz) | **Yes** by size (about 0.9 GB), but it is a Geode app pack, not GGUF. |
@@ -209,7 +216,8 @@ Notes on the newer finds:
   TQ2_0 copy for decode, and is not in our build. MIT code.
 - **Millie:** about 90% ternary derivative of Qwen3.6-35B-A3B, ships in the Millie
   iPhone app; custom runtime, not stock llama-server. The card and `LICENSE` file
-  are Apache-2.0.
+  are Apache-2.0. Measured on rtwo (see last section): output control holds, but it
+  is very slow and causes heavy LMK kills.
 - **CAT-Q:** research post-training quant with learnable scales; 32.9% zeros and
   about 2.1 bits per weight. Quality about 86% of base (62.55 vs 72.64).
 - **Geode NPU pack:** Geode 0.10.4+ reads PrismML's ternary codes directly in its
@@ -430,3 +438,111 @@ calls, and 131,072 did not get a 0-kill run in two tries (largest clean run was
 the phone at `/data/local/tmp/models/maple-preview-TQ1_0-head-Q4_K.gguf`
 (4.98 GB); test scripts, prompts and run files were removed, and no process is
 left running.
+
+## Measured on rtwo (2026-12-22): Millie-1.1-35B-A3B-Ternary, plain llama-cli
+
+This section is measured on the real phone. Raw logs, CSVs, swap traces, scripts,
+prompts and state are in `patches/pager-run/millie/results/`.
+
+**Download, hash and push.** The repo `llmsforall/Millie-1.1-35B-A3B-Ternary`
+(HF commit `86408ede6ef932a47ad99141565e2dbe6b5e7643`, Apache-2.0) has
+`Millie-1.1-35B-A3B-Ternary.gguf` **8,310,684,160 bytes** and an optional vision
+file of 295,428,032 bytes. The model is GGUF v3 (`qwen35moe`, 733 tensors) with
+custom tensor types `Q4_sym_g16_sq8_sg8` and `Qt_sym_ms_g32_sq4_sg8`; stock
+llama.cpp does not load them. The fork `llmsforall/millie-runtime` (MIT, commit
+`41dd179b6367531e075ed001981d6b03ff90f3f1`) adds both types. The PC download hash
+`9758b69fa24715580249c4879a20bbbe8eb5fff3c94c8cce7110d20eea195db9` matches the HF
+LFS oid and `SHA256SUMS`; the phone hash is the same. It was pushed over WiFi adb
+(9.5 MB/s, 833.5 s) to `/data/local/tmp/models/`. Free space on `/data`: before
+446,902,476 KiB (426.2 GiB), after 438,679,328 KiB (418.4 GiB).
+
+**Runtime build.** No Android binary was published. We built the fork's
+`llama-cli` CPU-only for Android arm64 in WSL Ubuntu with NDK r29 (API 28,
+`-march=armv8.7a+fp16+dotprod+i8mm`), 129,459,752 bytes, Clang 21.0.0, hash
+`ec92f65b50482de7c78071305b6e018bcb4edd2f092d2ce0c1fe9e855ec4b013`; `--version`
+reports `1 (41dd179)`. It loads the model and runs on the phone.
+
+**Method.** Plain `llama-cli` (the Millie fork binary, no pager), 4 threads,
+`-ngl 0 --fit off --no-mmproj --no-warmup --jinja --reasoning off`, `-ctk q4_0
+-ctv q4_0`, `oom_score_adj -1000`. Quiet method as in `docs/qwen4-35b-phone.md`:
+wait until 1-min load < 1.0 and CPU temperature <= 47 C, settle 5 s, drop caches,
+clear logcat, log RSS / MemAvailable / swap / `read_bytes` every ~100 ms, count LMK
+kills. Timing runs use the card's non-thinking sampling at `--temp 0` with
+`--ignore-eos` to force a fixed token count; prompt is `short_session.txt`
+(4,065 tokens). The first 4k run finished (exit 0, 7.5 prompt / 0.3 gen tok/s,
+217.6 GB read) but its state line was lost when the PC disconnected; `t4k_r2`
+was run again with the same method and is the row in the tables below.
+
+**Speed and context fit (q4_0 KV, short_session prompt, 32 tokens at 4k/16k/32k,
+16 tokens at 65k-131k).**
+
+| Context | Wall s | Prefill t/s | Gen t/s | Peak RSS MiB | Low MemAvailable MiB | Max swap MB | Read GB | Kills |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 4,096 (run 2) | 668.2 | 6.9 | 0.3 | 5,006 | 4,720 | 327.7 | 218.6 | 31 |
+| 16,384 | 617.6 | 7.9 | 0.3 | 4,827 | 4,471 | 396.4 | 284.2 | 45 |
+| 32,768 | 660.4 | 7.3 | 0.3 | 5,044 | 4,580 | 483.8 | 282.8 | 33 |
+| 65,536 | 655.0 | 6.9 | 0.3 | 5,084 | 4,473 | 667.5 | 189.5 | 37 |
+| 98,304 | 656.0 | 6.8 | 0.3 | 5,196 | 4,267 | 843.6 | 190.3 | 42 |
+| 131,072 | 653.0 | 6.9 | 0.3 | 5,015 | 4,100 | 1,035.1 | 190.0 | 26 |
+
+All runs exited 0 and generated every requested token. Prompt processing is
+6.8-7.9 tok/s and generation is 0.3 tok/s at every context, so 32 tokens take
+about 10-11 minutes wall time. Memory breakdown reports Host total 8,497 MiB =
+model 7,915 + context 497 + other. Because the 8.31 GB file is larger than RAM,
+the model pages cycle: `read_bytes` reached 190-284 GB per run (vs 5 GB for
+Maple) and swap reached 0.33-1.04 GB. Kills are 17-45 in every Millie run,
+including the short quality tests at 1,024 context. **No 0-kill context was
+found:** tested contexts from 1,024 to 131,072 all had LMK kills.
+
+**Quality checks (q4_0 KV, card sampling, no `--ignore-eos`, so the model can
+stop).**
+
+- Short real-answer prompt, context 1,024: `What is 17 * 23? Reply with only the
+  number.` Output `391`, correct, clean stop (`Exiting...`). Prompt 4.0 / gen
+  0.5 t/s, wall 23.3 s, 17 kills.
+- Small coding task, context 4,096, 384-token cap: `Write a Python function
+  is_palindrome. Keep it short and include one line of explanation.` Output:
+  ```python
+  def is_palindrome(s):
+      # Checks if the string reads the same forwards and backwards by comparing it to its reverse.
+      return s == s[::-1]
+  ```
+  Correct, clean stop, no repetition or fake tool calls. Prompt 4.1 / gen 0.3
+  t/s, wall 133.2 s, 38 kills.
+- Two-turn test, context 4,096, stdin turns then `/exit`: turn 1 `391`, turn 2
+  `782`, both correct and both stopped cleanly. Prompt 3.9 / gen 0.5 t/s and
+  6.1 / 0.4 t/s, wall 41.1 s, 28 kills.
+
+So output control holds with the card's sampling settings and the fork's
+`--jinja --reasoning off` template: the answers are correct, it stops on its own,
+and it does not emit fake tool calls. Forced timing runs (`--ignore-eos`) did
+emit a fake `<tool_call>` tail, as expected when EOS is ignored.
+
+**Comparison with the Qwen4-35B-A3B pager (same quiet method, q4_0 KV).** The
+Qwen4 rows are from the Maple comparison table above (`agent_4k` at 4k, session
+at 16k/32k).
+
+| Context / prompt / gen | Model | Prefill t/s | Gen t/s | Wall s | Low MemAvailable MiB | Max swap MB | Kills | Read |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| 4,096 / session 4,065 / 32 | Millie | 6.9 | 0.3 | 668.2 | 4,720 | 328 | 31 | 218.6 GB |
+| 4,096 / agent_4k 3,939 / 32 | Qwen4 pager | 13.4 | 4.1 | 308.2 | 526 | 0 | 0 | 53.9 GB |
+| 16,384 / session 4,065 / 32 | Millie | 7.9 | 0.3 | 617.6 | 4,471 | 396 | 45 | 284.2 GB |
+| 16,384 / session 4,065 / 32 | Qwen4 pager | 12.8 | 4.1 | 331.1 | 472 | 0 | 0 | 52.6 GB |
+| 32,768 / session 4,065 / 32 | Millie | 7.3 | 0.3 | 660.4 | 4,580 | 484 | 33 | 282.8 GB |
+| 32,768 / session 4,065 / 32 | Qwen4 pager | 12.5 | 4.1 | 340.7 | 392 | 71.1 | 0 | 52.6 GB |
+
+The Qwen4 pager is about 1.7-1.9x faster on prefill and 13-14x faster on
+generation. Millie reads 3.5-5.4x more bytes from flash (218-284 GB vs 49-54 GB),
+swaps 328-1,035 MB (vs 0-224 MB), and gets 17-45 LMK kills (vs 0 in the Qwen4
+comparison runs). Millie's `MemAvailable` stays high only because lmkd kills
+background apps while the 8.31 GB model thrashes page cache. Maple is far faster
+still (about 55 prompt / 24 gen tok/s, 5 GB read).
+
+**Bottom line.** Millie-1.1-35B-A3B-Ternary loads and runs on rtwo with a
+fork-built plain `llama-cli`, answers correctly and stops cleanly under the card's
+sampling settings. But it is too slow for use: about 7 prompt / 0.3 gen tok/s,
+10-11 minutes per 32 tokens, 190-284 GB of flash reads, 0.3-1.0 GB swap, and
+17-45 LMK kills. No context from 1,024 to 131,072 had 0 kills. It is slower than
+the Qwen4-35B pager at the same context and much slower than Maple. The Millie
+model (8.31 GB) and binary were removed from the phone after the tests; the
+Maple and Qwen model files are untouched.
