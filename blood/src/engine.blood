@@ -145,42 +145,42 @@ fn silu(x: f32) -> f32 {
 }
 
 
-fn kv_q8_write_at(mut kvq: [i8], mut kvs: [u16], dst: u64, vals: [f32], vbase: u64, len: u64) {
+fn kv_q8_write_at(mut kvq: [i8], mut kvs: [f32], dst: u64, vals: [f32], vbase: u64, len: u64) {
     let nb: u64 = len / 32u64
     let b0: u64 = dst / 32u64
     for bi in 0..nb {
         let amax: f32 = 0.0f32
         for j in 0..32u64 {
-            let v: f32 = std.f32.abs(vals[vbase + bi * 32u64 + j])
+            let xv: f32 = std.f32.to_f16(vals[vbase + bi * 32u64 + j]).to_f32()
+            let v: f32 = std.f32.abs(xv)
             if v > amax { amax = v }
         }
-        let dbits: u16 = std.f32.to_f16(amax / 127.0f32).to_bits()
-        let d: f32 = std.f16.from_bits(dbits).to_f32()
-        kvs[b0 + bi] = dbits
+        let d: f32 = amax / 128.0f32
+        kvs[b0 + bi] = d
         let id: f32 = if d != 0.0f32 { 1.0f32 / d } else { 0.0f32 }
         for j in 0..32u64 {
-            let qf: f32 = std.f32.round(vals[vbase + bi * 32u64 + j] * id)
-            let qc: f32 = if qf > 127.0f32 { 127.0f32 } else if qf < -127.0f32 { -127.0f32 } else { qf }
+            let xv: f32 = std.f32.to_f16(vals[vbase + bi * 32u64 + j]).to_f32()
+            let qf: f32 = std.f32.round(xv * id)
+            let qc: f32 = if qf > 127.0f32 { 127.0f32 } else if qf < -128.0f32 { -128.0f32 } else { qf }
             kvq[dst + bi * 32u64 + j] = qc.to_i32().to_i8()
         }
     }
 }
 
 @inline
-fn kv_q8_get(kvq: [i8], kvs: [u16], idx: u64) -> f32 {
+fn kv_q8_get(kvq: [i8], kvs: [f32], idx: u64) -> f32 {
     let bi: u64 = idx / 32u64
-    let d: f32 = std.f16.from_bits(kvs[bi]).to_f32()
-    kvq[idx].to_f32() * d
+    kvq[idx].to_f32() * kvs[bi]
 }
 
-fn kv_q8_load8(kvq: [i8], kvs: [u16], idx: u64, mut out: [f32]) {
+fn kv_q8_load8(kvq: [i8], kvs: [f32], idx: u64, mut out: [f32]) {
     let bi: u64 = idx / 32u64
-    let d: f32 = std.f16.from_bits(kvs[bi]).to_f32()
+    let d: f32 = kvs[bi]
     for j in 0..8u64 { out[j] = kvq[idx + j].to_f32() * d }
 }
 
 fn attention_chunk_q8_fma(
-    q: [f32], kvq: [i8], kvsc: [u16], mut ao: [f32], mut scores: [f32], scale: f32,
+    q: [f32], kvq: [i8], kvsc: [f32], mut ao: [f32], mut scores: [f32], scale: f32,
     il: u64, pos0: u64, n_tok: u64, max_seq: u64,
     n_head: u64, n_head_kv: u64, head_dim: u64, kv_dim: u64,
     qn_dim: u64, n_embd: u64,
@@ -211,7 +211,7 @@ fn attention_chunk_q8_fma(
                 for blk in 0..hb {
                     let idx0: u64 = kb + blk * 32u64
                     let bi: u64 = idx0 / 32u64
-                    let d: f32 = std.f16.from_bits(kvsc[bi]).to_f32()
+                    let d: f32 = kvsc[bi]
                     for j in 0..32u64 {
                         let i: u64 = blk * 32u64 + j
                         let qv = std.simd.f32x8.load_slice(qtile, i * 8u64)
@@ -264,7 +264,7 @@ fn attention_chunk_q8_fma(
 }
 
 fn attention_chunk_q8_online(
-    q: [f32], kvq: [i8], kvsc: [u16], mut ao: [f32], mut scores: [f32], scale: f32,
+    q: [f32], kvq: [i8], kvsc: [f32], mut ao: [f32], mut scores: [f32], scale: f32,
     il: u64, pos0: u64, n_tok: u64, max_seq: u64,
     n_head: u64, n_head_kv: u64, head_dim: u64, kv_dim: u64,
     qn_dim: u64, n_embd: u64,
@@ -309,7 +309,7 @@ fn attention_chunk_q8_online(
                     for blk in 0..hb {
                         let idx0: u64 = kb + blk * 32u64
                         let bi: u64 = idx0 / 32u64
-                        let d: f32 = std.f16.from_bits(kvsc[bi]).to_f32()
+                        let d: f32 = kvsc[bi]
                         for j in 0..32u64 {
                             let i: u64 = blk * 32u64 + j
                             let qv = std.simd.f32x8.load_slice(qtile, i * 8u64)
@@ -445,7 +445,7 @@ fn forward_qwen3(
     pos: u64,
     max_seq: u64,
     mut kvq: [i8],
-    mut kvsc: [u16],
+    mut kvsc: [f32],
     mut logits: [f32],
     mut scores: [f32],
 ) needs { std.tasks.Tasks } {
@@ -652,7 +652,7 @@ fn forward_qwen3_batch(
     n_tok: u64,
     max_seq: u64,
     mut kvq: [i8],
-    mut kvsc: [u16],
+    mut kvsc: [f32],
     mut logits: [f32],
     mut scores: [f32],
 ) needs { std.tasks.Tasks } {
@@ -1040,7 +1040,7 @@ fn forward_qwen3_chunk16(
     n_tok: u64,
     max_seq: u64,
     mut kvq: [i8],
-    mut kvsc: [u16],
+    mut kvsc: [f32],
     mut logits: [f32],
     mut scores: [f32],
     do_logits: bool,
@@ -2583,7 +2583,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio,  } {
     let qs_elems: u64 = q8_elems / 32u64
     let kv_vec: Vec<f32> = Vec.filled<f32>(f32_elems, 0.0f32)
     let kvq_vec: Vec<i8> = Vec.filled<i8>(q8_elems, 0i8)
-    let kvsc_vec: Vec<u16> = Vec.filled<u16>(qs_elems, 0u16)
+    let kvsc_vec: Vec<f32> = Vec.filled<f32>(qs_elems, 0.0f32)
     let logits_vec: Vec<f32> = Vec.filled<f32>(n_vocab, 0.0f32)
     let max_chunk: u64 = if arch == bl.model.ARCH_GRANITEMOE { CHUNK_GRANITE } else { CHUNK_QWEN }
     let scores_elems: u64 = n_head * (max_seq + max_chunk * head_dim)
@@ -2615,7 +2615,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio,  } {
     let t_pre0: u64 = std.perf.now_ns()
     let kvs: [f32] = kv_vec.slice_mut(0u64, f32_elems)
     let kvq: [i8] = kvq_vec.slice_mut(0u64, q8_elems)
-    let kvsc: [u16] = kvsc_vec.slice_mut(0u64, qs_elems)
+    let kvsc: [f32] = kvsc_vec.slice_mut(0u64, qs_elems)
     let lg: [f32] = logits_vec.slice_mut(0u64, n_vocab)
     let sc: [f32] = scores_vec.slice_mut(0u64, scores_elems)
     if arch == bl.model.ARCH_QWEN3 && prompt.len() > 1u64 && prompt.len() <= BATCH_MAX {

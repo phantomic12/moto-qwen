@@ -1950,3 +1950,18 @@ Short-prompt ratios remain the Step 10 medians (unchanged batch paths): Granite 
   - 4 threads: median 282,371 ns, spread 250,117-327,151 (77,034 ns)
   - 8 threads: median 273,142 ns, spread 252,684-417,036 (164,352 ns)
 - Extra threads do not improve throughput; 1T/4T/8T are within noise and 2T is slower. At ~3.1-3.2 GB/s this is below phone DRAM bandwidth: single-core compute/latency-bound with scheduling noise/thread overhead on the shared device, not memory-bandwidth-limited.
+
+## Qwen q8_0 KV parity fix and phone full-engine run (2026-12-23)
+
+### q8_0 KV block scale fix (P5 and Q512 green)
+- Old q8_0 KV stored each 32-value block scale as fp16 (`amax/127`) and read the raw f32 activation. On Qwen P5 (`785,6722,315,9625,374`) the first differing greedy token was index 1 (second token): f32 KV `12095,13,...`, old q8 KV `12095,11,...`.
+- Final format: per 32-value block, `amax` is the max magnitude of the f16-rounded block values; scale is exact f32 `d = amax / 128.0f32`; quants use the full asymmetric int8 range `[-128,127]` with clamp (`qf > 127` -> 127, `qf < -128` -> -128). No fp16 scale conversion, so no small-scale underflow or large-scale clipping; decode and prefill call the same `kv_q8_write_at` helper and write the same scale for the same token.
+- Qwen P5 32 greedy ids now match f32 KV exactly: `12095,13,576,6722,315,279,3639,4180,374,6515,11,422,727,13,576,6722,315,279,3639,15072,374,7148,13,576,6722,315,279,3639,4180,315,5159,374` (prompt 161.7 ms / 30.92 t/s; decode 2371.7 ms / 13.07 t/s).
+- Qwen Q512 32 greedy ids match exactly: `4180,315,5159,13,576,6722,315,9625,374,279,3639` repeated, ending `...279`. Prompt 21904.6 ms / 23.37 t/s; decode 31 tokens 5369.0 ms / 5.77 t/s.
+- q8_0 t/s cost at 1k: Qwen Q1022 prompt 42301.1 ms / 24.16 t/s vs f32 baseline 31827.6 ms / 32.17 t/s, i.e. +10,473 ms (+32.9% time) and -8.01 t/s (-24.9% throughput). Memory is 57,344 B values + 7,168 B f32 scales = 64,512 B/token (12k tokens = 0.721 GiB).
+
+### Whole engine on the shared phone (Qwen3-1.7B Q4_0)
+- Device `motorola edge plus 2023` (arm64-v8a), `llama-server-pager` PID 6824 stayed running throughout (hotspot untouched). Before the run: MemTotal 7,479,660 kB, MemAvailable 2,575,032 kB, pager RSS 1,505,904 kB. Model `/data/local/tmp/models/Qwen3-1.7B-Q4_0.gguf` (1,056,782,912 B, same size as host model); arm64 engine pushed to `/data/local/tmp`; short `max_seq = 512 + 8 + 4 = 524` keeps q8 KV ~32.2 MiB.
+- Command: `BLOOD_THREADS=4 /data/local/tmp/engine-android2 /data/local/tmp/models/Qwen3-1.7B-Q4_0.gguf <P512> 8` (shared-phone).
+- Result: prefill 512 tokens 34,057.6 ms = 15.03 t/s; decode 7 tokens 1,061.1 ms = 6.60 t/s; peak RSS 1,073,568 kB (~1.049 GB); gen ids `4180,315,5159,13,576,6722,315,9625` (matches host prefix). Pager still PID 6824 after the run; MemAvailable 2,567,056 kB.
+- Host comparison (8 threads, same binary/model): prefill 512 tokens 21,904.6 ms = 23.37 t/s (profiled n_gen2 run 21,566.2 ms = 23.74 t/s); decode 31 tokens 5,369.0 ms = 5.77 t/s (profiled decode 1 token 5.91 t/s); peak host RSS 1,078,348 kB. Phone prefill is ~0.64x host prefill; phone decode was 6.60 t/s vs host 5.77-5.91 t/s in these shared runs (different n_gen and device noise).
