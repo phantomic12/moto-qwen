@@ -1179,9 +1179,9 @@ Added `simd_maddubs` to Blood:
   `llvm.x86.ssse3.pmadd.ub.sw.128`.
 - Other targets (including arm64): portable fallback widens to `i16`,
   multiplies, deinterleaves the even/odd products and uses
-  `llvm.sadd.sat.v{8|16}i16`. The arm64 IR probe emits `mul <16 x i16>` and
-  `llvm.sadd.sat.v8i16`; it relies on LLVM's NEON selection, not a dedicated
-  `smull`/`sdot` intrinsic. This is a known limitation of the patch.
+  `llvm.sadd.sat.v{8|16}i16`. Step 6 adds a real arm64 lowering ahead of this
+  fallback (see Step 6); the generic fallback also had a shufflevector mask
+  width bug fixed in Step 6.
 - Also fixed `LaneOpKind.Madd` x86 lowering to use explicit
   `llvm.x86.avx2.pmadd.wd` (16 lane) / `llvm.x86.sse2.pmadd.wd` (8 lane)
   after LLVM had expanded `madd(pairs, splat(1))` into slow
@@ -1242,3 +1242,104 @@ kernels now use `vpmaddubsw` where it wins, and the Q6_K slice is within
 about 18% of the C FFI ceiling, but Granite prompt/decode and Qwen3 prompt
 still need kernel work (smaller unpack/bounds overhead and a batched MoE
 prompt path) before a phone port locks in the engine.
+
+### Step 6: arm64 lowering and Granite prompt MoE kernel
+
+#### Arm64 `simd_maddubs` lowering
+
+The compiler keeps the x86 `vpmaddubsw`/`vpmaddwd` paths unchanged and adds
+an arm64 branch in `compiler/llvm/simd/lane_ops.blood` before the generic
+fallback. NEON has no mixed `u8 * i8` pair multiply-add, so the arm64 path
+emits two 8-byte widening groups per 8-result (`u8x16.maddubs`) operation:
+
+- split the 16-byte operands with `shufflevector` into two 8-byte halves;
+- `zext <8 x i8>` / `sext <8 x i8>` to `<8 x i16>`;
+- `mul <8 x i16>`;
+- deinterleave even/odd pair products with `shufflevector` and add them with
+  `llvm.sadd.sat.v8i16`.
+
+The 16-result (`u8x32.maddubs`) form runs the helper for bytes 0..15 and
+bytes 16..31 and concatenates the two `<8 x i16>` results with a
+`<16 x i32>` shufflevector. The generic fallback mask was fixed to use
+`<{w} x i32>` instead of `<{w} x i16>`.
+
+Proof from the tiny `armprobe` package (`u8x16.maddubs` with runtime operands,
+target `aarch64-unknown-linux-gnu`, IR compiled by Clang 21.1.8 `-O3 -S`)
+contains:
+
+```
+ushll   v0.8h, v0.8b, #0
+ushll   v1.8h, v1.8b, #0
+sshll   v2.8h, v2.8b, #0
+mul     v1.8h, v1.8h, v2.8h
+mul     v0.8h, v0.8h, v2.8h
+uzp1    v2.8h, v1.8h, v0.8h
+uzp2    v0.8h, v1.8h, v0.8h
+sqadd   v0.8h, v2.8h, v0.8h
+```
+
+The `-O0` dump of the same IR also shows the full widening sequence with
+`ushll2`/`sshll2`; the `-O3` output above is the actual emitted code for the
+runtime probe. No arm64 host and no `qemu-aarch64` are available on this
+machine, so the Q6_K slice could not be timed on arm64. Value checks done
+instead:
+
+- `blood-stage1 test compiler/eval/interp_simd_tests.blood`: 22/22 passed.
+- `armprobe` `u8x16.maddubs` test (`u8` 1..16 * `i8` alternating signs,
+  expected reduce sum 136): passed on both `--engine vm` and `--engine
+  native` (x86), matching the scalar sum.
+- `compiler/llvm/llvm_simd_dot_tests.blood`: 3/8 passed; 4 tests need
+  `clang-23` (`IR_JUDGE_MIN_LLVM=23`, container has Clang 21.1.8), and 1
+  pre-existing portable-madd IR assertion conflicts with the Step 5 x86
+  `pmadd.wd` path. The arm64 lowering itself produced the expected asm above.
+
+Compiler rebuild: `./build-stage1.sh` succeeded (`STAGE1_RC=0`, 53 s) and the
+std store was rebuilt (`stdstore_rc=0`, 32 s). Project `blood-stage1 check`
+and all release binaries (`engine`, `quant_matvec`, `kcheck`, `iq1s`,
+`iq1sbench`) built.
+
+#### Granite prompt path profile and fix
+
+Temporary timers inside `forward_granitemoe_batch` on the 5-token prompt
+(8 threads, old Step 5 kernels) measured:
+
+- total prompt forward: 167.1 ms
+- dense Q/K/V/O GEMMs: 26.7 ms (16%)
+- MoE expert tasks: 99.1 ms (59%)
+- attention/router/other: 41.3 ms (25%)
+
+The largest item was the MoE expert kernel path. For each expert, gate/up
+uses Q2_K (`gemm_q2_k_seq` for >1 token, `matvec_q2_k` for 1 token) and down
+uses Q3_K. Q2_K was still widening 2-bit weights to `i16` and using
+`i16x16.madd`; the fix moves Q2_K gate/up in the prompt path to `u8x32.maddubs`:
+
+- `quant_q8_k_tok` and `quant_q8_k` now also fill a compact `q8` (`i8`)
+  activation buffer next to `q16`.
+- Added `gemm_row_q2_k_mu` and `dot_row_q2_k_q8` / `matvec_q2_k_q8`: load 32
+  weights in one `u8x32`, `maddubs` against `i8` activations, multiply the
+  `i16` pair sums by the two 16-value Q2_K scales (fits `i16`), then
+  `i16x16.madd` with ones to get `i32` sums.
+- `forward_granitemoe_batch` uses the q8 Q2_K gemm/matvec for gate/up and
+  still uses the existing Q3_K down path; single-token decode paths and
+  Qwen3 Q4_0/Q6_K paths keep their previous kernels.
+
+Final 8-thread timings after rebuilding the compiler and engine:
+
+| Model | Prompt t/s | Decode t/s | Prompt / llama T8 | Decode / llama T8 |
+|---|---:|---:|---:|---:|
+| Granite MoE Q2_K | 34.88 | 26.79 | 34.88 / 80.52 = 0.433x | 26.79 / 59.40 = 0.451x |
+| Qwen3-1.7B Q4_0 | 20.64 | 17.28 | 20.64 / 64.39 = 0.321x | 17.28 / 27.11 = 0.637x |
+
+Granite prompt rose from 28.80 to 34.88 t/s (+21%, 0.358x -> 0.433x) and
+Granite decode from 25.22 to 26.79 t/s; Qwen3 stayed at 20.6/17.3 t/s
+(no regression). All 32 greedy tokens match the expected ids on both models
+after the final binaries (Granite and Qwen3 id lists above).
+
+Compiler patch updated at `blood/patches/simd_maddubs.patch`: 17 files
+changed, 197 insertions, 28 deletions; 508 diff lines / 38,847 bytes (adds
+the arm64 lowering and generic mask fix to the Step 5 patch).
+
+Phone port decision: the phone port cannot start yet. The x86 prompt ratio
+is improved but still below 1x on both prompt paths (Granite 0.43x,
+Qwen3 0.32x) and decode remains below the target; the next kernel item is
+Q3_K (still `i16` widened) and the remaining attention/router overhead.

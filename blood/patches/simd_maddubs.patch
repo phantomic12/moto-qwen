@@ -265,10 +265,10 @@ index 2d6d013..8e1285e 100644
      }
  }
 diff --git a/compiler/llvm/simd/lane_ops.blood b/compiler/llvm/simd/lane_ops.blood
-index 832327d..051c8ba 100644
+index 832327d..0d8bf51 100644
 --- a/compiler/llvm/simd/lane_ops.blood
 +++ b/compiler/llvm/simd/lane_ops.blood
-@@ -257,15 +257,67 @@ priv fn emit_lane_madd(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, dst: Opt
+@@ -257,15 +257,119 @@ priv fn emit_lane_madd(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, dst: Opt
      let av = load_lane_value(mut out, mut fe, ctx.c.f, args[0], in_vt, lane_align(ap.align))
      let bv = load_lane_value(mut out, mut fe, ctx.c.f, args[1], in_vt, lane_align(bp.align))
      let n = fresh_tmp(mut fe)
@@ -296,6 +296,43 @@ index 832327d..051c8ba 100644
      bind_lane_vec(mut out, fe, d, ctx.vt, "%lmadd_r_$n", ctx.al)
  }
  
++priv fn emit_maddubs_arm64_group(mut out: str, mut fe: FnEmitter, av: str, bv: str, n_bytes: u64, base: u64) -> str {
++    let in_vt = "<${n_bytes} x i8>"
++    let na0 = fresh_tmp(mut fe)
++    emit_ir4(mut out, fe, "  %lma_~n = shufflevector ~0 ~1, ~0 poison, <8 x i32> ~2\n", na0, in_vt, av, lane_range_mask(base, 8u64), "")
++    let a0 = "%lma_$na0"
++    let nb0 = fresh_tmp(mut fe)
++    emit_ir4(mut out, fe, "  %lmb_~n = shufflevector ~0 ~1, ~0 poison, <8 x i32> ~2\n", nb0, in_vt, bv, lane_range_mask(base, 8u64), "")
++    let b0 = "%lmb_$nb0"
++    let naw0 = fresh_tmp(mut fe)
++    emit_ir1(mut out, fe, "  %luw_~n = zext <8 x i8> ~0 to <8 x i16>\n", naw0, a0)
++    let nbw0 = fresh_tmp(mut fe)
++    emit_ir1(mut out, fe, "  %lsw_~n = sext <8 x i8> ~0 to <8 x i16>\n", nbw0, b0)
++    let nm0 = fresh_tmp(mut fe)
++    emit_ir2(mut out, fe, "  %lmm_~n = mul <8 x i16> ~0, ~1\n", nm0, "%luw_$naw0", "%lsw_$nbw0")
++    let p0 = "%lmm_$nm0"
++    let na1 = fresh_tmp(mut fe)
++    emit_ir4(mut out, fe, "  %lma_~n = shufflevector ~0 ~1, ~0 poison, <8 x i32> ~2\n", na1, in_vt, av, lane_range_mask(base + 8u64, 8u64), "")
++    let a1 = "%lma_$na1"
++    let nb1 = fresh_tmp(mut fe)
++    emit_ir4(mut out, fe, "  %lmb_~n = shufflevector ~0 ~1, ~0 poison, <8 x i32> ~2\n", nb1, in_vt, bv, lane_range_mask(base + 8u64, 8u64), "")
++    let b1 = "%lmb_$nb1"
++    let naw1 = fresh_tmp(mut fe)
++    emit_ir1(mut out, fe, "  %luw_~n = zext <8 x i8> ~0 to <8 x i16>\n", naw1, a1)
++    let nbw1 = fresh_tmp(mut fe)
++    emit_ir1(mut out, fe, "  %lsw_~n = sext <8 x i8> ~0 to <8 x i16>\n", nbw1, b1)
++    let nm1 = fresh_tmp(mut fe)
++    emit_ir2(mut out, fe, "  %lmm_~n = mul <8 x i16> ~0, ~1\n", nm1, "%luw_$naw1", "%lsw_$nbw1")
++    let p1 = "%lmm_$nm1"
++    let nev = fresh_tmp(mut fe)
++    emit_ir4(mut out, fe, "  %lme_~n = shufflevector <8 x i16> ~0, <8 x i16> ~1, <8 x i32> ~2\n", nev, p0, p1, lane_stride_mask(0u64, 2u64, 8u64), "")
++    let nod = fresh_tmp(mut fe)
++    emit_ir4(mut out, fe, "  %lmo_~n = shufflevector <8 x i16> ~0, <8 x i16> ~1, <8 x i32> ~2\n", nod, p0, p1, lane_stride_mask(1u64, 2u64, 8u64), "")
++    let nr = fresh_tmp(mut fe)
++    emit_ir2(mut out, fe, "  %lmr_~n = call <8 x i16> @llvm.sadd.sat.v8i16(<8 x i16> ~0, <8 x i16> ~1)\n", nr, "%lme_$nev", "%lmo_$nod")
++    "%lmr_$nr"
++}
++
 +priv fn emit_lane_maddubs(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, dst: Option<u32>, args: Vec<u32>) fails { BodyGap } {
 +    let Option.Some(d) = dst else { fail BodyGap { reason: "lane maddubs missing dst" } }
 +    if args.len() != 2 { fail BodyGap { reason: "lane maddubs args" } }
@@ -315,6 +352,20 @@ index 832327d..051c8ba 100644
 +    let bv = load_lane_value(mut out, mut fe, ctx.c.f, args[1], in_vt, lane_align(bp.align))
 +    let n = fresh_tmp(mut fe)
 +    let isa = fn_simd_isa(ctx.c.simd_isa, ctx.c.simd_features)
++    if target_is_arm64(ctx.c.target) {
++        let sadd = "llvm.sadd.sat.v8i16"
++        fe.traps.sites.push(c_decl(sadd, "declare <8 x i16> @$sadd(<8 x i16>, <8 x i16>) nounwind readnone"))
++        let g0: str = emit_maddubs_arm64_group(mut out, mut fe, av, bv, n_bytes, 0u64)
++        if w == 8u64 {
++            bind_lane_vec(mut out, fe, d, ctx.vt, g0, ctx.al)
++            return
++        }
++        let g1: str = emit_maddubs_arm64_group(mut out, mut fe, av, bv, n_bytes, 16u64)
++        let nr = fresh_tmp(mut fe)
++        emit_ir4(mut out, fe, "  %lmub_r_~n = shufflevector <8 x i16> ~0, <8 x i16> ~1, <16 x i32> ~2\n", nr, g0, g1, lane_range_mask(0u64, 16u64), "")
++        bind_lane_vec(mut out, fe, d, ctx.vt, "%lmub_r_$nr", ctx.al)
++        return
++    }
 +    if w == 16u64 && (isa is SimdIsa.X86Avx2 || isa is SimdIsa.X86Avx512Bw) {
 +        let name = "llvm.x86.avx2.pmadd.ub.sw"
 +        fe.traps.sites.push(c_decl(name, "declare <16 x i16> @$name(<32 x i8>, <32 x i8>) nounwind readnone"))
@@ -327,6 +378,7 @@ index 832327d..051c8ba 100644
 +        emit_ir3(mut out, fe, "  %lmub_r_~n = call ~0 @~1(~2)\n", n, ctx.vt, name, call_args)
 +    } else {
 +        let in16 = "<${n_bytes} x i16>"
++        let mask_ty = "<${w} x i32>"
 +        let name = "llvm.sadd.sat.v${w}i16"
 +        fe.traps.sites.push(c_decl(name, "declare ${ctx.vt} @$name(${ctx.vt}, ${ctx.vt}) nounwind readnone"))
 +        emit_ir3(mut out, fe, "  %lmub_a_~n = zext ~0 ~1 to ~2\n", n, in_vt, av, in16)
@@ -342,7 +394,7 @@ index 832327d..051c8ba 100644
  priv fn emit_lane_widen(mut out: str, mut fe: FnEmitter, ctx: LaneOpCtx, kind: LaneOpKind, dst: Option<u32>, args: Vec<u32>) fails { BodyGap } {
      let Option.Some(d) = dst else { fail BodyGap { reason: "lane widen missing dst" } }
      if args.len() != 1 { fail BodyGap { reason: "lane widen args" } }
-@@ -514,6 +566,7 @@ pub fn emit_lane_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut
+@@ -514,6 +618,7 @@ pub fn emit_lane_op(mut out: str, mut fe: FnEmitter, c: FnCtx, m: BirModule, mut
          LaneOpKind.Madd => emit_lane_madd(mut out, mut fe, ctx, dst, args)?
          LaneOpKind.WidenU8 | LaneOpKind.WidenI8 => emit_lane_widen(mut out, mut fe, ctx, kind, dst, args)?
          LaneOpKind.UsDot => emit_lane_usdot(mut out, mut fe, ctx, dst, args)?
@@ -350,7 +402,7 @@ index 832327d..051c8ba 100644
          LaneOpKind.Compress => emit_lane_compress(mut out, mut fe, ctx, dst, args)?
      }
  }
-@@ -550,6 +603,21 @@ pub fn push_lane_op_decls(m: BirModule, isa: SimdIsa, dotprod: bool, ty: u32, ki
+@@ -550,6 +655,21 @@ pub fn push_lane_op_decls(m: BirModule, isa: SimdIsa, dotprod: bool, ty: u32, ki
                  set.push(c_decl("llvm.aarch64.neon.sdot.v4i32.v16i8", "declare <4 x i32> @llvm.aarch64.neon.sdot.v4i32.v16i8(<4 x i32>, <16 x i8>, <16 x i8>) nounwind readnone"))
              }
          }
