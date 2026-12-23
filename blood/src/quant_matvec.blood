@@ -184,6 +184,12 @@ fn main_err(msg: str) -> u8 needs { std.sys.Stdio } {
 }
 
 pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+  provide { std.tasks.Tasks = std.tasks.PoolTasks } {
+    run_main()
+  }
+}
+
+fn run_main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks } {
     let args: Vec<str> = std.os.args()
     if args.len() != 7u64 {
         std.sys.Stdio.eprintln("usage: quant_matvec q4k|q6k MODEL OFFSET ROWS BLOCKS Q8FILE REFYFILE")
@@ -283,7 +289,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     if is_q4k {
         matvec_q4k(w, q16, qd, bsum, rows, blocks, mut y)
     } else {
-        matvec_q6k(w, q8i, qd, bsum16, rows, blocks, mut y)
+        bl.kern.matvec_q6_k_mt(w, 0u64, rows, blocks, q8i, qd, bsum16, mut y)
     }
     let iters: u64 = 50u64
     let t0: u64 = std.perf.now_ns()
@@ -291,7 +297,7 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         if is_q4k {
             matvec_q4k(w, q16, qd, bsum, rows, blocks, mut y)
         } else {
-            matvec_q6k(w, q8i, qd, bsum16, rows, blocks, mut y)
+            bl.kern.matvec_q6_k_mt(w, 0u64, rows, blocks, q8i, qd, bsum16, mut y)
         }
     }
     let t1: u64 = std.perf.now_ns()
@@ -307,7 +313,10 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         sq_ref += rv.to_f64() * rv.to_f64()
     }
     let rms_rel: f64 = (sq_err / (sq_ref + 1e-30f64)).sqrt()
-    let out: str = "kind: "
+    let out: str = "threads: "
+    out.push_u64(std.tasks.Tasks.width())
+    out.push("
+kind: ")
     out.push(kind)
     out.push("\nrows: ")
     out.push_u64(rows)

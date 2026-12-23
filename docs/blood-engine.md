@@ -1689,3 +1689,85 @@ to configure the Android NDK on the build host to produce the arm64 engine,
 run the command above for real hardware numbers, and close the remaining
 performance gap; the largest performance item is still Qwen3 gate/up Q4_0
 (54.65 ms profile time, about 35% of its prompt).
+
+### Step 10: arm64 build and 16-token long-prompt Qwen3 path
+
+#### Android arm64 build
+
+The Android NDK r27c was installed on the Fedora build host at
+`/home/yoav/blood/ndk/android-ndk-r27c`. With
+`ANDROID_NDK_HOME=/home/yoav/blood/ndk/android-ndk-r27c` inside the build
+container, both cross-builds completed with exit code 0:
+
+| Binary | Bytes | Format |
+|---|---:|---|
+| `bin/engine-android` | 659,024 | ELF64 AArch64 PIE |
+| `bin/quant_matvec-android` | 454,152 | ELF64 AArch64 PIE |
+
+`quant_matvec` now dispatches Q6_K through `bl.kern.matvec_q6_k_mt` and prints
+`threads`; `BLOOD_THREADS` selects the `PoolTasks` width. A row guard was added
+inside `matvec_q6_k_mt` because the timing tool passes a fixed 4096-element
+output buffer while timing 512 rows. The same Q6_K slice (Qwen3-1.7B embedding
+tensor, offset 5,960,256, 512 rows x 8 blocks, saved `q8_q6k.bin` / `y_q6k.bin`)
+was timed on the x86 host with the new binary:
+
+| Threads | ns per 512x2048 matvec | GB/s | max abs err | rms rel err |
+|---:|---:|---:|---:|---:|
+| 1 | 76,290 | 11.27 | 7.15e-7 | 2.22e-7 |
+| 4 | 35,948 | 23.93 | 7.15e-7 | 2.22e-7 |
+
+The phone was checked first: `adb -s 192.168.1.147:5555 shell "ps -A | grep
+llama"` showed `root 6715 1 ... llama-server-pager`, so it was still serving
+the boot model. The adb link later went offline and the phone rebooted; at the
+end of the step it was back with `llama-server-pager` PID 6824 serving the boot
+model. The phone was left untouched, so no arm64 hardware timing numbers were
+taken in this step. The arm64 binaries are ready at `bin/engine-android` and
+`bin/quant_matvec-android` on the build host for the next free window.
+
+#### Long-prompt chunked Q4_0/Q4_1 path
+
+`MAX_SEQ` is now 1024 and the `scores` arrays are `[f32; 1024]` so a
+512-token prompt works. For Qwen3 prompts longer than `BATCH_MAX` (8 tokens),
+`main` calls `forward_qwen3_chunk16` in chunks of 16 tokens; the existing 1..8
+token fixed-token path is unchanged. New stride-16 kernels
+`gemm_row_q4_0_16`, `gemm_q4_0_16`, `gemm_row_q4_1_16`, `gemm_q4_1_16` plus
+`transpose_dense16` implement the block GEMM.
+
+The first direct 16-accumulator version spilled accumulators every block and
+only reached 19.0 t/s on 512 tokens. The kept version uses one 6 KiB `row_w`
+scratch buffer per worker closure (not per row): each output row's weight blocks
+are unpacked once into `row_w` for all 16 tokens, then two sequential groups of
+8 tokens run over the unpacked row with 8 `f32x8` accumulators each held in
+registers across blocks. Chunk size 16 was chosen over 32 because 8 register
+accumulators per group fit the register budget and the engine chunk buffers
+fit the stack. Attention in the chunk16 path also now uses `f32x8` dot products
+and `f32x8` weighted value accumulation; before that change attention was
+about 16 s of the 26 s prompt, after it the 512-token prompt is about 18.5 s.
+The chunked path currently covers Qwen3; Granite prompts over 5 tokens still
+use the token-by-token path.
+
+Long-prompt check (Qwen3-1.7B Q4_0, 512-token prompt = 102 repeats of
+`785,6722,315,9625,374` + `279,3639`, 8 threads):
+
+| Build | Prompt ms | Prompt t/s | 32 greedy tokens |
+|---|---:|---:|---|
+| Baseline (token-by-token, temporary `engine_base`) | 45,381.7 (earlier); 44,755.9 (same session) | 11.28; 11.44 | `4180,315,5159,13,576,6722,315,9625,374,279,3639,...` |
+| Chunk16 final (median of 3) | 18,587.6 | 27.55 | exact same 32 token ids |
+
+The improvement is 2.44x in prompt t/s (45.38 s to 18.59 s); the same-session
+baseline comparison is 2.41x. All 32 greedy tokens match the baseline exactly.
+
+#### Final short-prompt 8-thread timings
+
+Median of three runs (Granite five runs; all 32 greedy token ids match on both
+models and both short prompts use the unchanged fixed-token path):
+
+| Model | Prompt t/s | Prompt ms | Decode t/s | Decode ms | Prompt / llama T8 | Decode / llama T8 |
+|---|---:|---:|---:|---:|---:|---:|
+| Granite MoE Q2_K | 49.14 | 101.74 | 35.09 | 883.42 | 0.610x | 0.591x |
+| Qwen3-1.7B Q4_0 | 30.83 | 162.20 | 17.78 | 1,743.65 | 0.479x | 0.656x |
+
+Granite is within host-clock noise of Step 9 (49.64/36.04 t/s, 0.617x/0.607x
+against 80.52/59.40 t/s llama T8); Qwen3 is likewise flat (30.33/17.96,
+0.471x/0.663x against 64.39/27.11 t/s). Host CPU frequency was observed at
+3.4 GHz during these runs, so the absolute short-prompt numbers move together.

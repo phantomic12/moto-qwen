@@ -5,7 +5,7 @@
 ///   PROMPT_IDS = comma-separated token ids, e.g. 785,6722,315,9625,374
 namespace bl.engine
 
-const MAX_SEQ: u64 = 128u64
+const MAX_SEQ: u64 = 1024u64
 const MAX_EMBD: u64 = 2048u64
 const MAX_FF: u64 = 6144u64
 const MAX_KV: u64 = 1024u64
@@ -183,7 +183,7 @@ fn forward_qwen3(
     let qd: [f32; 256] = [0.0f32; 256]
     let qsx: [f32; 256] = [0.0f32; 256]
     let bs16: [i16; 400] = [0i16; 400]
-    let scores: [f32; 128] = [0.0f32; 128]
+    let scores: [f32; 1024] = [0.0f32; 1024]
     let qkv: [f32; 4096] = [0.0f32; 4096]
     let gateup: [f32; 12288] = [0.0f32; 12288]
 
@@ -395,7 +395,7 @@ fn forward_qwen3_batch(
     let qsum: [f32; 2048] = [0.0f32; 2048]
     let qd: [f32; 2048] = [0.0f32; 2048]
     let qsx: [f32; 2048] = [0.0f32; 2048]
-    let scores: [f32; 128] = [0.0f32; 128]
+    let scores: [f32; 1024] = [0.0f32; 1024]
     let emb: [f32; 2048] = [0.0f32; 2048]
 
     for t in 0..n_tok {
@@ -540,6 +540,211 @@ fn forward_qwen3_batch(
     bl.kern.matvec_q6_k_mt(all, m.tabs[tok_ti], n_vocab, n_embd / 256u64, q8_f, qd_f, bs_f, mut logits)
 }
 
+fn transpose_dense16(src: [f32], rows: u64, n_tok: u64, mut dst: [f32]) {
+    for t in 0..n_tok {
+        for r in 0..rows {
+            dst[t * rows + r] = src[r * 16u64 + t]
+        }
+    }
+}
+
+/// Chunked dense Qwen3 prompt forward for long prompts. Each chunk holds up
+/// to 16 tokens at positions pos0..pos0+n_tok-1. One weight block is unpacked
+/// once per output row and used for all 16 token lanes.
+fn forward_qwen3_chunk16(
+    m: bl.model.Model,
+    all: [u8],
+    ids: Vec<u64>,
+    tok_ti: u64,
+    out_norm_ti: u64,
+    prompt: Vec<u64>,
+    pos0: u64,
+    n_tok: u64,
+    max_seq: u64,
+    mut kv: [f32],
+    mut logits: [f32],
+    do_logits: bool,
+) needs { std.tasks.Tasks } {
+    let n_embd: u64 = bl.model.num(m, bl.model.N_EMBD)
+    let n_layer: u64 = bl.model.num(m, bl.model.N_LAYER)
+    let n_ff: u64 = bl.model.num(m, bl.model.N_FF)
+    let n_head: u64 = bl.model.num(m, bl.model.N_HEAD)
+    let n_head_kv: u64 = bl.model.num(m, bl.model.N_HEAD_KV)
+    let head_dim: u64 = bl.model.num(m, bl.model.N_KEY_LEN)
+    let eps: f32 = bl.model.fval(m, bl.model.F_EPS)
+    let theta: f32 = bl.model.fval(m, bl.model.F_ROPE_THETA)
+    let n_rot: u64 = bl.model.num(m, bl.model.N_ROPE_DIM)
+    let n_vocab: u64 = bl.model.num(m, bl.model.N_VOCAB)
+    let kv_dim: u64 = n_head_kv * head_dim
+    let qn_dim: u64 = n_head * head_dim
+    let emb_blocks: u64 = n_embd / 256u64
+    let x: [f32; 32768] = [0.0f32; 32768]
+    let xn: [f32; 32768] = [0.0f32; 32768]
+    let q: [f32; 32768] = [0.0f32; 32768]
+    let k: [f32; 16384] = [0.0f32; 16384]
+    let v: [f32; 16384] = [0.0f32; 16384]
+    let ao: [f32; 32768] = [0.0f32; 32768]
+    let gate: [f32; 98304] = [0.0f32; 98304]
+    let qtmp: [f32; 32768] = [0.0f32; 32768]
+    let ktmp: [f32; 16384] = [0.0f32; 16384]
+    let vtmp: [f32; 16384] = [0.0f32; 16384]
+    let atttmp: [f32; 32768] = [0.0f32; 32768]
+    let gatetmp: [f32; 98304] = [0.0f32; 98304]
+    let uptmp: [f32; 98304] = [0.0f32; 98304]
+    let q16: [i16; 98304] = [0i16; 98304]
+    let q8: [i8; 98304] = [0i8; 98304]
+    let qsum: [f32; 4096] = [0.0f32; 4096]
+    let qd: [f32; 4096] = [0.0f32; 4096]
+    let qsx: [f32; 4096] = [0.0f32; 4096]
+    let scores: [f32; 1024] = [0.0f32; 1024]
+    let emb: [f32; 2048] = [0.0f32; 2048]
+
+    for t in 0..n_tok {
+        bl.kern.dequant_row_q6k(all, m.tabs[tok_ti] + prompt[pos0 + t] * emb_blocks * 210u64, emb_blocks, mut emb)
+        for i in 0..n_embd {
+            x[t * 2048u64 + i] = emb[i]
+        }
+    }
+    let rope_half: u64 = n_rot / 2u64
+    let rope_cs: [f32; 1024] = [0.0f32; 1024]
+    let rope_sn: [f32; 1024] = [0.0f32; 1024]
+    let rope_fb: f64 = theta.to_f64()
+    let rope_nf: f64 = n_rot.to_f64()
+    for t in 0..n_tok {
+        let rope_posf: f64 = (pos0 + t).to_f64()
+        for j in 0..rope_half {
+            let expo: f64 = (2.0f64 * j.to_f64()) / rope_nf
+            let freq: f64 = 1.0f64 / std.f64.pow(rope_fb, expo)
+            let ang: f64 = rope_posf * freq
+            rope_cs[t * rope_half + j] = std.f64.cos(ang).to_f32()
+            rope_sn[t * rope_half + j] = std.f64.sin(ang).to_f32()
+        }
+    }
+
+    for il in 0..n_layer {
+        let an_ti: u64 = gid(ids, il, ROLE_ATTN_NORM)
+        for t in 0..n_tok {
+            rms_norm_into_at(all, m.tabs[an_ti], eps, x, t * 2048u64, mut xn, t * 2048u64, n_embd)
+            bl.kern.quant_q8_0_tok(xn, t * 2048u64, t, n_embd, mut qd, mut q8, mut qsum)
+        }
+        bl.kern.gemm_q4_0_16(all, m.tabs[gid(ids, il, ROLE_Q)], qn_dim, n_embd / 32u64, q8, qd, qsum, mut qtmp)
+        bl.kern.gemm_q4_0_16(all, m.tabs[gid(ids, il, ROLE_K)], kv_dim, n_embd / 32u64, q8, qd, qsum, mut ktmp)
+        bl.kern.gemm_q4_0_16(all, m.tabs[gid(ids, il, ROLE_V)], kv_dim, n_embd / 32u64, q8, qd, qsum, mut vtmp)
+        transpose_dense16(qtmp, qn_dim, n_tok, mut q)
+        transpose_dense16(ktmp, kv_dim, n_tok, mut k)
+        transpose_dense16(vtmp, kv_dim, n_tok, mut v)
+        let qn: u64 = gid(ids, il, ROLE_Q_NORM)
+        let kn: u64 = gid(ids, il, ROLE_K_NORM)
+        for t in 0..n_tok {
+            for h in 0..n_head {
+                rms_norm_range(all, m.tabs[qn], eps, mut q, t * qn_dim + h * head_dim, head_dim)
+            }
+            for h in 0..n_head_kv {
+                rms_norm_range(all, m.tabs[kn], eps, mut k, t * kv_dim + h * head_dim, head_dim)
+            }
+            rope_neox_at_tab(mut q, t * qn_dim, n_head, head_dim, n_rot, t * rope_half, rope_cs, rope_sn)
+            rope_neox_at_tab(mut k, t * kv_dim, n_head_kv, head_dim, n_rot, t * rope_half, rope_cs, rope_sn)
+            let kpos: u64 = pos0 + t
+            let kbase: u64 = ((il * 2u64) * max_seq + kpos) * kv_dim
+            let vbase: u64 = ((il * 2u64 + 1u64) * max_seq + kpos) * kv_dim
+            for i in 0..kv_dim {
+                kv[kbase + i] = bl.kern.f32_round_f16(k[t * kv_dim + i])
+                kv[vbase + i] = bl.kern.f32_round_f16(v[t * kv_dim + i])
+            }
+        }
+        let scale: f32 = 1.0f32 / std.f32.sqrt(head_dim.to_f32())
+        let group: u64 = n_head / n_head_kv
+        let hc8: u64 = head_dim / 8u64
+        for t in 0..n_tok {
+            let kpos: u64 = pos0 + t
+            for h in 0..n_head {
+                let hk: u64 = h / group
+                let qb: u64 = t * qn_dim + h * head_dim
+                for u in 0..(kpos + 1u64) {
+                    let kb: u64 = ((il * 2u64) * max_seq + u) * kv_dim + hk * head_dim
+                    let acc = std.simd.f32x8.splat(0.0f32)
+                    for k in 0..hc8 {
+                        let qv = std.simd.f32x8.load_slice(q, qb + k * 8u64)
+                        let kvv = std.simd.f32x8.load_slice(kv, kb + k * 8u64)
+                        acc = std.simd.f32x8.fma(qv, kvv, acc)
+                    }
+                    scores[u] = std.simd.f32x8.reduce_add(acc) * scale
+                }
+                let mx: f32 = scores[0]
+                for u in 1..(kpos + 1u64) {
+                    if scores[u] > mx { mx = scores[u] }
+                }
+                let ssum: f32 = 0.0f32
+                for u in 0..(kpos + 1u64) {
+                    let ev: f32 = std.f32.exp(scores[u] - mx)
+                    scores[u] = ev
+                    ssum += ev
+                }
+                for u in 0..(kpos + 1u64) {
+                    scores[u] = scores[u] / ssum
+                }
+                let ab: u64 = t * n_embd + h * head_dim
+                for k in 0..hc8 {
+                    let acc = std.simd.f32x8.splat(0.0f32)
+                    for u in 0..(kpos + 1u64) {
+                        let vb: u64 = ((il * 2u64 + 1u64) * max_seq + u) * kv_dim + hk * head_dim
+                        let wtv = std.simd.f32x8.splat(scores[u])
+                        let vv = std.simd.f32x8.load_slice(kv, vb + k * 8u64)
+                        acc = std.simd.f32x8.fma(wtv, vv, acc)
+                    }
+                    std.simd.f32x8.store_slice(acc, mut ao, ab + k * 8u64)
+                }
+            }
+        }
+        for t in 0..n_tok {
+            bl.kern.quant_q8_0_tok(ao, t * n_embd, t, n_embd, mut qd, mut q8, mut qsum)
+        }
+        bl.kern.gemm_q4_0_16(all, m.tabs[gid(ids, il, ROLE_O)], n_embd, n_embd / 32u64, q8, qd, qsum, mut atttmp)
+        for t in 0..n_tok {
+            for i in 0..n_embd { x[t * 2048u64 + i] += atttmp[i * 16u64 + t] }
+        }
+        let fn_ti: u64 = gid(ids, il, ROLE_FFN_NORM)
+        for t in 0..n_tok {
+            rms_norm_into_at(all, m.tabs[fn_ti], eps, x, t * 2048u64, mut xn, t * 2048u64, n_embd)
+            bl.kern.quant_q8_0_tok(xn, t * 2048u64, t, n_embd, mut qd, mut q8, mut qsum)
+        }
+        bl.kern.gemm_q4_0_16(all, m.tabs[gid(ids, il, ROLE_GATE)], n_ff, n_embd / 32u64, q8, qd, qsum, mut gatetmp)
+        bl.kern.gemm_q4_0_16(all, m.tabs[gid(ids, il, ROLE_UP)], n_ff, n_embd / 32u64, q8, qd, qsum, mut uptmp)
+        for t in 0..n_tok {
+            for i in 0..n_ff {
+                gate[t * n_ff + i] = silu(gatetmp[i * 16u64 + t]) * uptmp[i * 16u64 + t]
+            }
+        }
+        let down_ti: u64 = gid(ids, il, ROLE_DOWN)
+        if m.ttype[down_ti] == bl.model.T_Q4_1 {
+            for t in 0..n_tok {
+                bl.kern.quant_q8_1_tok(gate, t * n_ff, t, n_ff, mut qd, mut qsx, mut q16)
+            }
+            bl.kern.gemm_q4_1_16(all, m.tabs[down_ti], n_embd, n_ff / 32u64, q16, qd, qsx, mut atttmp)
+        } else {
+            for t in 0..n_tok {
+                bl.kern.quant_q8_0_tok(gate, t * n_ff, t, n_ff, mut qd, mut q8, mut qsum)
+            }
+            bl.kern.gemm_q4_0_16(all, m.tabs[down_ti], n_embd, n_ff / 32u64, q8, qd, qsum, mut atttmp)
+        }
+        for t in 0..n_tok {
+            for i in 0..n_embd { x[t * 2048u64 + i] += atttmp[i * 16u64 + t] }
+        }
+    }
+    if do_logits {
+        let last: u64 = n_tok - 1u64
+        let xlast: [f32; 2048] = [0.0f32; 2048]
+        let xnlast: [f32; 2048] = [0.0f32; 2048]
+        let qd_f: [f32; 256] = [0.0f32; 256]
+        let q8_f: [i8; 6144] = [0i8; 6144]
+        let bs_f: [i16; 400] = [0i16; 400]
+        for i in 0..n_embd { xlast[i] = x[last * 2048u64 + i] }
+        rms_norm_into(all, m.tabs[out_norm_ti], eps, xlast, n_embd, mut xnlast)
+        bl.kern.quant_q8_k_q8(xnlast, n_embd, mut qd_f, mut q8_f, mut bs_f)
+        bl.kern.matvec_q6_k_mt(all, m.tabs[tok_ti], n_vocab, n_embd / 256u64, q8_f, qd_f, bs_f, mut logits)
+    }
+}
+
 /// Batched Granite MoE prompt forward: all prompt tokens (<= 8) share dense
 /// QKV/O GEMM work, and expert work is grouped per selected expert.
 fn forward_granitemoe_batch(
@@ -590,7 +795,7 @@ fn forward_granitemoe_batch(
     let ktmp: [f32; 4096] = [0.0f32; 4096]
     let vtmp: [f32; 4096] = [0.0f32; 4096]
     let atttmp: [f32; 12288] = [0.0f32; 12288]
-    let scores: [f32; 128] = [0.0f32; 128]
+    let scores: [f32; 1024] = [0.0f32; 1024]
     let p_tok: [f32; 64] = [0.0f32; 64]
     let sel_all: [u64; 64] = [0u64; 64]
     let wts_all: [f32; 64] = [0.0f32; 64]
@@ -909,7 +1114,7 @@ fn forward_granitemoe(
     let q8: [i8; 6144] = [0i8; 6144]
     let qd: [f32; 256] = [0.0f32; 256]
     let bs16: [i16; 400] = [0i16; 400]
-    let scores: [f32; 128] = [0.0f32; 128]
+    let scores: [f32; 1024] = [0.0f32; 1024]
     let probs: [f32; 64] = [0.0f32; 64]
     let sel: [u64; 8] = [0u64; 8]
     let wts: [f32; 8] = [0.0f32; 8]
@@ -1203,6 +1408,15 @@ pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio,  } {
     let lg: [f32] = logits_vec.slice_mut(0u64, n_vocab)
     if arch == bl.model.ARCH_QWEN3 && prompt.len() > 1u64 && prompt.len() <= BATCH_MAX {
         forward_qwen3_batch(m, all, ids, tok_ti, out_norm_ti, prompt, prompt.len(), max_seq, mut kvs, mut lg)
+    } else if arch == bl.model.ARCH_QWEN3 && prompt.len() > BATCH_MAX {
+        let n_chunks: u64 = (prompt.len() + 15u64) / 16u64
+        for ci in 0..n_chunks {
+            let p0: u64 = ci * 16u64
+            let rem: u64 = prompt.len() - p0
+            let nt: u64 = if rem > 16u64 { 16u64 } else { rem }
+            let do_lg: bool = ci + 1u64 == n_chunks
+            forward_qwen3_chunk16(m, all, ids, tok_ti, out_norm_ti, prompt, p0, nt, max_seq, mut kvs, mut lg, do_lg)
+        }
     } else if arch == bl.model.ARCH_GRANITEMOE && !trace && prompt.len() > 1u64 && prompt.len() <= 5u64 && n_embd == 1536u64 && kv_dim == 512u64 && bl.model.num(m, bl.model.N_FF) == 512u64 && bl.model.num(m, bl.model.N_EXPERT_USED) == 8u64 {
         forward_granitemoe_batch(m, all, ids, tok_ti, out_norm_ti, prompt, prompt.len(), max_seq, mut kvs, mut lg)
     } else {
