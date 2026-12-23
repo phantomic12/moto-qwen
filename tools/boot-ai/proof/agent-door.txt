@@ -1,0 +1,46 @@
+Agent SSH door real test - phone ZY22JH55BV, Android 16, Magisk - 2026-12-23
+Boot hook md5 e3f99753dece77e1e3cac45bd86aff4a (16,541 bytes, with hotspot
+watchdog and agent passwd/staging logic). USB adb from Fedora. Keys: ed25519
+client key on PC/Fedora (/tmp/rtwo_agent_key), public key in
+/data/adb/boot-ai/.ssh/authorized_keys on the phone. Dropbear DROPBEAR_2026.95
+aarch64 Android build at /data/local/tmp/boot-ai/bin/dropbear; host key
+/data/adb/boot-ai/ssh_host_key.
+
+ON steps (AGENT_SSH=1 + flag + reboot):
+- 04:38:23 backup config, sed AGENT_SSH=0 -> AGENT_SSH=1; touch
+  /data/adb/boot-ai/agent.enable; reboot at 04:38:26.
+- New boot finished 04:39:16 (boot-ai done; hotspot started 04:39:13).
+- boot.log:
+  04:39:15 agent-ssh: passwd root entry mounted on /system/etc/passwd (home=/data/adb/boot-ai)
+  04:39:15 agent-ssh: authorized_keys staged at /debug_ramdisk/rtwo-agent/authorized_keys
+  04:39:15 agent-ssh: started pid 6966 port=2222 key-only flag=/data/adb/boot-ai/agent.enable keys=/data/adb/boot-ai/.ssh/authorized_keys
+  04:39:16 watchdog: started pid 6991 model interval=30s max=3 in 3600s; hotspot interval=60s
+- started.log: model_pid=6740 model_alive=1, proxy_pid=6764 proxy_alive=1,
+  agent_pid=6966 agent_alive=1.
+- Process: dropbear -F -E -p 2222 -s -D /debug_ramdisk/rtwo-agent -r
+  /data/adb/boot-ai/ssh_host_key. Listener: /proc/net/tcp 00000000:08AE
+  (0.0.0.0:2222, LISTEN).
+- Login from Fedora over USB adb forward (tcp:2222 -> phone 2222):
+  ssh -i /tmp/rtwo_agent_key -p 2222 root@127.0.0.1 'id; getprop ro.product.model; echo RtwoAgentOK'
+  -> uid=0(root) gid=0(root) groups=0(root) context=u:r:magisk:s0
+  -> motorola edge plus 2023
+  -> RtwoAgentOK
+  ssh_rc=0
+- agent.log: Pubkey auth succeeded for 'root' with ssh-ed25519 key
+  SHA256:u9xtVTHMlkZV3Tku4b1HSLmCWlovs1xqgR+FgAMxNXE from 127.0.0.1:45755.
+
+OFF steps (AGENT_SSH=0, flag still present for this check, reboot):
+- 04:39:44 sed AGENT_SSH=1 -> AGENT_SSH=0; flag left in place; reboot 04:39:47.
+- New boot finished 04:40:37 (boot-ai done; hotspot started 04:40:35).
+- boot.log: 04:40:37 agent-ssh: off (AGENT_SSH=0)
+- started.log: model_pid=6824 model_alive=1, proxy_pid=6846 proxy_alive=1,
+  agent_pid= agent_alive=0.
+- No listener: /proc/net/tcp has no :08AE; pidof dropbear empty; no dropbear
+  process.
+- SSH attempt over adb forward tcp:2222: Connection closed by 127.0.0.1 port
+  2222, ssh_rc=255.
+- Flag removed: rm -f /data/adb/boot-ai/agent.enable (ls: No such file).
+- Final state checked at 04:41:59: AGENT_SSH=0, flag absent, /etc/passwd empty
+  (passwd bind is gone after reboot), /healthz=ok, /api/status=ready, model
+  and proxy alive, hotspot wlan2 up 10.38.191.201/24, no agent listener.
+  Door is shut and the phone is left this way.

@@ -38,12 +38,39 @@ EOF
 cat > "$stub/cmd" <<'EOF'
 #!/bin/sh
 echo "cmd $*" >> "$CALLS"
+case "$*" in
+  *start-softap*) : > "$HOTSPOT_STATE" ;;
+esac
 echo "SoftAP started"
 exit 0
 EOF
 cat > "$stub/ip" <<'EOF'
 #!/bin/sh
-echo "3: wlan0    inet 192.168.43.1/24 scope global wlan0"
+echo "ip $*" >> "$CALLS"
+case "$*" in
+  *wlan2*)
+    if [ -f "$HOTSPOT_STATE" ]; then
+      echo "4: wlan2    inet 10.0.0.1/24 scope global wlan2"
+    fi
+    ;;
+  *)
+    echo "3: wlan0    inet 192.168.43.1/24 scope global wlan0"
+    ;;
+esac
+exit 0
+EOF
+cat > "$stub/settings" <<'EOF'
+#!/bin/sh
+echo "settings $*" >> "$CALLS"
+case "$*" in
+  "get global soft_ap_timeout_enabled") echo 0 ;;
+esac
+exit 0
+EOF
+cat > "$stub/mount" <<'EOF'
+#!/bin/sh
+echo "mount $*" >> "$CALLS"
+exit 0
 EOF
 cat > "$stub/setprop" <<'EOF'
 #!/bin/sh
@@ -75,8 +102,10 @@ run_case() { # run_case <name> <config extra lines...>
   dir="$tmp/run-$name"
   mkdir -p "$dir/boot-ai/bin" "$dir/boot-ai/.ssh" "$dir/qwen4/bin" "$dir/qwen4/models"
   CALLS="$dir/calls.log"
+  HOTSPOT_STATE="$dir/hotspot.up"
   : > "$CALLS"
-  export CALLS
+  rm -f "$HOTSPOT_STATE"
+  export CALLS HOTSPOT_STATE
   touch "$dir/qwen4/models/model.gguf"
   make_fake_bin "$dir/qwen4/bin/llama-server-pager" "llama"
   make_fake_bin "$dir/boot-ai/bin/boot-ai-proxy" "proxy"
@@ -94,6 +123,7 @@ SSHD_BIN=$dir/boot-ai/bin/dropbear
 SSH_HOST_KEY=$dir/boot-ai/ssh_host_key
 AGENT_HOME=$dir/boot-ai
 AGENT_FLAG=$dir/boot-ai/agent.enable
+AGENT_AUTH_DIR=$dir/agent-auth
 START_DELAY=0
 WAIT_MAX=2
 $*
@@ -118,6 +148,8 @@ check "normal: ctx 16384" "$d/calls.log" "-c 16384"
 check "normal: reasoning off fully" "$d/calls.log" "--reasoning off --no-reasoning-preserve"
 check "normal: proxy started" "$d/calls.log" "proxy args: .*-listen 0.0.0.0:8000"
 check "normal: hotspot after proxy" "$d/calls.log" "cmd wifi start-softap PhoneAI wpa2 testpass123"
+check "normal: soft_ap_timeout_enabled set" "$d/calls.log" "settings put global soft_ap_timeout_enabled 0"
+check "normal: hotspot setting logged" "$d/boot-ai/boot.log" "soft_ap_timeout_enabled=0"
 check "normal: adb tcp on" "$d/calls.log" "setprop service.adb.tcp.port 5555"
 check "normal: agent off by default" "$d/boot-ai/boot.log" "agent-ssh: off (AGENT_SSH=0)"
 check "normal: summary written" "$d/boot-ai/started.log" "model_alive=1"
@@ -163,9 +195,11 @@ d="$tmp/run-agenton"
 touch "$d/boot-ai/agent.enable"
 CALLS="$d/calls.log"; export CALLS
 PATH="$stub:$PATH" BOOT_AI_BASE="$d/boot-ai" BOOT_AI_CONFIG="$d/config.sh" sh "$script" > "$d/stdout2.log" 2>&1
-check "agenton: sshd started" "$d/calls.log" "dropbear args: .*-F -E -p 2222 -s -r"
+check "agenton: sshd started" "$d/calls.log" "dropbear args: .*-F -E -p 2222 -s -D .* -r"
 check "agenton: HOME is agent dir" "$d/calls.log" "HOME=$d/boot-ai"
 check "agenton: log says started" "$d/boot-ai/boot.log" "agent-ssh: started"
+check "agenton: authorized_keys staged" "$d/agent-auth/authorized_keys" "ssh-rsa AAAA test"
+check "agenton: staging logged" "$d/boot-ai/boot.log" "authorized_keys staged at $d/agent-auth/authorized_keys"
 
 # Case 7: watchdog restarts a dead model and logs it.
 run_case watchdog 'WATCHDOG=1 WATCHDOG_INTERVAL=1 WATCHDOG_MAX=3 WATCHDOG_WINDOW=60'
@@ -189,6 +223,21 @@ run_case nowatchdog 'WATCHDOG=0'
 d="$tmp/run-nowatchdog"
 check "nowatchdog: logged off" "$d/boot-ai/boot.log" "watchdog: off (WATCHDOG=0)"
 if [ -f "$d/boot-ai/watchdog.pid" ]; then bad "nowatchdog: no watchdog pidfile"; else ok "nowatchdog: no watchdog pidfile"; fi
+
+# Case 9: hotspot watchdog restarts softap when wlan2 disappears.
+run_case hotwatch 'WATCHDOG=1 WATCHDOG_INTERVAL=1 WATCHDOG_MAX=3 WATCHDOG_WINDOW=60 HOTSPOT_CHECK_INTERVAL=1'
+d="$tmp/run-hotwatch"
+check "hotwatch: initial hotwatch log" "$d/boot-ai/boot.log" "hotspot check every 1s"
+rm -f "$d/hotspot.up"
+restarted=0
+for i in 1 2 3 4 5 6 7 8 9 10; do
+  sleep 1
+  if [ -f "$d/hotspot.up" ] && grep -q "watchdog: hotspot wlan2 is down; restarting softap" "$d/boot-ai/boot.log" 2>/dev/null; then restarted=1; break; fi
+done
+if [ "$restarted" = 1 ]; then ok "hotwatch: hotspot restarted after wlan2 gone"; else bad "hotwatch: hotspot restarted after wlan2 gone"; fi
+check "hotwatch: restart logged" "$d/boot-ai/boot.log" "watchdog: hotspot wlan2 is down; restarting softap"
+cnt=$(grep -c "cmd wifi start-softap PhoneAI wpa2 testpass123" "$d/calls.log" 2>/dev/null)
+if [ "$cnt" -ge 2 ]; then ok "hotwatch: start-softap ran again (count=$cnt)"; else bad "hotwatch: start-softap ran again (count=$cnt)"; fi
 
 echo "passes=$passes fails=$fails"
 [ "$fails" = 0 ]

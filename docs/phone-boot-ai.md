@@ -314,27 +314,34 @@ that as a debug fallback; ship the small proxy for v1.
 Goal: a remote shell over the network for tuning, **off by default**, and able
 to stay shut.
 
-### 5.1 How it works with Magisk
+### 5.1 How it works with Magisk (built and tested 2026-12-23)
 
-- Put a small SSH server for arm64 (Dropbear or an OpenSSH build) in
-  `/data/local/tmp/bootai/bin/` with its host key generated once.
-- Authorized keys live in `/data/adb/bootai/authorized_keys` (or a dedicated
-  user's `.ssh`), mode 600. **Key-only auth, no password.**
-- The Magisk `service.d` script checks one flag file, for example
-  `/data/adb/bootai/agent.enable`. If the flag is absent, the script exits and
-  **no listener starts**. That is the default state.
-- To turn it on over adb (already authorized from the PC/Fedora):
-  `adb shell su -c 'touch /data/adb/bootai/agent.enable'` then run the start
-  snippet. To turn it off: remove the flag and `pkill sshd`. After a reboot
-  with the flag gone, nothing listens.
-- Bind the server to the Wi-Fi/hotspot interface on a non-default port
-  (for example 2222), optionally add an `iptables`/`nft` rule that allows only
-  the laptop's address or the hotspot subnet, and log connects to
-  `/data/local/tmp/bootai/agent.log`.
-- The agent gets root (the same as Magisk `su`): it can edit the boot script,
-  change pager env/flags, read server logs, set `oom_score_adj`, tune cpusets
-  and thermal, and push new binaries to `/data/local/tmp`. Use `scp`/`sftp`
-  over the same SSH session.
+Built in `tools/boot-ai/`: the boot script `start_agent` opens the door only
+when BOTH switches are on: `AGENT_SSH=1` in
+`/data/local/tmp/boot-ai/config.sh` and the flag file
+`/data/adb/boot-ai/agent.enable`. Default is `AGENT_SSH=0` and no flag, so
+nothing listens. Dropbear runs key-only (`-s`), on port **2222**, as root (the
+same as Magisk `su`), with `agent.log` under `/data/local/tmp/boot-ai/`.
+
+- Binary: `dropbear-aarch64-linux-android` from release `DROPBEAR_2026.95` of
+  `github.com/ribbons/android-dropbear` (319,416 bytes, bionic, needs only
+  `/system/bin/linker64`). Installed at
+  `/data/local/tmp/boot-ai/bin/dropbear`.
+- Host key: `/data/adb/boot-ai/ssh_host_key`, made on the phone with the same
+  package's `dropbearkey -t ed25519`.
+- Authorized keys: `/data/adb/boot-ai/.ssh/authorized_keys` (mode 600, one
+  ed25519 test key during the 2026-12-23 test).
+- Android quirks solved by the script: `/system/etc/passwd` is empty, so the
+  script writes a root entry (`root:x:0:0:root:/data/adb/boot-ai:/system/bin/sh`)
+  and bind-mounts it on `/system/etc/passwd`. Dropbear also rejects
+  `authorized_keys` under `/data` (owned `system:system 771`), so the script
+  copies the keys to root-only `/debug_ramdisk/rtwo-agent` and starts Dropbear
+  with `-D /debug_ramdisk/rtwo-agent`.
+- Real test: `AGENT_SSH=1` + flag + reboot -> `agent-ssh: started`, login over
+  USB adb forward gave `uid=0(root)`, `motorola edge plus 2023`, then
+  `AGENT_SSH=0` + reboot with the flag still present -> `agent-ssh: off
+  (AGENT_SSH=0)`, no dropbear, no listener on 2222, SSH refused; flag then
+  removed. Exact on/off commands: `tools/boot-ai/README.md` section 4.
 - **adb itself is also a control path.** The phone has `adb tcpip 5555` on
   Wi-Fi, which listens on all interfaces once enabled. Treat it as part of the
   same rule: keep USB adb as the safe local path, and turn `adb tcpip` off at
@@ -482,11 +489,40 @@ and ~8 s wall; long prompt (~4.5k tokens) about 5.5-7 minutes to first token
 safe context about 9.1k tokens with ~0.65 GiB free at the end; default
 `LLAMA_CTX=12288`; 16k is out; generation about 6 tok/s.
 
-**Hotspot idle shutdown:** Android turns the softap off after about 10 minutes
-with no clients (`AutoShutdownEnabled=true`, 600000 ms). Seen after the reboot
-2 tests: `wlan2` disappeared while the model, proxy and adb stayed up. Start it
-again with `cmd wifi start-softap rtwo-ai wpa2 rtwo-qwen4-ai` or keep a client
-joined.
+**Hotspot idle shutdown fixed with a watchdog (2026-12-23):** Android 16 still
+turns the softap off after about 10 minutes with no clients
+(`AutoShutdownEnabled=true`, `ShutdownTimeoutMillis=-1` -> 600000 ms), and the
+old `settings global soft_ap_timeout_enabled 0` does not change that
+(`dumpsys wifi` still showed `AutoShutdownEnabled = true` after setting it).
+`cmd wifi start-softap` has no timeout option. The boot script now sets the old
+key anyway (logged) and runs a hotspot watchdog in the model watchdog loop:
+every 60 s it checks `ip -4 addr show wlan2` for an `inet` address, and if the
+hotspot is gone it logs `watchdog: hotspot wlan2 is down; restarting softap`
+and runs `cmd wifi start-softap` again. Real test with no client joined: boot
+04:25:32, hotspot up 04:26:21, wlan2 DOWN at the 04:36:24 sample (about 10 min
+idle), watchdog log 04:36:26, start rc=0 04:36:27, wlan2 UP at 04:36:39 and
+stayed up. Gap about 4-15 s. So the phone is reachable again within one minute
+without anyone joining first, but it is not permanent across the 10-minute
+timer: it is turned off again each idle period and restarted by the watchdog.
+Keep a client joined for zero gap. Details: `tools/boot-ai/README.md` section
+2.8 and `proof/hotspot-watchdog.txt`.
+
+**Agent SSH door tested on and off (2026-12-23):** with the same hook
+(md5 e3f99753dece77e1e3cac45bd86aff4a, 52 stub checks pass) and
+dropbear-aarch64-linux-android from `ribbons/android-dropbear` release
+DROPBEAR_2026.95: `AGENT_SSH=1` + flag + reboot at 04:38:26 started Dropbear
+pid 6966 on port 2222 at 04:39:15 (`agent_alive=1`); the script bind-mounted a
+root entry on `/system/etc/passwd` (the image's passwd was empty) and staged
+`authorized_keys` in `/debug_ramdisk/rtwo-agent` for `-D` (Dropbear rejects
+`/data`, owned `system:system 771`). SSH over USB adb forward with the ed25519
+key returned `uid=0(root) gid=0(root) context=u:r:magisk:s0` and
+`motorola edge plus 2023`, exit 0. Then `AGENT_SSH=0` (flag still present) and
+reboot at 04:39:47: boot finished 04:40:37, `boot.log` says `agent-ssh: off
+(AGENT_SSH=0)`, `agent_alive=0`, `pidof dropbear` empty, no listener on 2222,
+SSH failed (exit 255); the flag was then removed. Final state: `AGENT_SSH=0`,
+flag absent, `/healthz` ok, `/api/status` ready, hotspot `wlan2` up
+`10.38.191.201/24`, door shut. Exact on/off steps: `tools/boot-ai/README.md`
+section 4; proof: `proof/agent-door.txt`.
 
 **Main risk:** memory and laptop Wi-Fi timing. The model needs most of free
 RAM, and `MemAvailable` after a long chat reply is now about 0.65 GiB at 9k

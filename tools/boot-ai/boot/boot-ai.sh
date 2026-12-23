@@ -81,6 +81,10 @@ AGENT_PORT=${AGENT_PORT:-2222}
 AGENT_HOME=${AGENT_HOME:-/data/adb/boot-ai}
 SSHD_BIN=${SSHD_BIN:-$BOOT_AI_BASE/bin/dropbear}
 SSH_HOST_KEY=${SSH_HOST_KEY:-/data/adb/boot-ai/ssh_host_key}
+# Dropbear checks that every path part of authorized_keys is root-owned and not
+# group/other writable. /data is system:system 771, so the keys are staged in a
+# root-only directory on tmpfs and passed with -D.
+AGENT_AUTH_DIR=${AGENT_AUTH_DIR:-/debug_ramdisk/rtwo-agent}
 
 WAIT_MAX=${WAIT_MAX:-180}
 START_DELAY=${START_DELAY:-12}
@@ -91,6 +95,9 @@ WATCHDOG=${WATCHDOG:-1}
 WATCHDOG_INTERVAL=${WATCHDOG_INTERVAL:-30}
 WATCHDOG_MAX=${WATCHDOG_MAX:-3}
 WATCHDOG_WINDOW=${WATCHDOG_WINDOW:-3600}
+# Hotspot watchdog: every HOTSPOT_CHECK_INTERVAL seconds, if wlan2 has no IPv4
+# address, start the softap again and log it.
+HOTSPOT_CHECK_INTERVAL=${HOTSPOT_CHECK_INTERVAL:-60}
 
 LLAMA_PIDFILE="$BOOT_AI_BASE/llama.pid"
 WATCHDOG_PIDFILE="$BOOT_AI_BASE/watchdog.pid"
@@ -226,6 +233,12 @@ start_hotspot() {
     log "hotspot: SKIP, HOTSPOT_SSID/HOTSPOT_PASS not set in config"
     return 0
   fi
+  # Android 16 no longer reads the old Settings.Global soft_ap_timeout_enabled
+  # key for cmd wifi start-softap (the current SoftApConfiguration stays
+  # AutoShutdownEnabled=true, ShutdownTimeoutMillis=600000). Set it anyway in
+  # case an older layer reads it; the hotspot watchdog is the real fix.
+  settings put global soft_ap_timeout_enabled 0 2>/dev/null
+  log "hotspot: settings global soft_ap_timeout_enabled=$(settings get global soft_ap_timeout_enabled 2>/dev/null) (not read by Android 16 softap; watchdog covers idle off)"
   out=$(cmd wifi start-softap "$HOTSPOT_SSID" "$HOTSPOT_SECURITY" "$HOTSPOT_PASS" 2>&1)
   rc=$?
   log "hotspot: cmd wifi start-softap ssid=$HOTSPOT_SSID security=$HOTSPOT_SECURITY rc=$rc out=$(printf '%s' "$out" | tr '\n' ' ')"
@@ -269,8 +282,26 @@ start_agent() {
     log "agent-ssh: SKIP, no authorized_keys at $AGENT_HOME/.ssh/authorized_keys"
     return 0
   fi
+  # This Android image has an empty /system/etc/passwd, so Dropbear cannot
+  # look up root's home or shell. Bind-mount a small passwd entry if root is
+  # missing.
+  if ! grep -q '^root:' /system/etc/passwd /etc/passwd 2>/dev/null; then
+    printf 'root:x:0:0:root:%s:/system/bin/sh\n' "$AGENT_HOME" > "$AGENT_HOME/passwd" 2>/dev/null
+    chmod 644 "$AGENT_HOME/passwd" 2>/dev/null
+    if mount --bind "$AGENT_HOME/passwd" /system/etc/passwd 2>"$AGENT_LOG"; then
+      log "agent-ssh: passwd root entry mounted on /system/etc/passwd (home=$AGENT_HOME)"
+    else
+      log "agent-ssh: WARNING passwd bind mount failed (see $AGENT_LOG)"
+    fi
+  fi
+  # Dropbear rejects authorized_keys under /data (owned system:system 771).
+  mkdir -p "$AGENT_AUTH_DIR" 2>/dev/null
+  chmod 700 "$AGENT_AUTH_DIR" 2>/dev/null
+  cat "$AGENT_HOME/.ssh/authorized_keys" > "$AGENT_AUTH_DIR/authorized_keys" 2>/dev/null
+  chmod 600 "$AGENT_AUTH_DIR/authorized_keys" 2>/dev/null
   chmod 600 "$SSH_HOST_KEY" "$AGENT_HOME/.ssh/authorized_keys" 2>/dev/null
-  pid=$(run_detached agent "$AGENT_LOG" env HOME="$AGENT_HOME" "$SSHD_BIN" -F -E -p "$AGENT_PORT" -s -r "$SSH_HOST_KEY")
+  log "agent-ssh: authorized_keys staged at $AGENT_AUTH_DIR/authorized_keys"
+  pid=$(run_detached agent "$AGENT_LOG" env HOME="$AGENT_HOME" "$SSHD_BIN" -F -E -p "$AGENT_PORT" -s -D "$AGENT_AUTH_DIR" -r "$SSH_HOST_KEY")
   echo "$pid" > "$AGENT_PIDFILE"
   log "agent-ssh: started pid $pid port=$AGENT_PORT key-only flag=$AGENT_FLAG keys=$AGENT_HOME/.ssh/authorized_keys"
   log "agent-ssh: log file $AGENT_LOG"
@@ -302,7 +333,7 @@ start_watchdog() {
     sh "$0" --watchdog >> /dev/null 2>>"$LOG" < /dev/null &
   fi
   echo $! > "$WATCHDOG_PIDFILE"
-  log "watchdog: started pid $! interval=${WATCHDOG_INTERVAL}s max=${WATCHDOG_MAX} restarts in ${WATCHDOG_WINDOW}s"
+  log "watchdog: started pid $! model interval=${WATCHDOG_INTERVAL}s max=${WATCHDOG_MAX} in ${WATCHDOG_WINDOW}s; hotspot interval=${HOTSPOT_CHECK_INTERVAL}s"
   return 0
 }
 
@@ -314,8 +345,10 @@ watchdog_loop() {
       exit 0
     fi
   fi
-  log "watchdog: loop pid $$ started"
+  log "watchdog: loop pid $$ started (hotspot check every ${HOTSPOT_CHECK_INTERVAL}s)"
   limited_logged=0
+  last_hotspot=$(date +%s 2>/dev/null)
+  [ -n "$last_hotspot" ] || last_hotspot=0
   while :; do
     sleep "$WATCHDOG_INTERVAL"
     cur=$(cat "$WATCHDOG_PIDFILE" 2>/dev/null)
@@ -323,12 +356,19 @@ watchdog_loop() {
       log "watchdog: pid file replaced by $cur; exiting"
       exit 0
     fi
+    now=$(date +%s 2>/dev/null)
+    if [ -n "$now" ] && [ -n "$HOTSPOT_SSID" ] && [ -n "$HOTSPOT_PASS" ] && [ $((now - last_hotspot)) -ge "$HOTSPOT_CHECK_INTERVAL" ]; then
+      last_hotspot=$now
+      if ! ip -4 addr show wlan2 2>/dev/null | grep -q 'inet '; then
+        log "watchdog: hotspot wlan2 is down; restarting softap"
+        start_hotspot
+      fi
+    fi
     pid=$(cat "$LLAMA_PIDFILE" 2>/dev/null)
     if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
       limited_logged=0
       continue
     fi
-    now=$(date +%s 2>/dev/null)
     kept=""
     for ts in $(cat "$WATCHDOG_STATE" 2>/dev/null); do
       case "$ts" in ''|*[!0-9]*) continue ;; esac

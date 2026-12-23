@@ -41,6 +41,10 @@ MAX_TOKENS=512
 HOTSPOT_SSID=
 HOTSPOT_PASS=
 HOTSPOT_SECURITY=wpa2
+# Hotspot watchdog: every HOTSPOT_CHECK_INTERVAL seconds, start the softap
+# again if wlan2 has no IPv4 address (Android 16 shuts the hotspot off after
+# 10 min with no clients; Settings.Global soft_ap_timeout_enabled is ignored).
+HOTSPOT_CHECK_INTERVAL=60
 
 # Keep adb reachable over the hotspot after a blind reboot (adb RSA auth).
 ENABLE_ADB_TCP=1
@@ -53,6 +57,9 @@ AGENT_PORT=2222
 AGENT_HOME=/data/adb/boot-ai
 SSHD_BIN=/data/local/tmp/boot-ai/bin/dropbear
 SSH_HOST_KEY=/data/adb/boot-ai/ssh_host_key
+# Dropbear needs authorized_keys on a root-owned, not group/other-writable path
+# (/data is system:system 771), so the script stages a copy here and uses -D.
+AGENT_AUTH_DIR=/debug_ramdisk/rtwo-agent
 
 # Model watchdog: check the server every WATCHDOG_INTERVAL seconds and restart
 # it if it is gone, at most WATCHDOG_MAX restarts in WATCHDOG_WINDOW seconds.

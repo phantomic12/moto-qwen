@@ -14,12 +14,12 @@ with Qwen4-35B-A3B UD-IQ1_S and the expert pager (`docs/qwen4-35b-phone.md`).
 | Path | What it is |
 |---|---|
 | `proxy/main.go` | Chat proxy, Go standard library only (no framework, no dependencies). |
-| `proxy/web/index.html` | One 9 KB page, CSS and JS inline, no external links, no internet. |
+| `proxy/web/index.html` | One 13 KB page (13,059 bytes), CSS and JS inline, no external links, no internet. |
 | `proxy/go.mod` | Go module (`go 1.22`; built with Go 1.26.1). |
 | `build.sh` | Builds the host binary and the static `linux/arm64` phone binary. |
 | `boot/boot-ai.sh` | Magisk `service.d` boot script. Waits for boot, starts model, proxy, hotspot, adb-tcp, agent door. |
 | `boot/config.example.sh` | Config template for `/data/local/tmp/boot-ai/config.sh`. |
-| `tests/test_boot.sh` | PC test for the boot script with command stubs (28 checks). |
+| `tests/test_boot.sh` | PC test for the boot script with command stubs (52 checks). |
 | `tests/browser_chat.mjs` | Headless Chrome test: 390x844 viewport, real prompt, screenshot. |
 | `proof/transcript.txt` | Real command output from the test run. |
 | `proof/chat-390.png` | Screenshot of the page at 390x844 after a real streamed reply. |
@@ -33,6 +33,8 @@ with Qwen4-35B-A3B UD-IQ1_S and the expert pager (`docs/qwen4-35b-phone.md`).
 | `proof/restored-chat.png`, `restored-chat.json` | Reply after restoring the config and rebooting (final config). |
 | `tests/browser_long_chat.mjs` | Two-turn headless Chrome chat test with memory sampling and run-state capture. |
 | `proof/final-reboots.txt` | Final config (12288/2000/hot 16/idx 8) two cold reboots + long page prompt. |
+| `proof/hotspot-watchdog.txt` | Hotspot idle auto-off check, soft_ap_timeout_enabled result, 60 s watchdog real test. |
+| `proof/agent-door.txt` | Agent SSH door real test: ON with AGENT_SSH=1 (login + one command), OFF with AGENT_SSH=0. |
 | `proof/final-reboot1.png`, `-2.png` (+`.json`) | Final config reboot screenshots, reply text and page run states. |
 | `proof/long-prompt.json`, `.png` | 4.5k-token prompt through the new page (reading progress, first token, reply). |
 | `proof/chat-390-phone.png` | Phone screenshot at 390x844 over USB forward (ctx 4096 test). |
@@ -235,6 +237,13 @@ restarting until the window clears. A fresh boot clears `watchdog.restarts`.
 Every start and restart is logged in `boot.log`; `started.log` is refreshed
 after a restart. `WATCHDOG=0` turns it off.
 
+The same loop also runs the **hotspot watchdog**: every 60 s
+(`HOTSPOT_CHECK_INTERVAL`) it checks `ip -4 addr show wlan2` for an `inet`
+address. If the hotspot is gone, it logs `watchdog: hotspot wlan2 is down;
+restarting softap` and runs `cmd wifi start-softap` again (the usual
+`hotspot: cmd wifi start-softap ... rc=0` line follows). There is no restart
+limit; it retries every 60 s. Section 2.8 has the real idle-timeout test.
+
 Real test on the phone (`proof/memory-watchdog-failsafe.txt`):
 
 - `kill -9` model pid 6674 -> 03:43:16 `watchdog: model pid 6674 is gone;
@@ -328,19 +337,83 @@ Long prompt through the new page (4,559 tokens, final config): turn 1 took
   **16k is out** as a safe default; keep chats under ~9k tokens.
 - **Speed:** about 6 tok/s generation, about 10-12 tok/s prompt reading.
 
-**Hotspot idle shutdown (seen after reboot 2 tests):** Android's softap has
-`AutoShutdownEnabled = true` with `IdleShutdownTimeoutMillis = 600000`, so the
-hotspot turns off after about 10 minutes with no clients (the `wlan2` interface
-disappeared; model and proxy stayed up and USB adb still worked). Restart it
-over adb with `cmd wifi start-softap rtwo-ai wpa2 rtwo-qwen4-ai`, or keep a
-client joined. The phone's own Wi-Fi (`wlan0`, `192.168.1.147`) and port 8000
-stay reachable too when the hotspot is off.
+**Hotspot idle auto-off and watchdog:** Android 16 sets
+`AutoShutdownEnabled = true` and `ShutdownTimeoutMillis = 600000` for the
+softap started by `cmd wifi start-softap`, so the hotspot turned off after
+about 10 min with no clients. The old `Settings.Global` key
+`soft_ap_timeout_enabled` exists in AOSP but is deprecated and is not read for
+this path: after `settings put global soft_ap_timeout_enabled 0` and a softap
+restart, `dumpsys wifi` still showed `AutoShutdownEnabled = true`,
+`ShutdownTimeoutMillis = -1` (default 600000). `cmd wifi start-softap` has no
+timeout option either. The fix is the 60 s hotspot watchdog in the boot script
+(section 2.4), tested in section 2.8: the hotspot goes off at ~10 min, then the
+watchdog logs `hotspot wlan2 is down` and starts it again within a minute.
+
+### 2.8 Hotspot idle auto-off: setting check and watchdog test (2026-12-23)
+
+Setting check: `Settings.Global.SOFT_AP_TIMEOUT_ENABLED` (`soft_ap_timeout_enabled`)
+is deprecated and not read by the Android 16 softap path. After
+`settings put global soft_ap_timeout_enabled 0`, stop-softap and start-softap,
+`dumpsys wifi` still showed `AutoShutdownEnabled = true`,
+`ShutdownTimeoutMillis = -1` (default 600000 ms). `cmd wifi start-softap` in
+AOSP `WifiShellCommand.buildSoftApConfiguration` takes only `-b`, `-x`, `-f`,
+`-w`; it has no timeout/auto-off option. So the setting cannot turn auto-off
+off on this phone. The boot script still sets it (harmless, logged), and the
+60 s hotspot watchdog is the real fix.
+
+Real test with the new hook (md5 e3f99753..., no client joined at any time):
+
+| Time | Event |
+|---|---|
+| 04:25:32 | `adb reboot` |
+| 04:26:20 | `hotspot: settings global soft_ap_timeout_enabled=0 (not read ...)` |
+| 04:26:21 | `hotspot: cmd wifi start-softap ... rc=0`, `wlan2` `10.12.141.102/24` |
+| 04:26:24 | `watchdog: loop pid 6898 started (hotspot check every 60s)` |
+| 04:26:21-04:36:09 | monitor `ip -4 addr show wlan2` every 15 s: UP every time |
+| 04:36:24 | monitor: `wlan2=DOWN` (Android auto-off after ~10 min idle) |
+| 04:36:26 | `watchdog: hotspot wlan2 is down; restarting softap` |
+| 04:36:27 | `hotspot: cmd wifi start-softap ... rc=0`, wlan2 back up `10.12.141.102/24` |
+| 04:36:39 | monitor: `wlan2=UP`; stayed UP (04:37-04:38 samples and later) |
+
+Result: the watchdog brought the hotspot back about 4 s after the auto-off
+(log 04:36:26; new wlan2 inet by 04:36:39 sample). The phone is reachable again
+within one minute with no client joining first. It is not permanent: Android
+turns it off again after each new 10-minute idle period and the watchdog
+restarts it each time (short gap). Full details:
+`proof/hotspot-watchdog.txt`.
+
+### 2.9 Agent SSH door: ON and OFF tests (2026-12-23)
+
+Tested with the same hook and a `DROPBEAR_2026.95` aarch64 Android build
+(`dropbear` + `dropbearkey` from `github.com/ribbons/android-dropbear` release
+`DROPBEAR_2026.95`), an ed25519 client key, and the host key on the phone.
+Exact commands: section 4. Full facts: `proof/agent-door.txt`.
+
+- **ON:** set `AGENT_SSH=1`, create `/data/adb/boot-ai/agent.enable`, reboot at
+  04:38:26. Boot finished 04:39:16. `boot.log`: passwd root entry mounted on
+  `/system/etc/passwd`, `authorized_keys staged at /debug_ramdisk/rtwo-agent/authorized_keys`,
+  `agent-ssh: started pid 6966 port=2222 key-only`; `started.log`
+  `agent_pid=6966 agent_alive=1`; listener `0.0.0.0:2222`. SSH over USB adb
+  forward (`adb forward tcp:2222 tcp:2222`):
+  `ssh -i key -p 2222 root@127.0.0.1 'id; getprop ro.product.model'` ->
+  `uid=0(root) gid=0(root) groups=0(root) context=u:r:magisk:s0`,
+  `motorola edge plus 2023`, exit 0; `agent.log`: `Pubkey auth succeeded for
+  'root' with ssh-ed25519 key ...`.
+- **OFF:** set `AGENT_SSH=0` (flag left in place for this check), reboot at
+  04:39:47. Boot finished 04:40:37. `boot.log`: `agent-ssh: off
+  (AGENT_SSH=0)`; `started.log`: `agent_pid= agent_alive=0`; no dropbear
+  process (`pidof dropbear` empty); no listener on 2222; SSH over the forward
+  failed (`Connection closed ...`, exit 255). Flag then removed:
+  `/data/adb/boot-ai/agent.enable` absent. Final check 04:41:59:
+  `AGENT_SSH=0`, flag absent, `/etc/passwd` empty again (the bind mount is gone
+  after reboot), `/healthz` ok, `/api/status` ready, hotspot `wlan2` up
+  `10.38.191.201/24`, door shut. The phone was left in this state.
 
 **Still open / notes:**
 
-- Hotspot turns off after ~10 min without a client (Android auto-shutdown).
-  The boot script starts it at boot; a client must join (or the hotspot must be
-  started again) to keep it up.
+- Hotspot: Android 16 still shuts it off after ~10 min with no client; the
+  watchdog restarts it within 60 s, so there can be a short gap. Keep a client
+  joined if you need zero gap.
 - 16k context is not proven safe as a default; the safe tested chat is ~9.1k
   tokens with `LLAMA_CTX=12288`.
 - The laptop was joined to `rtwo-ai` only for the tests. The phone keeps
@@ -397,15 +470,20 @@ Order at boot:
    safe default, see section 2.3).
 3. **Proxy:** start `boot-ai-proxy` on `0.0.0.0:8000` with the upstream key and
    optional token from config.
-4. **Hotspot:** `cmd wifi start-softap "$HOTSPOT_SSID" wpa2 "$HOTSPOT_PASS"`
+4. **Hotspot:** set `settings put global soft_ap_timeout_enabled 0` (the old
+   global key; Android 16 softap ignores it, see section 2.8), then
+   `cmd wifi start-softap "$HOTSPOT_SSID" wpa2 "$HOTSPOT_PASS"`
    (works on this phone: `rc=0`, interface `wlan2`), then log `ip -4 addr`
    and `cmd wifi status`.
 5. **adb TCP:** set `service.adb.tcp.port=5555` and restart adbd so adb works
    over the hotspot after a blind reboot (adb RSA auth still applies). Turn off
    with `ENABLE_ADB_TCP=0`.
-6. **Agent SSH:** only if both switches are on (section 4).
+6. **Agent SSH:** only if both switches are on (section 4). Stages
+   `authorized_keys` in `/debug_ramdisk/rtwo-agent` (root-only tmpfs) and
+   bind-mounts a root passwd entry if `/system/etc/passwd` has none.
 7. **Watchdog:** start the 30 s model watchdog loop (`WATCHDOG=1` default,
-   max 3 restarts per hour, logged; see section 2.4).
+   max 3 restarts per hour, logged) with the 60 s hotspot check in the same
+   loop (section 2.4).
 
 Fail-safe: no `set -e`; every step logs and continues. If the model binary or
 model file is missing, or the model exits, the script still starts the proxy and
@@ -428,11 +506,14 @@ The script stops old pids from its pid files before starting (matched by
 at boot and by hand. It uses `wlan2` and keeps the phone's Wi-Fi client
 (`wlan0`) connected. The hotspot subnet changes per start, so read the laptop's
 default gateway instead of hard-coding the phone IP. The script logs the full
-command output.
+command output. Android 16 still auto-shuts the softap after about 10 min with
+no clients (see section 2.8); the hotspot watchdog in the boot script starts it
+again within a minute when that happens.
 
 ## 4. The agent door (off by default)
 
-Two independent switches are required; both are off by default:
+**Tested 2026-12-23 (section 2.9); the phone is left with `AGENT_SSH=0` and no
+flag.** Two independent switches are required; both are off by default:
 
 1. `AGENT_SSH=1` in `config.sh` (template has `0`).
 2. The flag file `/data/adb/boot-ai/agent.enable` must exist.
@@ -440,32 +521,71 @@ Two independent switches are required; both are off by default:
 It also needs: an SSH server binary at `SSHD_BIN`
 (`/data/local/tmp/boot-ai/bin/dropbear`), a host key at `SSH_HOST_KEY`, and
 `$AGENT_HOME/.ssh/authorized_keys` with **only** your public key. The script
-starts `dropbear -F -E -p 2222 -s -r <host_key>` with `HOME=$AGENT_HOME`.
-`-s` disables password logins, so key-only.
+stages that file in `/debug_ramdisk/rtwo-agent` and starts
+`dropbear -F -E -p 2222 -s -D <AGENT_AUTH_DIR> -r <host_key>` with
+`HOME=$AGENT_HOME`. `-s` disables password logins, so key-only.
 
-Setup once the phone is free:
+The script handles two Android quirks by itself when the door opens:
+
+- `/system/etc/passwd` on this phone is empty, so Dropbear cannot find root's
+  home or shell. The script writes `root:x:0:0:root:/data/adb/boot-ai:/system/bin/sh`
+  to `$AGENT_HOME/passwd` and bind-mounts it on `/system/etc/passwd`.
+- Dropbear rejects any `authorized_keys` path owned by non-root or writable by
+  group/others. `/data` is `system:system 771`, so it fails there. The script
+  copies the keys to `/debug_ramdisk/rtwo-agent` (root 700 tmpfs) and starts
+  Dropbear with `-D /debug_ramdisk/rtwo-agent`.
+
+Tested Dropbear build: `dropbear-aarch64-linux-android.zip` from
+`github.com/ribbons/android-dropbear` release `DROPBEAR_2026.95` (bionic,
+Android 21+, 319,416-byte `dropbear`). It needs only `/system/bin/linker64`,
+which every Android phone has.
+
+Setup once the phone is free (USB adb):
 
 ```sh
-# 1. Generate a client key on the PC (if you do not have one), and copy the
-#    public key to the phone:
+SERIAL=ZY22JH55BV
+# 1. Client key on the PC (if you do not have one) and copy its public part:
 ssh-keygen -t ed25519 -f ~/.ssh/rtwo-agent
-adb -s PHONE_SERIAL shell 'su -c "mkdir -p /data/adb/boot-ai/.ssh; chmod 700 /data/adb/boot-ai/.ssh"'
-adb -s PHONE_SERIAL push ~/.ssh/rtwo-agent.pub /data/local/tmp/boot-ai/agent.pub
-adb -s PHONE_SERIAL shell 'su -c "cat /data/local/tmp/boot-ai/agent.pub > /data/adb/boot-ai/.ssh/authorized_keys; chmod 600 /data/adb/boot-ai/.ssh/authorized_keys; rm /data/local/tmp/boot-ai/agent.pub"'
+# 2. Get dropbear + dropbearkey (aarch64 Android build) and put them on the phone:
+#    unzip dropbear-aarch64-linux-android.zip -> dropbear, dropbearkey, dbclient
+adb -s $SERIAL push dropbear /data/local/tmp/dropbear
+adb -s $SERIAL push dropbearkey /data/local/tmp/dropbearkey
+adb -s $SERIAL push ~/.ssh/rtwo-agent.pub /data/local/tmp/agent.pub
+adb -s $SERIAL shell 'su -c "mkdir -p /data/adb/boot-ai/.ssh /data/local/tmp/boot-ai/bin; cp /data/local/tmp/dropbear /data/local/tmp/boot-ai/bin/dropbear; cp /data/local/tmp/dropbearkey /data/local/tmp/boot-ai/bin/dropbearkey; chmod 755 /data/local/tmp/boot-ai/bin/dropbear /data/local/tmp/boot-ai/bin/dropbearkey; rm -f /data/adb/boot-ai/ssh_host_key; /data/local/tmp/boot-ai/bin/dropbearkey -t ed25519 -f /data/adb/boot-ai/ssh_host_key; chmod 600 /data/adb/boot-ai/ssh_host_key; cat /data/local/tmp/agent.pub > /data/adb/boot-ai/.ssh/authorized_keys; chmod 600 /data/adb/boot-ai/.ssh/authorized_keys; rm -f /data/local/tmp/dropbear /data/local/tmp/dropbearkey /data/local/tmp/agent.pub"'
+```
 
-# 2. Put a static arm64 Dropbear at /data/local/tmp/boot-ai/bin/dropbear and
-#    make the host key (on Fedora with dropbear installed: `dnf install dropbear`):
-dropbearkey -t ed25519 -f /tmp/rtwo_ssh_host_key
-adb -s PHONE_SERIAL push /tmp/rtwo_ssh_host_key /data/local/tmp/boot-ai/ssh_host_key
-adb -s PHONE_SERIAL shell 'su -c "cp /data/local/tmp/boot-ai/ssh_host_key /data/adb/boot-ai/ssh_host_key; chmod 600 /data/adb/boot-ai/ssh_host_key; chmod 755 /data/local/tmp/boot-ai/bin/dropbear"'
+Exact ON steps (USB adb from the PC, about 1 minute plus reboot):
 
-# 3. Note the root home path on the phone (Dropbear reads authorized_keys from
-#    the user's passwd home; set AGENT_HOME to that path if it is not /data/adb/boot-ai):
-adb -s PHONE_SERIAL shell 'su -c "getent passwd 0 || grep ^root /system/etc/passwd"'
+```sh
+SERIAL=ZY22JH55BV
+# 1. Set AGENT_SSH=1 in the phone config (currently AGENT_SSH=0).
+adb -s $SERIAL shell 'su -c "sed -i s/^AGENT_SSH=0/AGENT_SSH=1/ /data/local/tmp/boot-ai/config.sh; grep ^AGENT_SSH= /data/local/tmp/boot-ai/config.sh"'
+# 2. Create the flag file and reboot.
+adb -s $SERIAL shell 'su -c "mkdir -p /data/adb/boot-ai; touch /data/adb/boot-ai/agent.enable"'
+adb -s $SERIAL reboot
+# 3. After boot: log must say agent-ssh: started; check the pid and then log in
+#    over USB adb forward (or over the hotspot at <phone-ip>:2222).
+adb -s $SERIAL shell 'cat /data/local/tmp/boot-ai/boot.log | grep agent-ssh'
+adb -s $SERIAL forward tcp:2222 tcp:2222
+ssh -i ~/.ssh/rtwo-agent -p 2222 -o StrictHostKeyChecking=no root@127.0.0.1 'id; getprop ro.product.model'
+```
 
-# 4. Open the door: set AGENT_SSH=1 in config.sh, create the flag, restart the
-#    boot script (or reboot). Connect from the PC:
-ssh -i ~/.ssh/rtwo-agent -p 2222 root@<phone-ip>
+Exact OFF steps (leave the phone shut):
+
+```sh
+SERIAL=ZY22JH55BV
+# 1. Set AGENT_SSH=0 (keep the flag for the first check if you want to prove
+#    AGENT_SSH=0 alone blocks the door), then reboot.
+adb -s $SERIAL shell 'su -c "sed -i s/^AGENT_SSH=1/AGENT_SSH=0/ /data/local/tmp/boot-ai/config.sh; grep ^AGENT_SSH= /data/local/tmp/boot-ai/config.sh"'
+adb -s $SERIAL reboot
+# 2. After boot: boot.log says agent-ssh: off (AGENT_SSH=0), agent_alive=0,
+#    no dropbear process, no listener on 2222, and ssh is refused.
+adb -s $SERIAL shell 'grep -E "agent-ssh|agent_alive" /data/local/tmp/boot-ai/boot.log /data/local/tmp/boot-ai/started.log; ps -ef | grep [d]ropbear'
+adb -s $SERIAL forward tcp:2222 tcp:2222
+ssh -i ~/.ssh/rtwo-agent -p 2222 -o BatchMode=yes -o ConnectTimeout=5 root@127.0.0.1 id
+# 3. Remove the flag too (optional after AGENT_SSH=0, required as the second switch).
+adb -s $SERIAL shell 'su -c "rm -f /data/adb/boot-ai/agent.enable"'
+adb -s $SERIAL forward --remove tcp:2222
 ```
 
 Keep it shut:

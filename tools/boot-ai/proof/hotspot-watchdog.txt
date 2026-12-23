@@ -1,0 +1,47 @@
+Hotspot idle auto-off check and 60 s hotspot watchdog - real phone test 2026-12-23
+Phone: ZY22JH55BV, Android 16, Magisk. USB adb from Fedora. Boot hook
+/data/adb/service.d/91-boot-ai.sh md5 e3f99753dece77e1e3cac45bd86aff4a
+(16,541 bytes), config AGENT_SSH=0, hotspot rtwo-ai / rtwo-qwen4-ai.
+
+1. Android setting check
+- AOSP Settings.Global.SOFT_AP_TIMEOUT_ENABLED = "soft_ap_timeout_enabled" is
+  deprecated in Android 16. The active control is
+  SoftApConfiguration AutoShutdownEnabled / ShutdownTimeoutMillis.
+- `cmd wifi start-softap` builds the config in WifiShellCommand
+  buildSoftApConfiguration: it has -b, -x, -f, -w options only; no timeout or
+  auto-shutdown option. The server uses AutoShutdownEnabled=true,
+  ShutdownTimeoutMillis=-1 -> default 600000 ms (10 min, idle with no clients).
+  dumpsys before: AutoShutdownEnabled = true, ShutdownTimeoutMillis = -1
+  (SoftApInfo mIdleShutdownTimeoutMillis=600000).
+- `settings put global soft_ap_timeout_enabled 0`, then stop-softap and
+  start-softap: dumpsys still showed AutoShutdownEnabled = true,
+  ShutdownTimeoutMillis = -1. So the old global/secure setting cannot turn
+  auto-off off on this Android 16 build. The boot script sets it anyway
+  (harmless, logged) and the hotspot watchdog is the real fix.
+
+2. New boot script line at boot (04:25:32 adb reboot):
+- 04:26:20 hotspot: settings global soft_ap_timeout_enabled=0 (not read by
+  Android 16 softap; watchdog covers idle off)
+- 04:26:23 watchdog: started pid 6898 model interval=30s max=3 in 3600s;
+  hotspot interval=60s
+- 04:26:24 watchdog: loop pid 6898 started (hotspot check every 60s)
+- 04:26:21 hotspot start rc=0; wlan2 10.12.141.102/24 at 04:26:21.
+- No client joined the hotspot during the whole test (laptop disconnected,
+  only USB adb used).
+
+3. Idle timeout reached (monitor `ip -4 addr show wlan2` every 15 s):
+- 04:26:21 .. 04:36:09 wlan2=UP (every sample)
+- 04:36:24 wlan2=DOWN  (Android auto-off at about 10 min idle)
+- 04:36:39 wlan2=UP and stayed UP through 04:38:01 and later.
+- boot.log:
+  04:36:26 watchdog: hotspot wlan2 is down; restarting softap
+  04:36:26 hotspot: settings global soft_ap_timeout_enabled=0 (not read ...)
+  04:36:27 hotspot: cmd wifi start-softap ssid=rtwo-ai security=wpa2 rc=0 ...
+- wlan2 after restart: 10.12.141.102/24 (same subnet again).
+- Gap from auto-off to restart: about 4 s (off around 04:36:23, log 04:36:26,
+  new wlan2 inet up by 04:36:39 sample). Result: the phone is reachable again
+  within one minute without any client joining first.
+
+4. Note: Android still auto-shuts the softap after ~10 min with no clients, so
+the watchdog restarts it every time that happens (about 4-15 s gap in this
+test). Keep a client joined for zero gap.
