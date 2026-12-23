@@ -1,7 +1,12 @@
 # Boot straight into AI on the rtwo phone
 
 Research date: 2026-12-23. Scope: repo docs and the bootai README only. No phone
-command was sent. The phone was busy with benchmark tests in another chat.
+command was sent for the research. **Update 2026-12-23:** `tools/boot-ai/` was
+later installed and tested on the phone over USB adb; real results and timings
+are in `tools/boot-ai/README.md` section 2.1 and `tools/boot-ai/proof/phone-run.txt`.
+Short version: `cmd wifi start-softap` works on Android 16, the hotspot
+(`rtwo-ai` / `rtwo-qwen4-ai`) comes up at boot, and reboot-to-serving was about
+53 s.
 
 Target: Motorola Edge+ 2023 (`rtwo`, Snapdragon 8 Gen 2 / SM8550, Adreno 740,
 Hexagon v73, 7.13 GiB RAM, UFS 4.0), Android 16 build
@@ -404,17 +409,29 @@ by deleting files and rebooting. Built in `tools/boot-ai/` (proxy, boot
 script, agent door, tests, and install/recovery steps); the phone hotspot is
 the chosen v1 connection.
 
-**Main risk:** boot-time networking and memory. Starting and keeping the
-Android hotspot from a root boot script is not yet tested on Android 16, and
-the model needs most of free RAM; if the hotspot does not come up headlessly
-or Android kills the server (LMK), the device is not reachable or not serving
-until fixed. Keep `oom_score_adj=-1000`, watch `MemAvailable` and thermal, and
-test several cold reboots before trusting it.
+**Status after the real phone test (2026-12-23):** the boot script was
+installed at `/data/adb/service.d/91-boot-ai.sh` (99-tuning.sh kept) and the
+phone was rebooted with no screen. Results: `cmd wifi start-softap` works from
+the root boot script (`rc=0`, interface `wlan2`), model and proxy came up,
+reboot to serving was about 53 s, `started.log` had `model_alive=1
+proxy_alive=1 agent_alive=0`, and the Windows laptop joined the hotspot and got
+a real streamed reply from Qwen4 at 6.05 tok/s (`MemAvailable` about 1.0 GiB
+after the reply, no LMK kill). The hotspot subnet changes per start, so use
+the laptop's default gateway as the phone IP. Details:
+`tools/boot-ai/README.md` section 2.1 and `tools/boot-ai/proof/phone-run.txt`.
 
-**Laptop connection:** the laptop joins the phone's Wi-Fi hotspot (or the
-saved shared network), finds the phone's address as its own default gateway
-on that interface, and opens `http://<phone-ip>:8000/`. No internet is
-needed; the page and proxy are local.
+**Main risk:** memory and repeatability. The model needs most of free RAM, and
+only one cold reboot was measured so far. Keep `oom_score_adj=-1000`, keep
+`LLAMA_CTX=16384` or lower, watch `MemAvailable` and thermal, and repeat cold
+reboots before trusting it. `--reasoning off` is passed, but llama-server still
+warns reasoning preserving is on by default (`--no-reasoning-preserve`).
+
+**Laptop connection (verified):** the laptop joins the phone's Wi-Fi hotspot
+`rtwo-ai` (password `rtwo-qwen4-ai`), finds the phone's address as its own
+default gateway on that interface (it was `10.187.184.8`, then
+`10.132.123.31` after a reboot), and opens `http://<phone-ip>:8000/`. No
+internet is needed; the page and proxy are local. `adb connect <phone-ip>:5555`
+also worked over the hotspot with the already-authorized PC key.
 
 **The one decision that is Yoav's:** whether the phone should be the Wi-Fi
 hotspot (portable, laptop joins the phone, hotspot must start at boot) or the

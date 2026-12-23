@@ -15,7 +15,7 @@ passes=0
 ok() { passes=$((passes + 1)); echo "ok - $1"; }
 bad() { fails=$((fails + 1)); echo "FAIL - $1"; }
 check() { # check <desc> <file> <pattern>
-  if grep -q "$3" "$2" 2>/dev/null; then ok "$1"; else bad "$1 (missing '$3' in $2)"; fi
+  if grep -q -e "$3" "$2" 2>/dev/null; then ok "$1"; else bad "$1 (missing '$3' in $2)"; fi
 }
 
 cleanup() {
@@ -110,6 +110,11 @@ d="$tmp/run-normal"
 check "normal: model started" "$d/calls.log" "llama args: .*--port 8080"
 check "normal: pager env set" "$d/calls.log" "LLAMA_EXPERT_PAGER_MB=2500"
 check "normal: pager policy set" "$d/calls.log" "LLAMA_EXPERT_PAGER_POLICY=lru"
+check "normal: kv paged env set" "$d/calls.log" "LLAMA_KV_PAGED=1"
+check "normal: kv topk set" "$d/calls.log" "LLAMA_KV_PAGED_TOPK=64"
+check "normal: lfu off" "$d/calls.log" "LLAMA_PAGER_LFU=0"
+check "normal: kv q4_0 flags" "$d/calls.log" "-ctk q4_0 -ctv q4_0"
+check "normal: ctx 16384" "$d/calls.log" "-c 16384"
 check "normal: proxy started" "$d/calls.log" "proxy args: .*-listen 0.0.0.0:8000"
 check "normal: hotspot after proxy" "$d/calls.log" "cmd wifi start-softap PhoneAI wpa2 testpass123"
 check "normal: adb tcp on" "$d/calls.log" "setprop service.adb.tcp.port 5555"

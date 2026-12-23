@@ -1,0 +1,53 @@
+boot-ai real phone run - 2026-12-23
+Phone: rtwo, serial ZY22JH55BV, Android 16, Magisk 31100, no screen.
+Host: Fedora box over USB adb (/home/yoav/platform-tools/adb -s ZY22JH55BV).
+Laptop for hotspot checks: Windows PC with Intel AX211 Wi-Fi.
+
+1. Manual test (USB adb, hotspot fields empty, START_DELAY=0, LLAMA_CTX=4096, ENABLE_ADB_TCP=0)
+- boot-ai.sh ran by hand: model pid 21668, proxy pid 21692, hotspot SKIP, adb-tcp off, agent off.
+- /healthz -> ok (200); /api/status -> ready (200); / -> 9188 bytes.
+- Process env: LLAMA_KV_PAGED=1, LLAMA_KV_PAGED_INDEXER_COMPACT=1,
+  LLAMA_KV_PAGED_TOPK=64, LLAMA_KV_PAGED_SINK=4, LLAMA_KV_PAGED_HOT_MB=32,
+  LLAMA_KV_PAGED_INDEXER_HOT_MB=16, LLAMA_PAGER_LFU=0,
+  LLAMA_EXPERT_PAGER_MB=2500, LLAMA_EXPERT_PAGER_POLICY=lru,
+  LLAMA_EXPERT_PAGER_WORKERS=8, LLAMA_MMAP_ADVICE=random.
+- Cmdline: -c 4096 -ctk q4_0 -ctv q4_0 -t 4 -ngl 0 --fit off --no-mmproj
+  --no-warmup --reasoning off.
+- oom_score_adj=-1000, RSS 4,026,084 KiB, MemAvailable 961,408 KiB after reply.
+- curl /api/chat SSE: "Hello from the phone too!" (7 chunks, finish stop).
+  prompt 34 tok at 11.07 t/s, gen 7 tok at 5.07 t/s, proxy time 4.277 s.
+- Headless Chrome at 390x844 via USB forward (tunnel PC:8001 -> Fedora -> adb):
+  streamed 18 snapshots, reply "Hey there! Your phone's got a brain now — hope it's a good one."
+  screenshot proof/chat-390-phone.png
+
+2. Hotspot command test (USB adb)
+- cmd wifi start-softap rtwo-ai wpa2 rtwo-qwen4-ai -> rc=0, "SAP is enabled successfully".
+- Interface wlan2, IP 10.187.184.8/24 (phone stayed on Wi-Fi "TI" on wlan0 too).
+- Windows laptop joined rtwo-ai (gateway 10.187.184.8), reached /healthz ok, /api/status ready.
+- cmd wifi stop-softap -> rc=0, "Soft AP stopped successfully". Laptop disconnected.
+
+3. Real reboot with /data/adb/service.d/91-boot-ai.sh (99-tuning.sh kept)
+Final config: LLAMA_CTX=16384, -ctk q4_0 -ctv q4_0, same KV pager env,
+HOTSPOT_SSID=rtwo-ai, HOTSPOT_PASS=rtwo-qwen4-ai, PROXY_TOKEN= empty,
+AGENT_SSH=0, ENABLE_ADB_TCP=1, START_DELAY=12.
+- Reboot at 02:48:52 (Fedora time).
+- Magisk started 91-boot-ai.sh at 02:49:19.
+- sys.boot_completed=1 at 02:49:28 (35 s after reboot).
+- Waited 12 s for 99-tuning.sh.
+- Model started 02:49:40 (pid 6689); server loaded model and listened at 02:49:44.6
+  (n_ctx_slot=16384, model load 4.64 s).
+- Proxy started 02:49:41 (pid 6711).
+- Hotspot cmd rc=0 at 02:49:43; wlan2 up with 10.132.123.31/24 at 02:49:45.
+- adb-tcp port 5555 set rc=0 at 02:49:45; agent-ssh off (AGENT_SSH=0).
+- started.log: model_alive=1 proxy_alive=1 agent_alive=0.
+- /healthz -> ok, /api/status -> ready over USB forward.
+- Laptop joined rtwo-ai, default gateway / phone IP 10.132.123.31.
+  /healthz ok, /api/status ready, / 9188 bytes.
+  adb connect 10.132.123.31:5555 -> connected, started.log read.
+- Headless Chrome via hotspot at 390x844: reply
+  "Hey there! Your phone's got a brain now — hope it's a good one."
+  (same prompt, 15 snapshots, screenshot proof/chat-390-hotspot.png).
+  Server: prompt+gen total 6.57 s, gen 19 tok at 6.05 t/s. Browser roundtrip 7.9 s.
+  MemAvailable after reply 1,009,856 KiB; no LMK kill in logcat.
+- Boot to serving: about 53 s from reboot (02:48:52 -> 02:49:45),
+  about 17 s after sys.boot_completed=1 (02:49:28).

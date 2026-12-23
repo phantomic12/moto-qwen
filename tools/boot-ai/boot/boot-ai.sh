@@ -28,12 +28,17 @@ log() {
 }
 
 log "=== boot-ai start (base=$BOOT_AI_BASE) ==="
+# Env START_DELAY/WAIT_MAX override the config (for manual tests).
+ENV_START_DELAY=${START_DELAY:-}
+ENV_WAIT_MAX=${WAIT_MAX:-}
 if [ -f "$CONFIG_FILE" ]; then
   . "$CONFIG_FILE"
   log "config: loaded $CONFIG_FILE"
 else
   log "config: $CONFIG_FILE not found, using defaults"
 fi
+[ -n "$ENV_START_DELAY" ] && START_DELAY=$ENV_START_DELAY
+[ -n "$ENV_WAIT_MAX" ] && WAIT_MAX=$ENV_WAIT_MAX
 
 # --- defaults (config.sh overrides any of these) ---
 QWEN_DIR=${QWEN_DIR:-/data/local/tmp/qwen4}
@@ -41,8 +46,17 @@ LLAMA_BIN=${LLAMA_BIN:-$QWEN_DIR/bin/llama-server-pager}
 LLAMA_MODEL=${LLAMA_MODEL:-$QWEN_DIR/models/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf}
 LLAMA_HOST=${LLAMA_HOST:-127.0.0.1}
 LLAMA_PORT=${LLAMA_PORT:-8080}
-LLAMA_CTX=${LLAMA_CTX:-512}
+LLAMA_CTX=${LLAMA_CTX:-16384}
+LLAMA_CTK=${LLAMA_CTK:-q4_0}
+LLAMA_CTV=${LLAMA_CTV:-q4_0}
 LLAMA_THREADS=${LLAMA_THREADS:-4}
+LLAMA_KV_PAGED=${LLAMA_KV_PAGED:-1}
+LLAMA_KV_PAGED_INDEXER_COMPACT=${LLAMA_KV_PAGED_INDEXER_COMPACT:-1}
+LLAMA_KV_PAGED_TOPK=${LLAMA_KV_PAGED_TOPK:-64}
+LLAMA_KV_PAGED_SINK=${LLAMA_KV_PAGED_SINK:-4}
+LLAMA_KV_PAGED_HOT_MB=${LLAMA_KV_PAGED_HOT_MB:-32}
+LLAMA_KV_PAGED_INDEXER_HOT_MB=${LLAMA_KV_PAGED_INDEXER_HOT_MB:-16}
+LLAMA_PAGER_LFU=${LLAMA_PAGER_LFU:-0}
 LLAMA_EXPERT_PAGER_MB=${LLAMA_EXPERT_PAGER_MB:-2500}
 LLAMA_EXPERT_PAGER_POLICY=${LLAMA_EXPERT_PAGER_POLICY:-lru}
 LLAMA_EXPERT_PAGER_WORKERS=${LLAMA_EXPERT_PAGER_WORKERS:-8}
@@ -136,6 +150,13 @@ start_model() {
     return 0
   fi
   export LLAMA_MMAP_ADVICE=random
+  export LLAMA_KV_PAGED
+  export LLAMA_KV_PAGED_INDEXER_COMPACT
+  export LLAMA_KV_PAGED_TOPK
+  export LLAMA_KV_PAGED_SINK
+  export LLAMA_KV_PAGED_HOT_MB
+  export LLAMA_KV_PAGED_INDEXER_HOT_MB
+  export LLAMA_PAGER_LFU
   export LLAMA_EXPERT_PAGER_MB
   export LLAMA_EXPERT_PAGER_POLICY
   export LLAMA_EXPERT_PAGER_WORKERS
@@ -143,7 +164,7 @@ start_model() {
   set -- -m "$LLAMA_MODEL" \
     --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU \
     --perf --metrics \
-    -c "$LLAMA_CTX" -t "$LLAMA_THREADS" -ngl 0 --fit off \
+    -c "$LLAMA_CTX" -ctk "$LLAMA_CTK" -ctv "$LLAMA_CTV" -t "$LLAMA_THREADS" -ngl 0 --fit off \
     --no-mmproj --no-warmup --reasoning off \
     --host "$LLAMA_HOST" --port "$LLAMA_PORT" -np 1 --no-webui \
     --seed 1 --temp 0 --cache-ram 0 --no-cache-idle-slots
@@ -161,7 +182,7 @@ start_model() {
   pid=$!
   echo "$pid" > "$LLAMA_PIDFILE"
   echo -1000 > "/proc/$pid/oom_score_adj" 2>/dev/null
-  log "model: started pid $pid bin=$LLAMA_BIN host=$LLAMA_HOST port=$LLAMA_PORT ctx=$LLAMA_CTX threads=$LLAMA_THREADS cache=${LLAMA_EXPERT_PAGER_MB}MB policy=$LLAMA_EXPERT_PAGER_POLICY workers=$LLAMA_EXPERT_PAGER_WORKERS api_key=$([ -n "$API_KEY" ] && echo on || echo off)"
+  log "model: started pid $pid bin=$LLAMA_BIN host=$LLAMA_HOST port=$LLAMA_PORT ctx=$LLAMA_CTX kv=$LLAMA_CTK/$LLAMA_CTV kv_paged=$LLAMA_KV_PAGED topk=$LLAMA_KV_PAGED_TOPK sink=$LLAMA_KV_PAGED_SINK hot=${LLAMA_KV_PAGED_HOT_MB}MB idx_hot=${LLAMA_KV_PAGED_INDEXER_HOT_MB}MB lfu=$LLAMA_PAGER_LFU threads=$LLAMA_THREADS cache=${LLAMA_EXPERT_PAGER_MB}MB policy=$LLAMA_EXPERT_PAGER_POLICY workers=$LLAMA_EXPERT_PAGER_WORKERS api_key=$([ -n "$API_KEY" ] && echo on || echo off)"
   log "model: log file $LLAMA_LOG"
   sleep 1
   if ! kill -0 "$pid" 2>/dev/null; then

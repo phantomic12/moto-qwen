@@ -2,8 +2,9 @@
 
 Date: 2026-12-23. This folder is the v1 build for the option chosen in
 `docs/phone-boot-ai.md`: **Option a** (current cleaned Android 16 + Magisk) with
-the **phone as the Wi-Fi hotspot**. Nothing was installed on the phone and no
-phone command was run. All tests ran on the PC and the Fedora box.
+the **phone as the Wi-Fi hotspot**. It was installed and tested for real on the
+phone (`ZY22JH55BV`) over USB adb on 2026-12-23. See section 2 for the phone
+run results; section 5-7 are the repeatable install and recovery steps.
 
 The model side is unchanged: `/data/local/tmp/qwen4/bin/llama-server-pager`
 with Qwen4-35B-A3B UD-IQ1_S and the expert pager (`docs/qwen4-35b-phone.md`).
@@ -23,6 +24,11 @@ with Qwen4-35B-A3B UD-IQ1_S and the expert pager (`docs/qwen4-35b-phone.md`).
 | `proof/transcript.txt` | Real command output from the test run. |
 | `proof/chat-390.png` | Screenshot of the page at 390x844 after a real streamed reply. |
 | `proof/browser-result.json` | Viewport, requests, stream snapshots, reply text. |
+| `proof/phone-run.txt` | Real phone run: manual test, hotspot test, reboot timings, replies. |
+| `proof/chat-390-phone.png` | Phone screenshot at 390x844 over USB forward (ctx 4096 test). |
+| `proof/browser-result-phone.json` | Phone run browser result (ctx 4096 test). |
+| `proof/chat-390-hotspot.png` | Phone screenshot at 390x844 over the hotspot after a real reboot (ctx 16384). |
+| `proof/browser-result-hotspot.json` | Hotspot run browser result after the real reboot. |
 
 ## 1. The chat proxy
 
@@ -92,14 +98,56 @@ sh tools/boot-ai/build.sh            # -> tools/boot-ai/bin/boot-ai-proxy (host)
   `AGENT_SSH=1` with no flag keeps sshd off, and both switches on starts
   key-only sshd on port 2222.
 
-**Not tested (be honest):**
+### 2.1 Real phone run (2026-12-23, USB adb from the Fedora box)
 
-- The arm64 proxy binary has not been run on Android yet.
-- The real Qwen4-35B-A3B model was not used in the browser test (small Qwen3
-  model was used; the proxy does not care which GGUF).
-- `cmd wifi start-softap` from a root boot script has **not** been tested on
-  this Android 16 phone. Test it live before installing the boot hook.
-- The boot script ran with stubs, not on the phone.
+Full details in `proof/phone-run.txt`.
+
+- **Manual start (hotspot fields empty, `START_DELAY=0`, `ENABLE_ADB_TCP=0`):**
+  `boot-ai.sh` started `llama-server-pager` and `boot-ai-proxy` by hand over
+  USB adb. `/healthz` -> `ok`, `/api/status` -> `ready`, `/` -> 9188 bytes.
+  This run used `-c 4096` for headroom. Process env and cmdline matched the KV
+  pager defaults (`LLAMA_KV_PAGED*`, `LLAMA_PAGER_LFU=0`, `-ctk q4_0 -ctv q4_0`,
+  `-t 4 -ngl 0 --fit off --no-mmproj --no-warmup --reasoning off`), with
+  `oom_score_adj=-1000` and RSS 4,026,084 KiB. Curl SSE reply:
+  `Hello from the phone too!` in 4.277 s (prompt 11.07 t/s, gen 5.07 t/s).
+- **Phone width page (390x844, over USB forward):** streamed reply
+  `Hey there! Your phone's got a brain now — hope it's a good one.`
+  (`proof/chat-390-phone.png`).
+- **Hotspot command on Android 16:** `cmd wifi start-softap rtwo-ai wpa2
+  rtwo-qwen4-ai` works (`rc=0`, `SAP is enabled successfully`), interface
+  `wlan2`, phone also stayed on its Wi-Fi client (`wlan0`). The Windows laptop
+  joined `rtwo-ai`, found the phone as default gateway `10.187.184.8`, and
+  reached `/healthz`, `/api/status` and `/`. `cmd wifi stop-softap` also works
+  (`rc=0`).
+- **Real reboot with `/data/adb/service.d/91-boot-ai.sh` (`99-tuning.sh` kept):**
+  with the final config (`LLAMA_CTX=16384`, hotspot `rtwo-ai` /
+  `rtwo-qwen4-ai`, `PROXY_TOKEN=` empty, `AGENT_SSH=0`, `ENABLE_ADB_TCP=1`):
+  - reboot 02:48:52 -> Magisk started the script 02:49:19 ->
+    `sys.boot_completed=1` 02:49:28 (35 s after reboot) -> 12 s wait ->
+    model started 02:49:40, model loaded at 02:49:44.6 (`n_ctx_slot=16384`) ->
+    proxy started 02:49:41 -> hotspot `rc=0` 02:49:43, `wlan2` up 02:49:45 ->
+    adb TCP port 5555 set 02:49:45.
+  - **Boot to serving: about 53 s from reboot** (about 17 s after
+    `sys.boot_completed=1`). `started.log`: `model_alive=1 proxy_alive=1
+    agent_alive=0`. `/healthz` -> `ok`, `/api/status` -> `ready` over USB.
+  - Hotspot IP changed between boots: `10.187.184.8` in the manual test,
+    `10.132.123.31` after the reboot. Read the laptop's default gateway; do not
+    hard-code it. `adb connect 10.132.123.31:5555` from the laptop worked.
+  - Page over the hotspot at 390x844: same prompt, reply
+    `Hey there! Your phone's got a brain now — hope it's a good one.`
+    (`proof/chat-390-hotspot.png`). Server: prompt+gen total 6.57 s, gen 19
+    tokens at 6.05 t/s; browser roundtrip 7.9 s. MemAvailable after reply
+    1,009,856 KiB; no LMK kill in logcat.
+
+**Still open / notes:**
+
+- Only one cold reboot was measured so far; repeat a few to trust it.
+- The laptop was joined to `rtwo-ai` only for the test. The phone keeps
+  serving on its Wi-Fi LAN address too (`192.168.1.147:8000` in this run).
+- `--reasoning off` is passed, but llama-server still warns that reasoning
+  preserving is on by default (`--no-reasoning-preserve` turns it off).
+- The earlier host test with the small Qwen3 model (`proof/transcript.txt`)
+  is still valid for the proxy code path.
 
 Reproduce the proxy test (Fedora + PC):
 
@@ -133,18 +181,26 @@ Order at boot:
 1. Wait for `sys.boot_completed=1` (max `WAIT_MAX`, default 180 s), then wait
    `START_DELAY` (default 12 s) so `/data/adb/service.d/99-tuning.sh` sets the
    cpusets first.
-2. **Model:** export the measured pager env from `docs/qwen4-35b-phone.md`
-   (`LLAMA_MMAP_ADVICE=random`, `LLAMA_EXPERT_PAGER_MB=2500`,
-   `LLAMA_EXPERT_PAGER_POLICY=lru`, `LLAMA_EXPERT_PAGER_WORKERS=8`,
-   `LLAMA_EXPERT_PAGER_DEBUG=1`), start `llama-server-pager` with
-   `--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU --perf
-   --metrics -c 512 -t 4 -ngl 0 --fit off --no-mmproj --no-warmup --reasoning
-   off --host 127.0.0.1 --port 8080 -np 1 --no-webui --seed 1 --temp 0
+2. **Model:** export the measured pager and KV-paged env
+   (`LLAMA_MMAP_ADVICE=random`, `LLAMA_KV_PAGED=1`,
+   `LLAMA_KV_PAGED_INDEXER_COMPACT=1`, `LLAMA_KV_PAGED_TOPK=64`,
+   `LLAMA_KV_PAGED_SINK=4`, `LLAMA_KV_PAGED_HOT_MB=32`,
+   `LLAMA_KV_PAGED_INDEXER_HOT_MB=16`, `LLAMA_PAGER_LFU=0`,
+   `LLAMA_EXPERT_PAGER_MB=2500`, `LLAMA_EXPERT_PAGER_POLICY=lru`,
+   `LLAMA_EXPERT_PAGER_WORKERS=8`, `LLAMA_EXPERT_PAGER_DEBUG=1`), start
+   `llama-server-pager` with `--load-mode mmap --lazy-mode on
+   -ot per_layer_token_embd=CPU --perf --metrics -c 16384 -ctk q4_0 -ctv q4_0
+   -t 4 -ngl 0 --fit off --no-mmproj --no-warmup --reasoning off
+   --host 127.0.0.1 --port 8080 -np 1 --no-webui --seed 1 --temp 0
    --cache-ram 0 --no-cache-idle-slots`, and set `oom_score_adj=-1000`.
+   Use `LLAMA_CTX=4096` for a first manual test if you want headroom; the
+   final config uses `16384` (the safe full-context limit from the phone KV
+   results).
 3. **Proxy:** start `boot-ai-proxy` on `0.0.0.0:8000` with the upstream key and
    optional token from config.
-4. **Hotspot:** `cmd wifi start-softap "$HOTSPOT_SSID" wpa2 "$HOTSPOT_PASS"`,
-   then log `ip -4 addr` and `cmd wifi status`.
+4. **Hotspot:** `cmd wifi start-softap "$HOTSPOT_SSID" wpa2 "$HOTSPOT_PASS"`
+   (works on this phone: `rc=0`, interface `wlan2`), then log `ip -4 addr`
+   and `cmd wifi status`.
 5. **adb TCP:** set `service.adb.tcp.port=5555` and restart adbd so adb works
    over the hotspot after a blind reboot (adb RSA auth still applies). Turn off
    with `ENABLE_ADB_TCP=0`.
@@ -164,11 +220,12 @@ the hotspot. It always exits 0. Logs (world-readable where possible):
 The script stops old pids from its pid files before starting (matched by
 `/proc/<pid>/cmdline`), so running it by hand is safe.
 
-**Hotspot warning:** `cmd wifi start-softap` from a root shell is the part most
-likely to differ on Android 16. The script logs its exit code and output. Test it
-on the live phone over USB adb first. If it is rejected, Android still boots and
-USB adb still works; use a working hotspot start (for example the phone's saved
-hotspot toggle) before installing the boot hook.
+**Hotspot (proven on this phone):** `cmd wifi start-softap "$HOTSPOT_SSID" wpa2
+"$HOTSPOT_PASS"` returned `rc=0` and `SAP is enabled successfully` on Android 16
+at boot and by hand. It uses `wlan2` and keeps the phone's Wi-Fi client
+(`wlan0`) connected. The hotspot subnet changes per start, so read the laptop's
+default gateway instead of hard-coding the phone IP. The script logs the full
+command output.
 
 ## 4. The agent door (off by default)
 
@@ -223,12 +280,16 @@ Keep it shut:
   in config). It still needs the PC's authorized adb key, but turn it off
   (`ENABLE_ADB_TCP=0`) if you want only USB adb.
 
-## 5. Install on the phone (only when the phone is free)
+## 5. Install on the phone
 
-Do not run this while another chat is using the phone. Nothing below has been
-run on the phone yet. Use USB adb for the setup; do not switch to Wi-Fi adb
-until the end. All changes are under `/data` and are reversible (no flash, no
-partition change).
+This was run on the phone on 2026-12-23 (over USB adb from the Fedora box; see
+`proof/phone-run.txt`). Use USB adb for the setup; do not switch to Wi-Fi adb
+for the first test. All changes are under `/data` and are reversible (no flash,
+no partition change).
+
+Note: `/data/local/tmp/boot-ai` is created root-owned, so `adb push` as the
+shell user can fail with `Permission denied`. Push to `/data/local/tmp/` and
+move the files with `su` (as below), or `chmod 755` the directory first.
 
 ```sh
 SERIAL=PHONE_SERIAL
@@ -236,11 +297,10 @@ SERIAL=PHONE_SERIAL
 sh tools/boot-ai/build.sh
 
 # 1. Copy binary, script and config to the phone.
-adb -s $SERIAL shell 'su -c "mkdir -p /data/local/tmp/boot-ai/bin"'
-adb -s $SERIAL push tools/boot-ai/bin/boot-ai-proxy-arm64 /data/local/tmp/boot-ai/bin/boot-ai-proxy
-adb -s $SERIAL push tools/boot-ai/boot/boot-ai.sh /data/local/tmp/boot-ai/boot-ai.sh
-adb -s $SERIAL push tools/boot-ai/boot/config.example.sh /data/local/tmp/boot-ai/config.sh
-adb -s $SERIAL shell 'su -c "chmod 755 /data/local/tmp/boot-ai/bin/boot-ai-proxy /data/local/tmp/boot-ai/boot-ai.sh; chmod 644 /data/local/tmp/boot-ai/config.sh"'
+adb -s $SERIAL push tools/boot-ai/bin/boot-ai-proxy-arm64 /data/local/tmp/boot-ai-proxy.arm64
+adb -s $SERIAL push tools/boot-ai/boot/boot-ai.sh /data/local/tmp/boot-ai.sh.tmp
+adb -s $SERIAL push tools/boot-ai/boot/config.example.sh /data/local/tmp/boot-ai-config.tmp
+adb -s $SERIAL shell 'su -c "mkdir -p /data/local/tmp/boot-ai/bin; chmod 755 /data/local/tmp/boot-ai /data/local/tmp/boot-ai/bin; mv /data/local/tmp/boot-ai-proxy.arm64 /data/local/tmp/boot-ai/bin/boot-ai-proxy; mv /data/local/tmp/boot-ai.sh.tmp /data/local/tmp/boot-ai/boot-ai.sh; mv /data/local/tmp/boot-ai-config.tmp /data/local/tmp/boot-ai/config.sh; chmod 755 /data/local/tmp/boot-ai/bin/boot-ai-proxy /data/local/tmp/boot-ai/boot-ai.sh; chmod 644 /data/local/tmp/boot-ai/config.sh"'
 adb -s $SERIAL shell 'su -c "ls -l /data/local/tmp/boot-ai /data/local/tmp/boot-ai/bin /data/local/tmp/qwen4/bin/llama-server-pager /data/local/tmp/qwen4/models"'
 
 # 2. Edit the config on the phone (pull, edit, push).
@@ -248,8 +308,8 @@ adb -s $SERIAL pull /data/local/tmp/boot-ai/config.sh /tmp/rtwo-boot-ai-config.s
 #    Set HOTSPOT_SSID and HOTSPOT_PASS (>= 8 chars). Leave API_KEY empty or use
 #    the same key as the MotoQwen app. Leave PROXY_TOKEN empty and AGENT_SSH=0.
 #    Leave HOTSPOT_SSID/PASS EMPTY for the first manual test (step 3).
-adb -s $SERIAL push /tmp/rtwo-boot-ai-config.sh /data/local/tmp/boot-ai/config.sh
-adb -s $SERIAL shell 'su -c "chmod 644 /data/local/tmp/boot-ai/config.sh"'
+adb -s $SERIAL push /tmp/rtwo-boot-ai-config.sh /data/local/tmp/rtwo-cfg.tmp
+adb -s $SERIAL shell 'su -c "mv /data/local/tmp/rtwo-cfg.tmp /data/local/tmp/boot-ai/config.sh; chmod 644 /data/local/tmp/boot-ai/config.sh"'
 ```
 
 ### 5.1 Test the model + proxy by hand first (hotspot fields empty)
@@ -308,7 +368,9 @@ Unplug USB for the true blind test, or keep the cable nearby for recovery.
 
 ## 6. What to check after the first reboot (no screen)
 
-Wait about 60-75 seconds (Android about 40 s + 12 s delay + start), then:
+Measured on the phone: reboot to serving was about **53 s** (boot_completed at
+35 s, 12 s delay, model loaded 4.6 s later, proxy and hotspot up at about 53 s).
+Wait about 60 s, then:
 
 1. **Join the phone hotspot from the laptop** (`HOTSPOT_SSID`). With no
    internet, the phone is still the gateway.
@@ -404,9 +466,11 @@ background apps under memory pressure.
 - **Running the script over Wi-Fi adb while it starts the hotspot.** Starting
   the hotspot changes the Wi-Fi interface and can drop Wi-Fi adb. Always run the
   first test and the install over USB adb.
-- **A bad hotspot command or bad SSID/password.** If `cmd wifi start-softap`
-  fails, there is no hotspot and no network; USB adb is the way back. Test the
-  command live (5.2) before installing the boot hook.
+- **A bad hotspot command or bad SSID/password.** `cmd wifi start-softap`
+  worked on this Android 16 phone, but a bad SSID/password would still leave no
+  hotspot and no network; USB adb is the way back. The hotspot subnet changes
+  per start (`10.187.184.8`, then `10.132.123.31`), so always read the laptop
+  default gateway.
 - **`ENABLE_ADB_TCP=1` restarting adbd.** If `stop adbd` / `start adbd` does not
   come back, USB adb drops until reboot. The hotspot still starts; use the
   hotspot page or reboot.
