@@ -793,3 +793,123 @@ is cache-resident; cold weight reads from disk remain capped far below it by
 the 300 MB/s pager limit. In other words, the CPU ceiling is no longer blocked
 by IQ1_S matvec, but the disk/cache path still decides whether 10.7 t/s is
 real.
+
+### 10. Step 2: Blood inference engine end to end (measured)
+
+Date: 2026-12-23. Host: same Fedora box as section 9, Intel Core i5-10210U
+(4 cores / 8 threads, base 1.60 GHz, max turbo 4.20 GHz). CPU clock was not
+pinned: at one sample `scaling_cur_freq` gave 2.81 GHz (54% scaling), and the
+short 5-token prompt timing moved with turbo state. 15 GiB RAM, `/home` on
+btrfs over a SATA SSD. All engine and llama.cpp numbers below use **1 thread**
+for both programs (`cp.n_threads = cp.n_threads_batch = 1`). llama.cpp is
+commit `b580dc116e822c85138c7dfcfc396ec60645cb23`, library at
+`/home/yoav/blood/llama-cli-build/bin`. The reference harness is
+`blood/ref/llama_run.cpp`.
+
+#### Models and code
+
+| Model | Architecture | Layers | Embd | Heads / KV | Head dim | Experts | Vocab |
+|---|---|---:|---:|---:|---:|---:|---:|
+| `Qwen3-1.7B-Q4_0.gguf` | qwen3 (dense) | 28 | 2048 | 16 / 8 | 128 | - | 151936 |
+| `granite-moe-q2k.gguf` | granitemoe (MoE) | 32 | 1536 | 24 / 8 | 64 | 40, top-8 | 49155 |
+
+Qwen3 rope: NEOX, theta 1e6, eps 1e-6. Granite rope: NORM (consecutive pairs),
+theta 1e7, eps 1e-6, embedding scale 12, residual scale 0.22, attention scale
+0.015625, logit scale 6.0. Quant types: Qwen3 token_embd Q6_K, weights Q4_0
+(layers 0-2 `ffn_down` Q4_1); Granite token_embd Q6_K, Q2_K/Q3_K weights, F32
+router and norms.
+
+New Blood code:
+
+- `blood/src/model.blood`: GGUF parser (extends `src/gguf_read.blood`) with
+  metadata, tokenizer vocab/merges/type offsets, tensor table (name, type,
+  dims, absolute offset, byte length), per-layer role lookup. Files are mapped
+  read-only with `std.sys.Fs.mmap_ro_os` and all weight access is typed views
+  over the mapped bytes.
+- `blood/src/kern.blood`: q8_0/q8_1/q8_K quantizers and F32, Q4_0, Q4_1,
+  Q2_K, Q3_K, Q6_K matvec kernels; Q6_K embedding row dequant; F16 cache
+  rounding.
+- `blood/src/engine.blood`: dense `forward_qwen3` and MoE `forward_granitemoe`,
+  RMS norm, rope, causal attention with F16 KV cache, MoE router/top-8,
+  greedy decode and timing. Optional 4th argument `TRACE` prints expert
+  offsets for the pager.
+- `blood/src/kcheck.blood` + `blood/ref/kern_ref.c`: compare each kernel with
+  llama.cpp on the same random input and weight slice. Relative RMS error:
+  Qwen3 Q4_0 2.1e-7, Q4_1 4.7e-7, Q6_K 2.8e-7; Granite Q2_K 2.0e-7, Q3_K
+  8.3e-8, Q6_K 3.0e-7 (all slices and expert slices checked).
+
+#### Correctness
+
+Prompt: `The capital of France is`, 5 tokens.
+
+- Qwen3 prompt ids: `785,6722,315,9625,374`. 32 greedy ids from Blood equal
+  llama.cpp exactly:
+  `12095,13,576,6722,315,279,3639,4180,374,6515,11,422,727,13,576,6722,315,279,3639,15072,374,7148,13,576,6722,315,279,3639,4180,315,5159,374`.
+- Granite prompt ids: `1318,18926,432,45600,438`. 32 greedy ids from Blood
+  equal llama.cpp exactly:
+  `2716,297,30,461,322,10769,438,45600,32,203,203,9927,44,6180,438,322,18926,432,45600,49,203,10963,44,886,18926,432,45600,438,2716,297,32,203`.
+
+There is no first-divide token. Final logits are not bit-identical (Qwen3
+top-1 differs by about 0.04; Granite about 2% on the first logits), but every
+greedy token matches. Fixes needed to get Granite exact: Granite uses NORM
+rope pairs `(2j, 2j+1)`; KV cache values are rounded to F16 like llama.cpp's
+F16 cache; the per-layer expert `used` mask is reset each layer; and the MoE
+expert hidden q8_K buffer is separate from the router input activation.
+
+#### Speed vs llama.cpp (1 thread, 5 prompt tokens, 32 generated)
+
+Measurements are from one paired run after the final rebuild. `Decode` is 31
+forward passes after the prompt prefill; the first generated token comes from
+the prefill logits. Qwen3 prompt 3.32 t/s and decode 3.32 t/s; Granite prompt
+moved between 3.84 and 5.6 t/s across runs with turbo state, decode 5.57-5.63
+t/s.
+
+| Model | Program | Prompt t/s | Prompt ms | Decode t/s | Decode ms |
+|---|---|---:|---:|---:|---:|
+| Granite MoE | Blood `engine` | 3.84 | 1303.3 | 5.59 | 5548.5 |
+| Granite MoE | llama.cpp `llama_run` | 23.83 | 209.8 | 19.39 | 1599.1 |
+| Qwen3-1.7B | Blood `engine` | 3.32 | 1505.5 | 3.32 | 9344.8 |
+| Qwen3-1.7B | llama.cpp `llama_run` | 17.57 | 284.6 | 10.10 | 3068.8 |
+
+Blood is about 0.16-0.19x llama.cpp prompt speed and 0.29-0.33x decode speed
+on this host. Both programs read the same GGUF file, prompt, greedy settings
+and 1 thread.
+
+#### Pager: O_DIRECT experts with 2.5 GiB LFU cache
+
+`blood/pager/src/pager.blood` (separate `blp` FFI package) is the pager shape
+for the Qwen4 design: `open(O_DIRECT)`, `posix_memalign(4096)`, `pread` through
+FFI and `std.Unsafe`, with an LFU cache (frequency halved every 1024 accesses)
+in front. It replays the Granite router trace written by
+`engine ... TRACE` for the same prompt and 32 greedy tokens: 36 token forwards
+x 32 layers x 8 experts = **9216 accesses**, **1085 unique experts**. Each
+miss reads the expert's three spans through O_DIRECT: gate 258,048 B, up
+258,048 B, down 337,920 B (854,016 B payload; slot padded to 868,352 B).
+
+Cache requested: 2,684,354,560 B (2.5 GiB). Actual slots: 3091 x 868,352 B =
+2,684,076,032 B. Single reader thread; 0 read errors.
+
+| Metric | Value |
+|---|---:|
+| Accesses / unique experts | 9216 / 1085 |
+| Hits / misses | 8131 / 1085 |
+| Hit rate | 0.88227 (88.23%) |
+| Padded bytes read on misses | 939,966,464 B |
+| Cold run after `posix_fadvise(DONTNEED)`: read time | 6642.95 ms |
+| Cold read throughput (`read_bytes / read_ns`) | 141.5 MB/s |
+| Cold replay wall time / replay throughput | 6649.5 ms / 141.4 MB/s |
+| Warm page-cache run: read time / throughput | 318.0 ms / 2956 MB/s |
+
+The Granite working set (1085 experts) fits in 2.5 GiB, so all misses are
+first touches and the LFU eviction path was not exercised on this trace. On
+this btrfs mount O_DIRECT still ran at memory speed when the file pages were
+cached; the cold run after `DONTNEED` shows the disk path. The 35B Qwen4 model
+was not run (15 GiB RAM).
+
+#### Biggest remaining cost
+
+The end-to-end engine is compute-bound in its forward pass, not pager-bound:
+Blood is 3-5x slower per token than llama.cpp at 1 thread because the Blood
+matvec kernels run scalar/safe loops and bounds checks instead of full AVX2
+GEMM/BLAS paths. The next cost is cold expert I/O: 141.5 MB/s on this O_DIRECT
+single-reader path, which sets the cold-miss floor for a paged Qwen4 run.

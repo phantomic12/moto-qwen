@@ -1,0 +1,600 @@
+/// Blood inference engine: dense (Qwen3-1.7B Q4_0) and MoE
+/// (Granite 3.1 3B A800M Q2_K/Q3_K) forward pass, greedy decode.
+///
+/// Usage: engine MODEL PROMPT_IDS N_GEN
+///   PROMPT_IDS = comma-separated token ids, e.g. 785,6722,315,9625,374
+namespace bl.engine
+
+const MAX_SEQ: u64 = 128u64
+const MAX_EMBD: u64 = 2048u64
+const MAX_FF: u64 = 6144u64
+const MAX_KV: u64 = 1024u64
+const MAX_Q: u64 = 2048u64
+
+const ROLE_Q: u64 = 0u64
+const ROLE_K: u64 = 1u64
+const ROLE_V: u64 = 2u64
+const ROLE_O: u64 = 3u64
+const ROLE_ATTN_NORM: u64 = 4u64
+const ROLE_Q_NORM: u64 = 5u64
+const ROLE_K_NORM: u64 = 6u64
+const ROLE_FFN_NORM: u64 = 7u64
+const ROLE_GATE: u64 = 8u64
+const ROLE_UP: u64 = 9u64
+const ROLE_DOWN: u64 = 10u64
+const ROLE_GATE_INP: u64 = 11u64
+const ROLE_GATE_EXPS: u64 = 12u64
+const ROLE_UP_EXPS: u64 = 13u64
+const ROLE_DOWN_EXPS: u64 = 14u64
+const ROLE_N: u64 = 15u64
+
+const NONE_ID: u64 = 0xffffffffffffffffu64
+
+fn gid(ids: Vec<u64>, il: u64, role: u64) -> u64 {
+    ids[il * ROLE_N + role]
+}
+
+fn w32(all: [u8], off: u64) -> f32 {
+    std.f32.from_bits(std.bytes.load_u32_le(all, off))
+}
+
+fn rms_norm_into(all: [u8], w_abs: u64, eps: f32, x: [f32], n: u64, mut out: [f32]) {
+    let ss: f32 = 0.0f32
+    for i in 0..n {
+        let v: f32 = x[i]
+        ss += v * v
+    }
+    let scale: f32 = 1.0f32 / std.f32.sqrt(ss / n.to_f32() + eps)
+    for i in 0..n {
+        out[i] = x[i] * scale * w32(all, w_abs + i * 4u64)
+    }
+}
+
+fn rms_norm_range(all: [u8], w_abs: u64, eps: f32, mut v: [f32], start: u64, n: u64) {
+    let ss: f32 = 0.0f32
+    for i in 0..n {
+        let xv: f32 = v[start + i]
+        ss += xv * xv
+    }
+    let scale: f32 = 1.0f32 / std.f32.sqrt(ss / n.to_f32() + eps)
+    for i in 0..n {
+        v[start + i] = v[start + i] * scale * w32(all, w_abs + i * 4u64)
+    }
+}
+
+fn rope_neox(mut v: [f32], n_heads: u64, head_dim: u64, n_rot: u64, pos: u64, theta: f32) {
+    let half: u64 = n_rot / 2u64
+    let fb: f64 = theta.to_f64()
+    let posf: f64 = pos.to_f64()
+    for h in 0..n_heads {
+        let base: u64 = h * head_dim
+        for j in 0..half {
+            let expo: f64 = (2.0f64 * j.to_f64()) / n_rot.to_f64()
+            let freq: f64 = 1.0f64 / std.f64.pow(fb, expo)
+            let ang: f64 = posf * freq
+            let cs: f32 = std.f64.cos(ang).to_f32()
+            let sn: f32 = std.f64.sin(ang).to_f32()
+            let x0: f32 = v[base + j]
+            let x1: f32 = v[base + j + half]
+            v[base + j] = x0 * cs - x1 * sn
+            v[base + j + half] = x0 * sn + x1 * cs
+        }
+    }
+}
+
+/// Standard (NORMAL) rope: rotates consecutive pairs (2j, 2j+1).
+fn rope_norm(mut v: [f32], n_heads: u64, head_dim: u64, n_rot: u64, pos: u64, theta: f32) {
+    let half: u64 = n_rot / 2u64
+    let fb: f64 = theta.to_f64()
+    let posf: f64 = pos.to_f64()
+    for h in 0..n_heads {
+        let base: u64 = h * head_dim
+        for j in 0..half {
+            let expo: f64 = (2.0f64 * j.to_f64()) / n_rot.to_f64()
+            let freq: f64 = 1.0f64 / std.f64.pow(fb, expo)
+            let ang: f64 = posf * freq
+            let cs: f32 = std.f64.cos(ang).to_f32()
+            let sn: f32 = std.f64.sin(ang).to_f32()
+            let x0: f32 = v[base + 2u64 * j]
+            let x1: f32 = v[base + 2u64 * j + 1u64]
+            v[base + 2u64 * j] = x0 * cs - x1 * sn
+            v[base + 2u64 * j + 1u64] = x0 * sn + x1 * cs
+        }
+    }
+}
+
+fn silu(x: f32) -> f32 {
+    x / (1.0f32 + std.f32.exp(-x))
+}
+
+/// Dense Qwen3 forward for one token at position `pos`.
+fn forward_qwen3(
+    m: bl.model.Model,
+    all: [u8],
+    ids: Vec<u64>,
+    tok_ti: u64,
+    out_norm_ti: u64,
+    token_id: u64,
+    pos: u64,
+    max_seq: u64,
+    mut kv: [f32],
+    mut logits: [f32],
+) {
+    let n_embd: u64 = bl.model.num(m, bl.model.N_EMBD)
+    let n_layer: u64 = bl.model.num(m, bl.model.N_LAYER)
+    let n_ff: u64 = bl.model.num(m, bl.model.N_FF)
+    let n_head: u64 = bl.model.num(m, bl.model.N_HEAD)
+    let n_head_kv: u64 = bl.model.num(m, bl.model.N_HEAD_KV)
+    let head_dim: u64 = bl.model.num(m, bl.model.N_KEY_LEN)
+    let eps: f32 = bl.model.fval(m, bl.model.F_EPS)
+    let theta: f32 = bl.model.fval(m, bl.model.F_ROPE_THETA)
+    let n_rot: u64 = bl.model.num(m, bl.model.N_ROPE_DIM)
+    let n_vocab: u64 = bl.model.num(m, bl.model.N_VOCAB)
+    let kv_dim: u64 = n_head_kv * head_dim
+    let emb_blocks: u64 = n_embd / 256u64
+    let x: [f32; 2048] = [0.0f32; 2048]
+    let xn: [f32; 2048] = [0.0f32; 2048]
+    let q: [f32; 2048] = [0.0f32; 2048]
+    let k: [f32; 1024] = [0.0f32; 1024]
+    let v: [f32; 1024] = [0.0f32; 1024]
+    let ao: [f32; 2048] = [0.0f32; 2048]
+    let att: [f32; 2048] = [0.0f32; 2048]
+    let gate: [f32; 6144] = [0.0f32; 6144]
+    let up: [f32; 6144] = [0.0f32; 6144]
+    let q16: [i16; 6144] = [0i16; 6144]
+    let qd: [f32; 256] = [0.0f32; 256]
+    let qsx: [f32; 256] = [0.0f32; 256]
+    let bs16: [i16; 400] = [0i16; 400]
+    let scores: [f32; 128] = [0.0f32; 128]
+
+    bl.kern.dequant_row_q6k(all, m.tabs[tok_ti] + token_id * emb_blocks * 210u64, emb_blocks, mut x)
+
+    for il in 0..n_layer {
+        let an_ti: u64 = gid(ids, il, ROLE_ATTN_NORM)
+        rms_norm_into(all, m.tabs[an_ti], eps, x, n_embd, mut xn)
+        bl.kern.quant_q8_0(xn, n_embd, mut qd, mut q16)
+        bl.kern.matvec_q4_0(all, m.tabs[gid(ids, il, ROLE_Q)], n_head * head_dim, n_embd / 32u64, q16, qd, mut q)
+        bl.kern.matvec_q4_0(all, m.tabs[gid(ids, il, ROLE_K)], n_head_kv * head_dim, n_embd / 32u64, q16, qd, mut k)
+        bl.kern.matvec_q4_0(all, m.tabs[gid(ids, il, ROLE_V)], n_head_kv * head_dim, n_embd / 32u64, q16, qd, mut v)
+        let qn: u64 = gid(ids, il, ROLE_Q_NORM)
+        let kn: u64 = gid(ids, il, ROLE_K_NORM)
+        for h in 0..n_head {
+            rms_norm_range(all, m.tabs[qn], eps, mut q, h * head_dim, head_dim)
+        }
+        for h in 0..n_head_kv {
+            rms_norm_range(all, m.tabs[kn], eps, mut k, h * head_dim, head_dim)
+        }
+        rope_neox(mut q, n_head, head_dim, n_rot, pos, theta)
+        rope_neox(mut k, n_head_kv, head_dim, n_rot, pos, theta)
+        let kbase: u64 = ((il * 2u64) * max_seq + pos) * kv_dim
+        let vbase: u64 = ((il * 2u64 + 1u64) * max_seq + pos) * kv_dim
+        for i in 0..kv_dim {
+            kv[kbase + i] = bl.kern.f32_round_f16(k[i])
+            kv[vbase + i] = bl.kern.f32_round_f16(v[i])
+        }
+        let scale: f32 = 1.0f32 / std.f32.sqrt(head_dim.to_f32())
+        let group: u64 = n_head / n_head_kv
+        for h in 0..n_head {
+            let hk: u64 = h / group
+            let qb: u64 = h * head_dim
+            for t in 0..(pos + 1u64) {
+                let kb: u64 = ((il * 2u64) * max_seq + t) * kv_dim + hk * head_dim
+                let dv: f32 = 0.0f32
+                for i in 0..head_dim {
+                    dv += q[qb + i] * kv[kb + i]
+                }
+                scores[t] = dv * scale
+            }
+            let mx: f32 = scores[0]
+            for t in 1..(pos + 1u64) {
+                if scores[t] > mx { mx = scores[t] }
+            }
+            let ssum: f32 = 0.0f32
+            for t in 0..(pos + 1u64) {
+                let ev: f32 = std.f32.exp(scores[t] - mx)
+                scores[t] = ev
+                ssum += ev
+            }
+            for i in 0..head_dim {
+                ao[qb + i] = 0.0f32
+            }
+            for t in 0..(pos + 1u64) {
+                let wt: f32 = scores[t] / ssum
+                let vb: u64 = ((il * 2u64 + 1u64) * max_seq + t) * kv_dim + hk * head_dim
+                for i in 0..head_dim {
+                    ao[qb + i] += wt * kv[vb + i]
+                }
+            }
+        }
+        bl.kern.quant_q8_0(ao, n_embd, mut qd, mut q16)
+        bl.kern.matvec_q4_0(all, m.tabs[gid(ids, il, ROLE_O)], n_embd, n_embd / 32u64, q16, qd, mut att)
+        for i in 0..n_embd {
+            x[i] += att[i]
+        }
+        let fn_ti: u64 = gid(ids, il, ROLE_FFN_NORM)
+        rms_norm_into(all, m.tabs[fn_ti], eps, x, n_embd, mut xn)
+        bl.kern.quant_q8_0(xn, n_embd, mut qd, mut q16)
+        bl.kern.matvec_q4_0(all, m.tabs[gid(ids, il, ROLE_GATE)], n_ff, n_embd / 32u64, q16, qd, mut gate)
+        bl.kern.matvec_q4_0(all, m.tabs[gid(ids, il, ROLE_UP)], n_ff, n_embd / 32u64, q16, qd, mut up)
+        for i in 0..n_ff {
+            gate[i] = silu(gate[i]) * up[i]
+        }
+        let down_ti: u64 = gid(ids, il, ROLE_DOWN)
+        if m.ttype[down_ti] == bl.model.T_Q4_1 {
+            bl.kern.quant_q8_1(gate, n_ff, mut qd, mut qsx, mut q16)
+            bl.kern.matvec_q4_1(all, m.tabs[down_ti], n_embd, n_ff / 32u64, q16, qd, qsx, mut att)
+        } else {
+            bl.kern.quant_q8_0(gate, n_ff, mut qd, mut q16)
+            bl.kern.matvec_q4_0(all, m.tabs[down_ti], n_embd, n_ff / 32u64, q16, qd, mut att)
+        }
+        for i in 0..n_embd {
+            x[i] += att[i]
+        }
+    }
+    rms_norm_into(all, m.tabs[out_norm_ti], eps, x, n_embd, mut xn)
+    bl.kern.quant_q8_k(xn, n_embd, mut qd, mut q16, mut bs16)
+    bl.kern.matvec_q6_k(all, m.tabs[tok_ti], n_vocab, n_embd / 256u64, q16, qd, bs16, mut logits)
+}
+
+/// MoE Granite 3.1 3B A800M forward for one token at position `pos`.
+fn forward_granitemoe(
+    m: bl.model.Model,
+    all: [u8],
+    ids: Vec<u64>,
+    tok_ti: u64,
+    out_norm_ti: u64,
+    token_id: u64,
+    pos: u64,
+    max_seq: u64,
+    mut kv: [f32],
+    mut logits: [f32],
+    trace: bool,
+) needs { std.sys.Stdio } {
+    let n_embd: u64 = bl.model.num(m, bl.model.N_EMBD)
+    let n_layer: u64 = bl.model.num(m, bl.model.N_LAYER)
+    let n_ff: u64 = bl.model.num(m, bl.model.N_FF)
+    let n_head: u64 = bl.model.num(m, bl.model.N_HEAD)
+    let n_head_kv: u64 = bl.model.num(m, bl.model.N_HEAD_KV)
+    let head_dim: u64 = bl.model.num(m, bl.model.N_KEY_LEN)
+    let eps: f32 = bl.model.fval(m, bl.model.F_EPS)
+    let theta: f32 = bl.model.fval(m, bl.model.F_ROPE_THETA)
+    let n_rot: u64 = bl.model.num(m, bl.model.N_ROPE_DIM)
+    let n_vocab: u64 = bl.model.num(m, bl.model.N_VOCAB)
+    let n_expert: u64 = bl.model.num(m, bl.model.N_EXPERTS)
+    let n_used: u64 = bl.model.num(m, bl.model.N_EXPERT_USED)
+    let emb_scale: f32 = bl.model.fval(m, bl.model.F_EMBED_SCALE)
+    let res_scale: f32 = bl.model.fval(m, bl.model.F_RESIDUAL_SCALE)
+    let logit_scale: f32 = bl.model.fval(m, bl.model.F_LOGIT_SCALE)
+    let attn_scale: f32 = bl.model.fval(m, bl.model.F_ATTN_SCALE)
+    let kv_dim: u64 = n_head_kv * head_dim
+    let emb_blocks: u64 = n_embd / 256u64
+    let x: [f32; 2048] = [0.0f32; 2048]
+    let xn: [f32; 2048] = [0.0f32; 2048]
+    let q: [f32; 2048] = [0.0f32; 2048]
+    let k: [f32; 1024] = [0.0f32; 1024]
+    let v: [f32; 1024] = [0.0f32; 1024]
+    let ao: [f32; 2048] = [0.0f32; 2048]
+    let att: [f32; 2048] = [0.0f32; 2048]
+    let egate: [f32; 512] = [0.0f32; 512]
+    let eup: [f32; 512] = [0.0f32; 512]
+    let eout: [f32; 2048] = [0.0f32; 2048]
+    let q16: [i16; 6144] = [0i16; 6144]
+    let qd: [f32; 256] = [0.0f32; 256]
+    let bs16: [i16; 400] = [0i16; 400]
+    let h16: [i16; 1024] = [0i16; 1024]
+    let hd: [f32; 16] = [0.0f32; 16]
+    let hbs: [i16; 32] = [0i16; 32]
+    let scores: [f32; 128] = [0.0f32; 128]
+    let probs: [f32; 64] = [0.0f32; 64]
+    let sel: [u64; 8] = [0u64; 8]
+    let wts: [f32; 8] = [0.0f32; 8]
+    let used: [bool; 64] = [false; 64]
+
+    bl.kern.dequant_row_q6k(all, m.tabs[tok_ti] + token_id * emb_blocks * 210u64, emb_blocks, mut x)
+    if emb_scale != 0.0f32 {
+        for i in 0..n_embd { x[i] *= emb_scale }
+    }
+    let kq_scale: f32 = if attn_scale != 0.0f32 { attn_scale } else { 1.0f32 / std.f32.sqrt(head_dim.to_f32()) }
+    let group: u64 = n_head / n_head_kv
+    let ffn_q2_blocks: u64 = n_embd / 256u64
+    let ffn_q3_blocks: u64 = n_ff / 256u64
+
+    for il in 0..n_layer {
+        let an_ti: u64 = gid(ids, il, ROLE_ATTN_NORM)
+        rms_norm_into(all, m.tabs[an_ti], eps, x, n_embd, mut xn)
+        bl.kern.quant_q8_k(xn, n_embd, mut qd, mut q16, mut bs16)
+        bl.kern.matvec_q2_k(all, m.tabs[gid(ids, il, ROLE_Q)], n_head * head_dim, n_embd / 256u64, q16, qd, bs16, mut q)
+        bl.kern.matvec_q2_k(all, m.tabs[gid(ids, il, ROLE_K)], n_head_kv * head_dim, n_embd / 256u64, q16, qd, bs16, mut k)
+        bl.kern.matvec_q3_k(all, m.tabs[gid(ids, il, ROLE_V)], n_head_kv * head_dim, n_embd / 256u64, q16, qd, bs16, mut v)
+        rope_norm(mut q, n_head, head_dim, n_rot, pos, theta)
+        rope_norm(mut k, n_head_kv, head_dim, n_rot, pos, theta)
+        let kbase: u64 = ((il * 2u64) * max_seq + pos) * kv_dim
+        let vbase: u64 = ((il * 2u64 + 1u64) * max_seq + pos) * kv_dim
+        for i in 0..kv_dim {
+            kv[kbase + i] = bl.kern.f32_round_f16(k[i])
+            kv[vbase + i] = bl.kern.f32_round_f16(v[i])
+        }
+        for h in 0..n_head {
+            let hk: u64 = h / group
+            let qb: u64 = h * head_dim
+            for t in 0..(pos + 1u64) {
+                let kb: u64 = ((il * 2u64) * max_seq + t) * kv_dim + hk * head_dim
+                let dv: f32 = 0.0f32
+                for i in 0..head_dim {
+                    dv += q[qb + i] * kv[kb + i]
+                }
+                scores[t] = dv * kq_scale
+            }
+            let mx: f32 = scores[0]
+            for t in 1..(pos + 1u64) {
+                if scores[t] > mx { mx = scores[t] }
+            }
+            let ssum: f32 = 0.0f32
+            for t in 0..(pos + 1u64) {
+                let ev: f32 = std.f32.exp(scores[t] - mx)
+                scores[t] = ev
+                ssum += ev
+            }
+            for i in 0..head_dim { ao[qb + i] = 0.0f32 }
+            for t in 0..(pos + 1u64) {
+                let wt: f32 = scores[t] / ssum
+                let vb: u64 = ((il * 2u64 + 1u64) * max_seq + t) * kv_dim + hk * head_dim
+                for i in 0..head_dim {
+                    ao[qb + i] += wt * kv[vb + i]
+                }
+            }
+        }
+        bl.kern.quant_q8_k(ao, n_embd, mut qd, mut q16, mut bs16)
+        bl.kern.matvec_q3_k(all, m.tabs[gid(ids, il, ROLE_O)], n_embd, n_embd / 256u64, q16, qd, bs16, mut att)
+        for i in 0..n_embd {
+            x[i] = x[i] + att[i] * res_scale
+        }
+        let fn_ti: u64 = gid(ids, il, ROLE_FFN_NORM)
+        rms_norm_into(all, m.tabs[fn_ti], eps, x, n_embd, mut xn)
+        // Router: f32 gate_inp [n_expert, n_embd] -> softmax.
+        bl.kern.matvec_f32(all, m.tabs[gid(ids, il, ROLE_GATE_INP)], n_expert, n_embd, xn, mut probs)
+        let rmax: f32 = probs[0]
+        for e in 1..n_expert {
+            if probs[e] > rmax { rmax = probs[e] }
+        }
+        let rsum: f32 = 0.0f32
+        for e in 0..n_expert {
+            let ev: f32 = std.f32.exp(probs[e] - rmax)
+            probs[e] = ev
+            rsum += ev
+        }
+        for e in 0..n_expert { probs[e] = probs[e] / rsum }
+        for e in 0..n_expert { used[e] = false }
+        for kk in 0..n_used {
+            let best: u64 = 0u64
+            let bv: f32 = -1.0e30f32
+            for e in 0..n_expert {
+                if !used[e] && probs[e] > bv {
+                    bv = probs[e]
+                    best = e
+                }
+            }
+            used[best] = true
+            sel[kk] = best
+            wts[kk] = probs[best]
+        }
+        let wsum: f32 = 0.0f32
+        for kk in 0..n_used { wsum += wts[kk] }
+        let wsumc: f32 = if wsum < 6.103515625e-5f32 { 6.103515625e-5f32 } else { wsum }
+        for kk in 0..n_used { wts[kk] = wts[kk] / wsumc }
+        bl.kern.quant_q8_k(xn, n_embd, mut qd, mut q16, mut bs16)
+        for i in 0..n_embd { eout[i] = 0.0f32 }
+        let gate_exps_ti: u64 = gid(ids, il, ROLE_GATE_EXPS)
+        let up_exps_ti: u64 = gid(ids, il, ROLE_UP_EXPS)
+        let down_exps_ti: u64 = gid(ids, il, ROLE_DOWN_EXPS)
+        let gu_expert_bytes: u64 = n_ff * (n_embd / 256u64) * 84u64
+        let dn_expert_bytes: u64 = n_embd * ffn_q3_blocks * 110u64
+        for kk in 0..n_used {
+            let e: u64 = sel[kk]
+            let g_abs: u64 = m.tabs[gate_exps_ti] + e * gu_expert_bytes
+            let u_abs: u64 = m.tabs[up_exps_ti] + e * gu_expert_bytes
+            bl.kern.matvec_q2_k(all, g_abs, n_ff, n_embd / 256u64, q16, qd, bs16, mut egate)
+            bl.kern.matvec_q2_k(all, u_abs, n_ff, n_embd / 256u64, q16, qd, bs16, mut eup)
+            for i in 0..n_ff { egate[i] = silu(egate[i]) * eup[i] }
+            bl.kern.quant_q8_k(egate, n_ff, mut hd, mut h16, mut hbs)
+            let d_abs: u64 = m.tabs[down_exps_ti] + e * dn_expert_bytes
+            if trace {
+                let key: u64 = il * 1000u64 + e
+                std.sys.Stdio.eprintln("$key $g_abs $u_abs $d_abs")
+            }
+            bl.kern.matvec_q3_k(all, d_abs, n_embd, n_ff / 256u64, h16, hd, hbs, mut eout)
+            // accumulate eout * wt directly into x after residual scale
+            for i in 0..n_embd {
+                x[i] = x[i] + eout[i] * wts[kk] * res_scale
+            }
+        }
+    }
+    let _ = ffn_q2_blocks
+    rms_norm_into(all, m.tabs[out_norm_ti], eps, x, n_embd, mut xn)
+    bl.kern.quant_q8_k(xn, n_embd, mut qd, mut q16, mut bs16)
+    bl.kern.matvec_q6_k(all, m.tabs[tok_ti], n_vocab, n_embd / 256u64, q16, qd, bs16, mut logits)
+    if logit_scale != 0.0f32 {
+        let inv: f32 = 1.0f32 / logit_scale
+        for i in 0..n_vocab { logits[i] *= inv }
+    }
+}
+
+fn err(msg: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("engine: $msg")
+    1u8
+}
+
+fn tensor_or_none(m: bl.model.Model, all: [u8], name: str) -> u64 {
+    match bl.model.find_tensor(m, all, name) {
+        .Some(ti) => ti,
+        .None => NONE_ID,
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args: Vec<str> = std.os.args()
+    if args.len() < 3u64 || args.len() > 4u64 {
+        std.sys.Stdio.eprintln("usage: engine MODEL PROMPT_IDS N_GEN [TRACE]")
+        return 2u8
+    }
+    let model_path: str = args[0]
+    let ids_arg: str = args[1]
+    let n_gen: u64 = std.num.parse_u64(args[2]) ?? 0u64
+    let trace: bool = args.len() == 4u64
+    if n_gen == 0u64 || n_gen > 64u64 { return err("N_GEN must be 1..64") }
+    let prompt: Vec<u64> = Vec.with_capacity<u64>(16u64)
+    let parts: Vec<str> = ids_arg.split(",")
+    for p in parts {
+        let v: u64 = std.num.parse_u64(p) ?? 0u64
+        prompt.push(v)
+    }
+    if prompt.len() == 0u64 { return err("empty PROMPT_IDS") }
+    let map_opt: Option<std.ReadMap> = try {
+        .Some(std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(model_path))?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let map: std.ReadMap = match move map_opt {
+        .Some(v) => move v,
+        .None => return err("cannot map model file"),
+    }
+    defer {
+        let _ = try { std.ReadMap.close(move map)?; true } catch { std.os.Errno { .. } => false }
+        ()
+    }
+    let all: [u8] = std.ReadMap.view_of(map)
+    let model_opt = bl.model.parse_model(all)
+    let m: bl.model.Model = match model_opt {
+        .Some(v) => v,
+        .None => return err("bad GGUF metadata/tensor table"),
+    }
+    let arch: u64 = bl.model.num(m, bl.model.N_ARCH)
+    let n_layer: u64 = bl.model.num(m, bl.model.N_LAYER)
+    let n_embd: u64 = bl.model.num(m, bl.model.N_EMBD)
+    let n_head: u64 = bl.model.num(m, bl.model.N_HEAD)
+    let n_head_kv: u64 = bl.model.num(m, bl.model.N_HEAD_KV)
+    let head_dim: u64 = bl.model.num(m, bl.model.N_KEY_LEN)
+    let n_vocab: u64 = bl.model.num(m, bl.model.N_VOCAB)
+    let theta: f32 = bl.model.fval(m, bl.model.F_ROPE_THETA)
+    let eps: f32 = bl.model.fval(m, bl.model.F_EPS)
+    let kv_dim: u64 = n_head_kv * head_dim
+    let max_seq: u64 = prompt.len() + n_gen + 4u64
+    if max_seq > MAX_SEQ {
+        return err("sequence too long for this build (max 128)")
+    }
+    if arch != bl.model.ARCH_QWEN3 && arch != bl.model.ARCH_GRANITEMOE {
+        return err("unsupported architecture")
+    }
+    // Build layer tensor id table.
+    let ids: Vec<u64> = Vec.with_capacity<u64>(n_layer * ROLE_N)
+    for il in 0..n_layer {
+        for role in 0..ROLE_N { ids.push(NONE_ID) }
+        let base: u64 = il * ROLE_N
+        ids[base + ROLE_ATTN_NORM] = tensor_or_none(m, all, "blk.$il.attn_norm.weight")
+        ids[base + ROLE_FFN_NORM] = tensor_or_none(m, all, "blk.$il.ffn_norm.weight")
+        ids[base + ROLE_Q] = tensor_or_none(m, all, "blk.$il.attn_q.weight")
+        ids[base + ROLE_K] = tensor_or_none(m, all, "blk.$il.attn_k.weight")
+        ids[base + ROLE_V] = tensor_or_none(m, all, "blk.$il.attn_v.weight")
+        ids[base + ROLE_O] = tensor_or_none(m, all, "blk.$il.attn_output.weight")
+        ids[base + ROLE_Q_NORM] = tensor_or_none(m, all, "blk.$il.attn_q_norm.weight")
+        ids[base + ROLE_K_NORM] = tensor_or_none(m, all, "blk.$il.attn_k_norm.weight")
+        ids[base + ROLE_GATE] = tensor_or_none(m, all, "blk.$il.ffn_gate.weight")
+        ids[base + ROLE_UP] = tensor_or_none(m, all, "blk.$il.ffn_up.weight")
+        ids[base + ROLE_DOWN] = tensor_or_none(m, all, "blk.$il.ffn_down.weight")
+        ids[base + ROLE_GATE_INP] = tensor_or_none(m, all, "blk.$il.ffn_gate_inp.weight")
+        ids[base + ROLE_GATE_EXPS] = tensor_or_none(m, all, "blk.$il.ffn_gate_exps.weight")
+        ids[base + ROLE_UP_EXPS] = tensor_or_none(m, all, "blk.$il.ffn_up_exps.weight")
+        ids[base + ROLE_DOWN_EXPS] = tensor_or_none(m, all, "blk.$il.ffn_down_exps.weight")
+    }
+    let tok_ti: u64 = tensor_or_none(m, all, "token_embd.weight")
+    let out_norm_ti: u64 = tensor_or_none(m, all, "output_norm.weight")
+    if tok_ti == NONE_ID || out_norm_ti == NONE_ID {
+        return err("missing token_embd.weight or output_norm.weight")
+    }
+    let kv_elems: u64 = n_layer * 2u64 * max_seq * kv_dim
+    let kv_vec: Vec<f32> = Vec.filled<f32>(kv_elems, 0.0f32)
+    let logits_vec: Vec<f32> = Vec.filled<f32>(n_vocab, 0.0f32)
+
+    let info: str = "model: $model_path\n"
+    info.push("arch: ")
+    if arch == bl.model.ARCH_QWEN3 { info.push("qwen3") } else { info.push("granitemoe") }
+    info.push(" layers: "); info.push_u64(n_layer)
+    info.push(" embd: "); info.push_u64(n_embd)
+    info.push(" heads: "); info.push_u64(n_head)
+    info.push(" kv_heads: "); info.push_u64(n_head_kv)
+    info.push(" head_dim: "); info.push_u64(head_dim)
+    info.push(" ctx: "); info.push_u64(bl.model.num(m, bl.model.N_CTX))
+    info.push(" rope_theta: $theta")
+    info.push(" eps: $eps")
+    info.push(" vocab: "); info.push_u64(n_vocab)
+    info.push(" vocab_tokens: "); info.push_u64(bl.model.num(m, bl.model.N_VOCAB_COUNT))
+    info.push(" merges: "); info.push_u64(bl.model.num(m, bl.model.N_MERGES_COUNT))
+    info.push(" experts: "); info.push_u64(bl.model.num(m, bl.model.N_EXPERTS))
+    info.push(" used: "); info.push_u64(bl.model.num(m, bl.model.N_EXPERT_USED))
+    info.push(" tensors: "); info.push_u64(bl.model.num(m, bl.model.N_TENSOR_COUNT))
+    info.push(" tok_type_count: "); info.push_u64(bl.model.num(m, bl.model.N_TOK_TYPE_COUNT))
+    info.push("\nprompt_ids: $ids_arg n_gen: $n_gen\n")
+    try { std.sys.Stdio.write_out(info)? } catch { std.sys.IoError { .. } => return err("stdout write failed") }
+
+    let gen_ids: Vec<u64> = Vec.with_capacity<u64>(n_gen)
+    let t_pre0: u64 = std.perf.now_ns()
+    let kvs: [f32] = kv_vec.slice_mut(0u64, kv_elems)
+    let lg: [f32] = logits_vec.slice_mut(0u64, n_vocab)
+    for pi in 0..prompt.len() {
+        if arch == bl.model.ARCH_QWEN3 {
+            forward_qwen3(m, all, ids, tok_ti, out_norm_ti, prompt[pi], pi, max_seq, mut kvs, mut lg)
+        } else {
+            forward_granitemoe(m, all, ids, tok_ti, out_norm_ti, prompt[pi], pi, max_seq, mut kvs, mut lg, trace)
+        }
+    }
+    let t_pre1: u64 = std.perf.now_ns()
+    let prompt_ns: u64 = t_pre1 - t_pre0
+    let pos0: u64 = prompt.len()
+    let n_dec: u64 = if n_gen > 1u64 { n_gen - 1u64 } else { 0u64 }
+    let dec0: u64 = std.perf.now_ns()
+    for gi in 0..n_gen {
+        let best: u64 = 0u64
+        let bv: f32 = lg[0u64]
+        for i in 1..n_vocab {
+            let v: f32 = lg[i]
+            if v > bv {
+                bv = v
+                best = i
+            }
+        }
+        gen_ids.push(best)
+        if gi + 1u64 < n_gen {
+            let pos: u64 = pos0 + gi
+            if arch == bl.model.ARCH_QWEN3 {
+                forward_qwen3(m, all, ids, tok_ti, out_norm_ti, best, pos, max_seq, mut kvs, mut lg)
+            } else {
+                forward_granitemoe(m, all, ids, tok_ti, out_norm_ti, best, pos, max_seq, mut kvs, mut lg, trace)
+            }
+        }
+    }
+    let dec1: u64 = std.perf.now_ns()
+    let dec_ns: u64 = dec1 - dec0
+    let out: str = "gen_ids: "
+    for gi in 0..gen_ids.len() {
+        if gi > 0u64 { out.push(",") }
+        out.push_u64(gen_ids[gi])
+    }
+    out.push("\n")
+    let p_ms: f64 = prompt_ns.to_f64() / 1_000_000.0f64
+    let d_ms: f64 = dec_ns.to_f64() / 1_000_000.0f64
+    let p_tps: f64 = prompt.len().to_f64() / (prompt_ns.to_f64() / 1_000_000_000.0f64)
+    let d_tps: f64 = n_dec.to_f64() / (dec_ns.to_f64() / 1_000_000_000.0f64)
+    out.push("prompt_tokens: "); out.push_u64(prompt.len())
+    out.push(" prompt_ms: "); out.push("$p_ms")
+    out.push(" prompt_tps: "); out.push("$p_tps")
+    out.push("\ndecode_tokens: "); out.push_u64(n_dec)
+    out.push(" decode_ms: "); out.push("$d_ms")
+    out.push(" decode_tps: "); out.push("$d_tps")
+    out.push("\n")
+    try {
+        std.sys.Stdio.write_out(out)?
+        0u8
+    } catch {
+        std.sys.IoError { .. } => err("stdout write failed"),
+    }
+}

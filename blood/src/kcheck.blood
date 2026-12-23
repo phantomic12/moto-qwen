@@ -1,0 +1,101 @@
+/// Kernel check: reads a f32 activation vector and llama.cpp reference output
+/// for one quantized tensor slice, runs the Blood quantizer + matvec, and
+/// reports the error.
+///
+/// Usage: kcheck q4_0|q4_1|q2_k|q3_k|q6_k MODEL ABS_OFFSET ROWS COLS XFILE YFILE
+namespace bl.kcheck
+
+const MAX_COLS: u64 = 6144u64
+const MAX_ROWS: u64 = 4096u64
+
+fn err(msg: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("kcheck: $msg")
+    1u8
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args: Vec<str> = std.os.args()
+    if args.len() != 7u64 {
+        std.sys.Stdio.eprintln("usage: kcheck KIND MODEL ABS ROWS COLS XFILE YFILE")
+        return 2u8
+    }
+    let kind: str = args[0]
+    let model: str = args[1]
+    let abs_off: u64 = std.num.parse_u64(args[2]) ?? 0u64
+    let rows: u64 = std.num.parse_u64(args[3]) ?? 0u64
+    let cols: u64 = std.num.parse_u64(args[4]) ?? 0u64
+    let xpath: str = args[5]
+    let ypath: str = args[6]
+    if rows == 0u64 || rows > MAX_ROWS || cols == 0u64 || cols > MAX_COLS { return err("bad rows/cols") }
+    let map_opt: Option<std.ReadMap> = try {
+        .Some(std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(model))?)
+    } catch { std.sys.IoError { .. } => .None }
+    let map: std.ReadMap = match move map_opt {
+        .Some(v) => move v,
+        .None => return err("cannot map model"),
+    }
+    defer {
+        let _ = try { std.ReadMap.close(move map)?; true } catch { std.os.Errno { .. } => false }
+        ()
+    }
+    let all: [u8] = std.ReadMap.view_of(map)
+    let xb_opt: Option<Vec<u8>> = try {
+        .Some(std.sys.Fs.read_os(std.path.OsPath.from_str(xpath))?)
+    } catch { std.sys.IoError { .. } => .None }
+    let xb_vec: Vec<u8> = match move xb_opt {
+        .Some(v) => move v,
+        .None => return err("cannot read x file"),
+    }
+    let xb: [u8] = xb_vec.view_of()
+    if xb.len() != cols * 4u64 { return err("x file size mismatch") }
+    let yb_opt: Option<Vec<u8>> = try {
+        .Some(std.sys.Fs.read_os(std.path.OsPath.from_str(ypath))?)
+    } catch { std.sys.IoError { .. } => .None }
+    let yb_vec: Vec<u8> = match move yb_opt {
+        .Some(v) => move v,
+        .None => return err("cannot read y file"),
+    }
+    let yb: [u8] = yb_vec.view_of()
+    if yb.len() != rows * 4u64 { return err("y file size mismatch") }
+    let x: [f32; 6144] = [0.0f32; 6144]
+    for i in 0..cols { x[i] = std.f32.from_bits(std.bytes.load_u32_le(xb, i * 4u64)) }
+    let y: [f32; 4096] = [0.0f32; 4096]
+    let q16: [i16; 6144] = [0i16; 6144]
+    let qd: [f32; 256] = [0.0f32; 256]
+    let qsx: [f32; 256] = [0.0f32; 256]
+    let bs16: [i16; 400] = [0i16; 400]
+    if kind == "q4_0" {
+        bl.kern.quant_q8_0(x, cols, mut qd, mut q16)
+        bl.kern.matvec_q4_0(all, abs_off, rows, cols / 32u64, q16, qd, mut y)
+    } else if kind == "q4_1" {
+        bl.kern.quant_q8_1(x, cols, mut qd, mut qsx, mut q16)
+        bl.kern.matvec_q4_1(all, abs_off, rows, cols / 32u64, q16, qd, qsx, mut y)
+    } else if kind == "q2_k" {
+        bl.kern.quant_q8_k(x, cols, mut qd, mut q16, mut bs16)
+        bl.kern.matvec_q2_k(all, abs_off, rows, cols / 256u64, q16, qd, bs16, mut y)
+    } else if kind == "q3_k" {
+        bl.kern.quant_q8_k(x, cols, mut qd, mut q16, mut bs16)
+        bl.kern.matvec_q3_k(all, abs_off, rows, cols / 256u64, q16, qd, bs16, mut y)
+    } else if kind == "q6_k" {
+        bl.kern.quant_q8_k(x, cols, mut qd, mut q16, mut bs16)
+        bl.kern.matvec_q6_k(all, abs_off, rows, cols / 256u64, q16, qd, bs16, mut y)
+    } else {
+        return err("kind must be q4_0 q4_1 q2_k q3_k q6_k")
+    }
+    let max_err: f32 = 0.0f32
+    let sq_err: f64 = 0.0f64
+    let sq_ref: f64 = 0.0f64
+    for r in 0..rows {
+        let rv: f32 = std.f32.from_bits(std.bytes.load_u32_le(yb, r * 4u64))
+        let dv: f32 = std.f32.abs(y[r] - rv)
+        if dv > max_err { max_err = dv }
+        sq_err += dv.to_f64() * dv.to_f64()
+        sq_ref += rv.to_f64() * rv.to_f64()
+    }
+    let rms: f64 = (sq_err / (sq_ref + 1e-30f64)).sqrt()
+    let ref0: f32 = std.f32.from_bits(std.bytes.load_u32_le(yb, 0u64))
+    let out: str = "kind: $kind rows: $rows cols: $cols\n"
+    out.push("y0: ${y[0]} ref0: $ref0\n")
+    out.push("max_abs_err: $max_err rms_rel: $rms\n")
+    try { std.sys.Stdio.write_out(out)?; 0u8 } catch { std.sys.IoError { .. } => err("stdout write failed") }
+}

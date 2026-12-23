@@ -10,6 +10,12 @@ Small programs that test the safe Blood API on the Fedora box
 5. `pread_test`: parallel `pread` with the safe API (`Fs.read_at`, `std.tasks`).
 6. `pread_direct`: parallel `pread` with `O_DIRECT`, aligned buffers, FFI and
    `std.Unsafe`.
+7. `engine`: full GGUF forward pass (dense Qwen3 and Granite MoE), greedy
+   decode of 32 tokens, timing, optional expert trace.
+8. `kcheck` + `ref/kern_ref.c`: Blood quant matvec kernels checked against
+   llama.cpp on the same input bytes and weight slice.
+9. `pager`: replay the Granite expert trace through FFI `O_DIRECT` with an
+   LFU cache (2.5 GiB budget in the measured run).
 
 The reference programs under `ref/` use llama.cpp's own code for comparison.
 
@@ -74,10 +80,18 @@ blood/
   src/iq1s_bench.blood       bl.iq1sbench.main (variants + breakdown)
   src/quant_matvec.blood     bl.quant.main (q4k / q6k)
   src/ptest.blood            bl.ptest.main  (safe parallel pread)
+  src/model.blood            GGUF loader, metadata, tokenizer, tensor table
+  src/kern.blood             quantizers and Q4_0/Q4_1/Q2_K/Q3_K/Q6_K/F32 kernels
+  src/engine.blood           bl.engine.main (dense + MoE forward, greedy decode)
+  src/kcheck.blood           kernel comparison runner
   direct/package.blood       package "bld", entry bld.direct.main, ffi symbols
   direct/src/pread_direct.blood  bld.direct.main (O_DIRECT + std.Unsafe)
+  pager/package.blood        package "blp", entry blp.pager.main, ffi symbols
+  pager/src/pager.blood      blp.pager.main (O_DIRECT + LFU expert cache)
   ref/iq1s_ref.c             llama.cpp IQ1_S kernel harness
   ref/quant_ref.c            llama.cpp Q4_K / Q6_K kernel harness
+  ref/kern_ref.c             llama.cpp Q4_0/Q4_1/Q2_K/Q3_K kernel harness
+  ref/llama_run.cpp          llama.cpp reference decode/timing harness
   ref/llama_gguf_info.cpp    llama.cpp GGUF dump harness
 ```
 
@@ -97,7 +111,10 @@ $B build bl.ptest.main -o bin/pread_test
 $B build bl.iq1s.main -o bin/iq1s_matvec
 $B build bl.iq1sbench.main --release -o bin/iq1s_bench
 $B build bl.quant.main --release -o bin/quant_matvec
+$B build bl.engine.main --release -o bin/engine
+$B build bl.kcheck.main --release -o bin/kcheck
 (cd direct && $B build -o ../bin/pread_direct)
+(cd pager && $B build --release -o ../bin/pager)
 ```
 
 The checker prints `ok: check` for the workspace. Builds print `ok: built`.
@@ -123,6 +140,15 @@ clang++ -O2 -I /home/yoav/blood/llama.cpp/ggml/include \
   -L /home/yoav/blood/llama-build/bin -lggml-base -lggml-cpu \
   -lm -lpthread -ldl \
   -Wl,-rpath,/home/yoav/blood/llama-build/bin -o bin/llama_gguf_info
+clang -O2 -I /home/yoav/blood/llama.cpp/ggml/include ref/kern_ref.c \
+  -L /home/yoav/blood/llama-build/bin -lggml-cpu -lggml-base \
+  -lm -lpthread -ldl \
+  -Wl,-rpath,/home/yoav/blood/llama-build/bin -o bin/kern_ref
+clang++ -O2 -std=c++17 -I /home/yoav/blood/llama.cpp/include \
+  -I /home/yoav/blood/llama.cpp/ggml/include ref/llama_run.cpp \
+  -L /home/yoav/blood/llama-cli-build/bin -lllama -lggml -lggml-base -lggml-cpu \
+  -lm -lpthread -ldl \
+  -Wl,-rpath,/home/yoav/blood/llama-cli-build/bin -o bin/llama_run
 ```
 
 `iq1s_ref` calls `ggml_cpu_init()` before the kernels. Without it the FP16
@@ -203,8 +229,56 @@ reads its share of blocks with `pread`. `pread_test` uses
 `std.sys.Fs.read_at(fd, at, len, mut Bytes)`; `pread_direct` uses libc `open`,
 `posix_memalign`, `pread` and `free` through FFI.
 
+### Engine (dense Qwen3 and Granite MoE)
+
+Prompt ids are passed directly so the engine tests the forward path without a
+BPE tokenizer. `N_GEN` is the total number of generated tokens; the first
+comes from the prompt prefill logits.
+
+```sh
+M3=/home/yoav/models/Qwen3-1.7B-Q4_0.gguf
+MG=/home/yoav/models/granite-moe-q2k.gguf
+./bin/engine $M3 785,6722,315,9625,374 32
+./bin/engine $MG 1318,18926,432,45600,438 32
+```
+
+Reference llama.cpp runs on the same prompt, model and 1 thread:
+
+```sh
+./bin/llama_run $M3 "The capital of France is" 32 1
+./bin/llama_run $MG "The capital of France is" 32 1
+```
+
+Both engine runs match llama.cpp for all 32 greedy token ids. The measured
+speeds (1 thread) are in `docs/blood-engine.md` section 10.
+
+Kernel check example (arguments: kind MODEL ABS_OFFSET ROWS COLS XFILE YFILE):
+
+```sh
+./bin/kern_ref q4_0 $M3 261212736 64 2048 data/x.bin data/y.bin
+./bin/kcheck q4_0 $M3 261212736 64 2048 data/x.bin data/y.bin
+```
+
+### Pager trace replay
+
+Generate the Granite expert trace (4 numbers per access: key and gate/up/down
+absolute file offsets) and replay it through the O_DIRECT + LFU pager. The
+requested cache is 2.5 GiB; the slot layout uses 3091 slots.
+
+```sh
+./bin/engine $MG 1318,18926,432,45600,438 32 TRACE >/dev/null 2>data/trace_granite_32.txt
+./bin/pager $MG data/trace_granite_32.txt 2684354560
+# cold run: drop the file from page cache first
+python3 -c 'import os; fd=os.open("/home/yoav/models/granite-moe-q2k.gguf", os.O_RDONLY); os.posix_fadvise(fd,0,0,os.POSIX_FADV_DONTNEED); os.close(fd)'
+./bin/pager $MG data/trace_granite_32.txt 2684354560
+```
+
+The measured hit rate and cold/warm read throughput are in
+`docs/blood-engine.md` section 10.
+
 ### Measurements
 
 All numbers are from the Fedora box above. See `docs/blood-engine.md`,
 section "9. Measured results (Blood v0.0.19-dev, Fedora)", for the full
-tables and the safe-API gap list.
+tables and the safe-API gap list, and section 10 for the Step 2 engine and
+pager results.

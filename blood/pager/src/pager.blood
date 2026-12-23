@@ -1,0 +1,284 @@
+/// Expert pager demo: replay a router trace, read each missed expert's
+/// gate/up/down blocks from the model through libc O_DIRECT (FFI), and keep
+/// the most frequently used experts in a fixed-size LFU cache.
+///
+/// Usage: pager MODEL TRACE_FILE CACHE_BYTES
+///
+/// TRACE_FILE lines hold four decimal numbers per expert access:
+///   key gate_abs_offset up_abs_offset down_abs_offset
+/// The engine writes these lines with its optional TRACE argument.
+namespace blp.pager
+
+/// Linux x86_64: O_RDONLY=0, O_DIRECT=0o40000, O_CLOEXEC=0o2000000.
+const OPEN_FLAGS: i32 = 0x84000
+const PAGE: u64 = 4096u64
+/// Granite MoE expert payload, padded to whole 4 KiB pages per span.
+/// gate: 258048 B (63 pages), up: 258048 B (63 pages), down: 337920 B (82.5 pages).
+const GATE_BYTES: u64 = 258048u64
+const UP_BYTES: u64 = 258048u64
+const DOWN_BYTES: u64 = 337920u64
+const GATE_PAGES: u64 = 64u64
+const UP_PAGES: u64 = 64u64
+const DOWN_PAGES: u64 = 84u64
+const SLOT_BYTES: u64 = (GATE_PAGES + UP_PAGES + DOWN_PAGES) * PAGE
+
+shareable extern service DirectSys {
+    fn open(path: std.ffi.CStr, flags: i32, mode: i32) -> i32 = "open";
+    fn close(fd: i32) -> i32 = "close";
+    fn pread(fd: i32, buf: std.ffi.MutPtr<u8>, count: std.ffi.CSize, offset: i64) -> i64 = "pread";
+    fn alloc_aligned(mut out: Option<std.ffi.Ptr<u8>>, align: std.ffi.CSize, size: std.ffi.CSize) -> i32 = "posix_memalign";
+    fn release(p: std.ffi.Ptr<u8>) = "free";
+}
+
+fn err_line(msg: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("pager: $msg")
+    1u8
+}
+
+fn parse_u64s(all: [u8]) -> Vec<u64> {
+    let nums: Vec<u64> = Vec.with_capacity<u64>(1024u64)
+    let i: u64 = 0u64
+    let n: u64 = all.len()
+    while i < n {
+        let c: u8 = all[i]
+        if c >= 48u8 && c <= 57u8 {
+            let v: u64 = 0u64
+            while i < n {
+                let d: u8 = all[i]
+                if d < 48u8 || d > 57u8 { break }
+                v = v * 10u64 + (d - 48u8).to_u64()
+                i += 1u64
+            }
+            nums.push(v)
+        } else {
+            i += 1u64
+        }
+    }
+    nums
+}
+
+fn align_down(x: u64) -> u64 {
+    (x / PAGE) * PAGE
+}
+
+/// Reads one expert span with O_DIRECT into `dst`, aligned down to a 4 KiB
+/// page boundary. Returns (bytes_read, errors, read_ns).
+fn read_span(fd: i32, dst: std.ffi.MutPtr<u8>, off: u64, span: u64, file_size: u64)
+    -> (u64, u64, u64) needs { DirectSys, std.Unsafe } {
+    let a_off: u64 = align_down(off)
+    let need: u64 = (off - a_off) + span
+    let len: u64 = ((need + PAGE - 1u64) / PAGE) * PAGE
+    if a_off + len > file_size {
+        let rem: u64 = file_size - a_off
+        len = (rem / PAGE) * PAGE
+    }
+    if len == 0u64 { return (0u64, 1u64, 0u64) }
+    let t0: u64 = std.perf.now_ns()
+    let n: i64 = DirectSys.pread(fd, dst, std.ffi.CSize.from_u64(len), a_off.to_i64())
+    let t1: u64 = std.perf.now_ns()
+    let ns: u64 = t1 - t0
+    if n == len.to_i64() {
+        (len, 0u64, ns)
+    } else {
+        (0u64, 1u64, ns)
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+  provide { std.Unsafe, DirectSys } {
+    let args: Vec<str> = std.os.args()
+    if args.len() != 3u64 {
+        std.sys.Stdio.eprintln("usage: pager MODEL TRACE_FILE CACHE_BYTES")
+        return 2u8
+    }
+    let model: str = args[0]
+    let trace_path: str = args[1]
+    let cache_bytes: u64 = std.num.parse_u64(args[2]) ?? 0u64
+    if cache_bytes < SLOT_BYTES { return err_line("CACHE_BYTES smaller than one expert slot") }
+    let nslots: u64 = cache_bytes / SLOT_BYTES
+    if nslots == 0u64 || nslots > 1_000_000u64 { return err_line("bad cache size") }
+
+    // Model file size (safe open) for EOF clamping.
+    let sfd_opt: Option<std.os.Fd> = try {
+        .Some(std.sys.Fs.open(model, std.sys.OpenHow.Read)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let sfd: std.os.Fd = match move sfd_opt {
+        .Some(v) => v,
+        .None => return err_line("cannot open model file"),
+    }
+    let size_opt: Option<u64> = try {
+        .Some(std.sys.Fs.size(sfd)?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let _ = try { std.sys.Fs.close(sfd)?; true } catch { std.sys.IoError { .. } => false }
+    let file_size: u64 = match size_opt {
+        .Some(v) => v,
+        .None => return err_line("cannot stat model file"),
+    }
+
+    // Map trace file (read-only, safe).
+    let tmap_opt: Option<std.ReadMap> = try {
+        .Some(std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(trace_path))?)
+    } catch {
+        std.sys.IoError { .. } => .None,
+    }
+    let tmap: std.ReadMap = match move tmap_opt {
+        .Some(v) => move v,
+        .None => return err_line("cannot map trace file"),
+    }
+    defer {
+        let _ = try { std.ReadMap.close(move tmap)?; true } catch { std.os.Errno { .. } => false }
+        ()
+    }
+    let tbytes: [u8] = std.ReadMap.view_of(tmap)
+    let nums: Vec<u64> = parse_u64s(tbytes)
+    if nums.len() == 0u64 || nums.len() % 4u64 != 0u64 {
+        return err_line("trace must hold 4 numbers per access")
+    }
+    let naccess: u64 = nums.len() / 4u64
+    let max_key: u64 = 0u64
+    let unique: u64 = 0u64
+    let seen: Vec<bool> = Vec.filled<bool>(40000u64, false)
+    for r in 0..naccess {
+        let k: u64 = nums[r * 4u64]
+        if k > max_key { max_key = k }
+        if k < 40000u64 && !seen[k] {
+            seen[k] = true
+            unique += 1u64
+        }
+    }
+
+    // Open model with O_DIRECT.
+    let dfd: i32 = provide { std.mem.Arena } {
+        let copt: Option<std.ffi.CStr> = try {
+            .Some(std.ffi.CStr.from_str(model)?)
+        } catch {
+            std.Malformed { .. } => .None,
+        }
+        match move copt {
+            .Some(cpath) => DirectSys.open(cpath, OPEN_FLAGS, 0i32),
+            .None => -1i32,
+        }
+    }
+    if dfd < 0i32 {
+        return err_line("open(O_DIRECT) failed")
+    }
+    defer {
+        let _ = DirectSys.close(dfd)
+        ()
+    }
+
+    // Allocate the cache region (raw, page aligned).
+    let out: Option<std.ffi.Ptr<u8>> = Option.None
+    let rc: i32 = DirectSys.alloc_aligned(mut out, std.ffi.CSize.from_u64(PAGE), std.ffi.CSize.from_u64(nslots * SLOT_BYTES))
+    if rc != 0i32 { return err_line("cache allocation failed") }
+    let cache_raw: std.ffi.Ptr<u8> = match move out {
+        .Some(v) => v,
+        .None => return err_line("cache allocation failed"),
+    }
+    let cache: std.ffi.MutPtr<u8> = std.ffi.MutPtr.from_raw<u8>(cache_raw.raw())
+    defer {
+        DirectSys.release(std.ffi.Ptr.from_raw<u8>(cache.raw()))
+        ()
+    }
+
+    let slot_keys: Vec<u64> = Vec.filled<u64>(nslots, std.u64.MAX)
+    let slot_freq: Vec<u64> = Vec.filled<u64>(nslots, 0u64)
+    let slot_of: Vec<i64> = Vec.filled<i64>(max_key + 1u64, -1i64)
+
+    let hits: u64 = 0u64
+    let misses: u64 = 0u64
+    let read_bytes: u64 = 0u64
+    let read_ns: u64 = 0u64
+    let read_errs: u64 = 0u64
+    let accesses: u64 = 0u64
+    let t0: u64 = std.perf.now_ns()
+    for r in 0..naccess {
+        let key: u64 = nums[r * 4u64]
+        let g_off: u64 = nums[r * 4u64 + 1u64]
+        let u_off: u64 = nums[r * 4u64 + 2u64]
+        let d_off: u64 = nums[r * 4u64 + 3u64]
+        let prev: i64 = slot_of[key]
+        let slot: u64 = 0u64
+        if prev >= 0i64 {
+            slot = prev.to_u64()
+            slot_freq[slot] += 1u64
+            hits += 1u64
+        } else {
+            misses += 1u64
+            // First free slot, else LFU victim (lowest frequency).
+            let free_i: i64 = -1i64
+            for s in 0..nslots {
+                if slot_keys[s] == std.u64.MAX {
+                    free_i = s.to_i64()
+                    break
+                }
+            }
+            if free_i >= 0i64 {
+                slot = free_i.to_u64()
+            } else {
+                let vs: u64 = 0u64
+                let vf: u64 = std.u64.MAX
+                for s in 0..nslots {
+                    if slot_freq[s] < vf {
+                        vf = slot_freq[s]
+                        vs = s
+                    }
+                }
+                slot = vs
+                let old_key: u64 = slot_keys[slot]
+                if old_key <= max_key { slot_of[old_key] = -1i64 }
+            }
+            slot_keys[slot] = key
+            slot_freq[slot] = 1u64
+            slot_of[key] = slot.to_i64()
+            let base: std.ffi.MutPtr<u8> = cache.byte_add(slot * SLOT_BYTES)
+            let (b1, e1, n1): (u64, u64, u64) = read_span(dfd, base, g_off, GATE_BYTES, file_size)
+            let (b2, e2, n2): (u64, u64, u64) = read_span(dfd, base.byte_add(GATE_PAGES * PAGE), u_off, UP_BYTES, file_size)
+            let (b3, e3, n3): (u64, u64, u64) = read_span(dfd, base.byte_add((GATE_PAGES + UP_PAGES) * PAGE), d_off, DOWN_BYTES, file_size)
+            read_bytes += b1 + b2 + b3
+            read_errs += e1 + e2 + e3
+            read_ns += n1 + n2 + n3
+        }
+        accesses += 1u64
+        if accesses % 1024u64 == 0u64 {
+            for s in 0..nslots {
+                slot_freq[s] = slot_freq[s] / 2u64
+            }
+        }
+    }
+    let t1: u64 = std.perf.now_ns()
+    let elapsed_ns: u64 = t1 - t0
+    let elapsed_ms: f64 = elapsed_ns.to_f64() / 1_000_000.0f64
+    let read_ms: f64 = read_ns.to_f64() / 1_000_000.0f64
+    let hit_rate: f64 = if accesses > 0u64 { hits.to_f64() / accesses.to_f64() } else { 0.0f64 }
+    let read_mbs: f64 = if read_ns > 0u64 { (read_bytes.to_f64() / 1_000_000.0f64) / (read_ns.to_f64() / 1_000_000_000.0f64) } else { 0.0f64 }
+    let replay_mbs: f64 = if elapsed_ns > 0u64 { (read_bytes.to_f64() / 1_000_000.0f64) / (elapsed_ns.to_f64() / 1_000_000_000.0f64) } else { 0.0f64 }
+
+    let out_s: str = "pager: ffi_o_direct_lfu\n"
+    out_s.push("model_bytes: "); out_s.push_u64(file_size); out_s.push("\n")
+    out_s.push("cache_bytes: "); out_s.push_u64(nslots * SLOT_BYTES); out_s.push("\n")
+    out_s.push("slot_bytes: "); out_s.push_u64(SLOT_BYTES); out_s.push("\n")
+    out_s.push("slots: "); out_s.push_u64(nslots); out_s.push("\n")
+    out_s.push("accesses: "); out_s.push_u64(accesses); out_s.push("\n")
+    out_s.push("unique_experts: "); out_s.push_u64(unique); out_s.push("\n")
+    out_s.push("hits: "); out_s.push_u64(hits); out_s.push("\n")
+    out_s.push("misses: "); out_s.push_u64(misses); out_s.push("\n")
+    out_s.push("hit_rate: "); out_s.push("$hit_rate"); out_s.push("\n")
+    out_s.push("read_bytes: "); out_s.push_u64(read_bytes); out_s.push("\n")
+    out_s.push("read_errors: "); out_s.push_u64(read_errs); out_s.push("\n")
+    out_s.push("read_ms: "); out_s.push("$read_ms"); out_s.push("\n")
+    out_s.push("read_mb_s: "); out_s.push("$read_mbs"); out_s.push("\n")
+    out_s.push("replay_ms: "); out_s.push("$elapsed_ms"); out_s.push("\n")
+    out_s.push("replay_mb_s: "); out_s.push("$replay_mbs"); out_s.push("\n")
+    try {
+        std.sys.Stdio.write_out(out_s)?
+        0u8
+    } catch {
+        std.sys.IoError { .. } => err_line("stdout write failed"),
+    }
+  }
+}

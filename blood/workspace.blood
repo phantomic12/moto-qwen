@@ -1,1 +1,1 @@
-Workspace { members: [".", "direct"] }
+Workspace { members: [".", "direct", "pager"] }

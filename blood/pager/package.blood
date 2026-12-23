@@ -1,0 +1,15 @@
+/// Local FFI package for the expert pager demo (O_DIRECT + LFU cache).
+Package {
+    name: "blp"
+    src: "src"
+    entry: "blp.pager.main"
+    ffi: Ffi {
+        symbols: [
+            "open",
+            "close",
+            "pread",
+            "posix_memalign",
+            "free",
+        ]
+    }
+}
