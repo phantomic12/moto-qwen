@@ -1,0 +1,421 @@
+# Boot straight into AI on the rtwo phone
+
+Research date: 2026-12-23. Scope: repo docs and the bootai README only. No phone
+command was sent. The phone was busy with benchmark tests in another chat.
+
+Target: Motorola Edge+ 2023 (`rtwo`, Snapdragon 8 Gen 2 / SM8550, Adreno 740,
+Hexagon v73, 7.13 GiB RAM, UFS 4.0), Android 16 build
+`W1TRS36H.56-13-1-5`, slot `_b`, bootloader unlocked, Magisk 31100 on the
+patched `init_boot`. The phone has **no screen** and is driven over adb
+(`tcpip 5555` on Wi-Fi) from the PC or the Fedora box. SIM is dead. Termux is
+kept as a backup shell. The model side already works:
+`/data/local/tmp/qwen4/bin/llama-server-pager` with Qwen4-35B-A3B UD-IQ1_S and
+the expert pager (`docs/qwen4-35b-phone.md`, `docs/tarkh.md`).
+
+The goal: the phone boots, starts the model and serves it. A laptop or a second
+phone on the same Wi-Fi or hotspot opens a chat page. It must work offline on an
+unstable network. A stronger agent can log in over the network to tune the
+device, with that access off by default.
+
+---
+
+## 1. What "boot straight into AI" means here, and why bootai does not map
+
+### 1.1 What bootai does
+
+`https://github.com/dcherrera/bootai` is an **x86-64 UEFI application**. It
+runs on bare metal in UEFI boot services, with no kernel and no OS. It does its
+own model forward pass, its own tokenizer, its own HTTP server, a hand-written
+TCP/IP stack, and drivers for Intel `iwn` Wi-Fi and `e1000e` Ethernet. It runs
+small Qwen2/Qwen3 models in Q8, and `PROD=1` boots straight into chat; `serve`
+adds an HTTP API and `bootai.local` mDNS.
+
+That path needs three things this phone does not give you:
+
+1. **A user-visible UEFI firmware with boot services and an app loader.** The
+   phone has no BIOS, no UEFI shell, and no way to run a `.efi` file. Its
+   bootloader chain is locked to signed/AVB-checked Android boot images. You
+   cannot point it at an arbitrary EFI binary.
+2. **An x86-64 CPU and PC hardware.** The phone is AArch64 with a Qualcomm
+   SoC. Even if an EFI loader existed, bootai's drivers do not exist for
+   Adreno, Hexagon, Qualcomm UFS, or the phone's Wi-Fi chip.
+3. **A boot environment with no kernel drivers.** The phone needs a Linux
+   kernel for UFS storage, Wi-Fi, power, thermal, and the CPU features the
+   pager uses (NEON dot products, `i8mm`). Those drivers are in the Android
+   kernel and its vendor modules.
+
+So "bootai on the phone" is not a port. The phone equivalent is "boot a minimal
+environment that brings up Wi-Fi and the model server with the least OS
+overhead", and that environment is still Linux-based.
+
+### 1.2 The real boot chain on this device
+
+In order, from power-on:
+
+1. **Qualcomm boot chain + Motorola bootloader (ABL).** Loads the boot
+   partition for the active slot (`_b`), checks `vbmeta` (AVB). The bootloader
+   is unlocked (`verifiedbootstate` orange), so unsigned images are accepted.
+2. **`boot.img`** holds the Linux kernel. The stock file is 100,663,296 bytes
+   and is build `-1-5` (`rescue/RESTORE-PLAN.md`).
+3. **`init_boot_b`** holds the generic ramdisk (first-stage `init`). The stock
+   image is 8,388,608 bytes. Magisk 31100 is patched into this image, which is
+   why root works this way (`rescue/init_boot-magisk-31100-1-5-avbfix.img`).
+4. **`vendor_boot.img`** holds the vendor ramdisk and kernel modules.
+5. **Kernel + first-stage init** mount the vendor/system parts from `super` and
+   start Android `init` in the second stage.
+6. **Android userspace**: `init.rc`, `zygote`, `system_server`, PackageManager,
+   SystemUI, launcher. Measured on this phone: about 30 s to adb, about 37 s to
+   `sys.boot_completed=1`, about 40-41 s to the home screen
+   (`rescue/debloat/REPORT.md`).
+
+The stock `super` partition holds system, vendor and product. `/data` is
+encrypted by Android (FBE). The 21.27 GB model and the pager binary live on
+`/data/local/tmp`, so any environment that wants the model must be able to
+mount and decrypt `/data`.
+
+---
+
+## 2. Options, worst to best
+
+### 2.1 Option b (worst): minimal Linux initramfs booted with `fastboot boot`
+
+**Idea:** put a small initramfs in a boot image, use `fastboot boot` on the
+existing rtwo kernel, and start only Wi-Fi + the model server.
+
+**What is missing:**
+
+- **Wi-Fi firmware and modules.** The SM8550 Wi-Fi is Qualcomm FastConnect.
+  Its kernel modules live in `vendor_boot`/`vendor_dlkm`, the firmware and
+  calibration live in `/vendor/firmware` and `/persist`, and userspace needs
+  `wpa_supplicant` (station) or `hostapd` (hotspot). A generic initramfs has
+  none of these. Extracting the exact matching modules and firmware for build
+  `-1-5` and making them load without Android's vendor init is the hard part.
+- **Encrypted `/data`.** The model is on the FBE-encrypted `/data`. A minimal
+  initramfs cannot mount it without Android's keymaster/fscrypt stack. You
+  would need to move the 21 GB model to an unencrypted partition, an external
+  drive, or rework the partition layout. That is a data-loss risk.
+- **No thermal/power management.** Android's thermal and power services are
+  not present. A long run of the 6 tok/s pager could overheat the phone with
+  no thermal shutoff.
+- **No adb and no UI.** With no screen, if the initramfs does not bring up
+  Wi-Fi or the USB gadget, the phone is unreachable until a forced reboot.
+  Diagnosis needs USB/UART.
+- **`fastboot boot` is unproven on this phone.** `AGENTS.md` records that the
+  bootloader USB path is fragile, and `fastboot boot` has never been tested
+  here. It may be rejected, and it is not a supported path in `rescue/`. It is
+  also temporary (no flash write), so a reboot returns to Android.
+
+**Can the rtwo kernel boot a generic initramfs?** In principle yes: the kernel
+accepts an initramfs in the boot ramdisk. In practice no one has built one for
+this phone, and the Wi-Fi + encrypted `/data` gaps are the blockers. This is a
+multi-week bring-up project with no guarantee.
+
+**Effort:** high (weeks). **Risk:** low to brick because `fastboot boot` writes
+nothing, but high risk of losing Wi-Fi on that boot and of wasted time. Not
+for v1.
+
+### 2.2 Option c (middle): stripped Android ROM, no launcher, no Google apps
+
+**Idea:** keep Android, but cut it to a headless node that boots into the
+server: no launcher, no Google apps/framework, minimal SystemUI, same boot
+script starts the server.
+
+**How close the current strip plan gets.** The repo already has this work in
+`rescue/debloat/REPORT.md` and its scripts:
+
+- 59 packages removed in two debloat batches, then 118 more in the personal
+  wipe (177 removed in total). Only Magisk and Termux remain as third-party
+  apps.
+- 20 more packages disabled per user in the round-2 trim
+  (`docs/qwen4-35b-phone.md` 11.8), including `com.google.android.gms`,
+  `com.google.android.setupwizard`, `com.google.android.as.oss`,
+  `com.motorola.securityhub`, and the OMA/carrier helpers.
+- Kept on purpose: launcher `com.motorola.launcher3`, SystemUI, Settings,
+  Phone, Dialer, Messaging, keyboard, WebView, network stack, Magisk, Termux.
+- Kept tuning: Magisk boot script `/data/adb/service.d/99-tuning.sh` sets
+  cpusets after `sys.boot_completed=1`. No system file was deleted; every
+  removal is per-user `pm uninstall --user 0`.
+- Measured result after trim: PSS about 2.00 GB, `MemAvailable` about 4.64 GB
+  (4.43 GiB), boot to home still about 40 s.
+
+So the current phone is already roughly **80-90% of the headless-node idea in
+software**: heavy apps and Google background services are gone or disabled by
+the plan already. What the plan does **not** do is remove Android itself:
+
+- The launcher, SystemUI, Settings and Android framework still run. Removing
+  the launcher moves the home to `FallbackHome` and can leave a blank/odd
+  state; `flash.sh` and `check.sh` also wait for the launcher window to focus
+  (`AGENTS.md`).
+- Removing GMS APKs from `system`/`product` and removing the launcher needs
+  edits to the read-only `super` partition (custom ROM/GSI build or a Magisk
+  overlay module), not `pm uninstall --user 0`. Motorola does not publish a
+  full source tree for build `-1-5`. A GSI may boot on this Treble device but
+  has unproven modem/thermal/camera behavior and needs a wipe.
+- It saves some RAM and boot time, but the Android framework + kernel still
+  take roughly 1-2 GB. It does not remove the overhead the same way an
+  initramfs would.
+
+**Effort:** medium to high (days to weeks for real ROM edits; a Magisk overlay
+that hides the launcher is a smaller day-scale experiment). **Risk:** medium
+to high (bootloop, data wipe, need full stock restore from Fedora, hard to
+debug with no screen). It also does not remove the need for the boot script.
+Not for v1, and not needed to prove the product.
+
+### 2.3 Option a (best for v1): current cleaned Android + model server at boot
+
+**Idea:** keep the proven Android 16 + Magisk setup as-is. Add a Magisk
+`service.d` boot script that starts `llama-server-pager` (and a tiny chat
+proxy) after boot, keeps the screen off, sets `oom_score_adj=-1000`, and
+starts Wi-Fi or the hotspot. The UI stays installed for recovery but is not
+used for daily operation.
+
+**Why this is the low-risk pick:**
+
+- The boot chain, Magisk root, Wi-Fi, adb, the pager binary, and the measured
+  6.0 tok/s settings all already work on this phone. No flash, no partition
+  change, no new image.
+- The whole change is text files in `/data/adb/service.d/` and
+  `/data/local/tmp/` and is reversible by deleting one file and rebooting.
+  `rescue/RESTORE-PLAN.md` and `rescue/flash.sh` cover recovery.
+- The existing debloat/trim work already gives about 3.7-4.6 GiB
+  `MemAvailable` at idle. The measured Qwen4 run at 2.5 GB cache + 512 ctx had
+  peak RSS 3,894 MiB and 0 LMK kills with `oom_score_adj=-1000`, which is the
+  design the app and pager scripts already use.
+- Boot time is about 40 s to the home screen; a boot script can start the
+  server right after `sys.boot_completed=1` without waiting for a launcher.
+
+**Honest limits:** Android still uses about 2 GB, so the expert cache stays at
+2.5 GB (the docs already show 3.5-4.0 GB cache is slower on this phone). The
+first request after boot still pays model page-in and prompt prefill (a 4k
+prompt was 12.9 tok/s, about 310 s per turn, `docs/qwen4-35b-phone.md`). The
+server start itself is fast because the model is lazy-mmaped, but
+boot-to-first-token has not been measured. Also, starting the Android hotspot
+from a root shell at boot is plausible (`cmd wifi start-softap`) but **not
+tested on this phone**; see section 3.
+
+**Effort:** 1-3 days. **Risk:** low.
+
+---
+
+## 3. Connectivity: how the laptop reaches the phone offline
+
+The server binds `0.0.0.0` and the app passes `--api-key`. Both network choices
+below are local only; no internet is needed.
+
+### 3.1 Phone hotspot (recommended for a pocket device)
+
+- Android's built-in Wi-Fi hotspot runs on the phone. The phone becomes the
+  gateway/DHCP server; the laptop joins that SSID.
+- With no internet upstream, the phone still hands out an IP and the laptop
+  reaches the phone at the hotspot gateway address. On Android the hotspot
+  subnet varies by version/device (commonly `192.168.43.1` or
+  `192.168.1.x`), so do not hard-code it.
+- **How the laptop finds the address:**
+  - Best: the laptop reads its own default gateway on the hotspot interface
+    (`ip route` on Linux, `ipconfig` on Windows). That gateway is the phone.
+    This needs no discovery protocol and works with no internet.
+  - Simple fallback: the boot script prints the phone's `wlan0`/hotspot IP to
+    a log and the page URL can be put in a QR/note. Android hotspot settings
+    also show connected devices.
+  - Avoid relying on mDNS/`phone.local`: Android does not run a general mDNS
+    responder by default, and hotspot clients may not resolve it.
+- **No internet:** DHCP from the phone is enough. The page is served locally,
+  with no CDN, no web fonts, no external requests.
+- **Caveats:** hotspot + 6 tok/s model is heavy on battery and heat; the
+  phone should be on power or charging. Starting/keeping the hotspot on at
+  boot must be tested on Android 16 (root shell `cmd wifi` or a saved hotspot
+  config).
+- **Bluetooth tethering:** already in Android (PAN). It is a second built-in
+  path and uses less power, but bandwidth is low (about 1-2 Mbit/s). Fine for
+  text chat, slow for a large first page or long streaming. Use as a fallback,
+  not v1 default.
+
+### 3.2 Laptop shares its hotspot instead (fixed lab setup)
+
+- The laptop runs the hotspot (Windows Mobile hotspot, Fedora `nmcli`/hostapd)
+  and the phone joins it as a Wi-Fi client. The laptop is the gateway.
+- Advantages: the laptop controls the subnet and can set a static lease for
+  the phone, so the phone address is stable and easy to discover; the laptop
+  can run its own mDNS or reverse proxy; the phone uses its saved Wi-Fi path
+  (already proven with `HOME_WIFI`).
+- Disadvantages: less portable. The phone must join the laptop's network, the
+  laptop must stay awake and hosting, and if the laptop sleeps the link drops.
+  The phone alone in a pocket cannot serve a second device without the laptop.
+- Both sides still talk over local Wi-Fi; "laptop hotspot" does not remove the
+  need for the phone's IP, it only makes it easier to fix.
+
+**Comparison:** phone hotspot is better for "portable AI device in a pocket";
+laptop hotspot is better for a desk/lab where the laptop is always on. It is
+worth supporting both in the boot script (prefer phone hotspot; if it cannot
+start at boot, join a saved network).
+
+---
+
+## 4. The chat page
+
+### 4.1 What the page needs
+
+- **One small static HTML file**: inline CSS and JS, no CDN, no external
+  fonts, no analytics. It must render with the internet off.
+- **Same-origin API proxy**: the page posts to `/api/chat` (or
+  `/v1/chat/completions`) on the phone. The proxy adds
+  `Authorization: Bearer <api-key>` before forwarding to
+  `http://127.0.0.1:8080`. That way the API key is never typed into a browser
+  and the page has no CORS problem.
+- **Simple request flow first**: non-streaming JSON, temperature 0, seed 1,
+  one request at a time (llama-server runs `-np 1`). Disable the Send button
+  while a reply is pending and show "thinking / prompt prefill can take
+  minutes".
+- **Load state**: show a clear message when the model server is still
+  starting or not reachable. The first prompt after boot is slow; do not set a
+  short fetch timeout.
+- **Nice to have, not v1**: SSE streaming tokens, chat history in
+  `localStorage`, model picker, stop button, copy/share. Mobile+desktop
+  responsive layout is enough.
+- **Exposure:** bind the proxy on the Wi-Fi interface (or `0.0.0.0`) on a
+  known port. The API key stays in the proxy config; keep the same key the
+  app already generates.
+
+### 4.2 App (v0.1.3) or a tiny standalone server?
+
+**The app cannot do this today.** v0.1.3 has a Chat tab, but it is a native
+Android screen that talks to `127.0.0.1` and runs inside the app process. It
+does not serve a web page. Adding an HTTP server to `ServerService` is
+possible, but it ties the web page to the Android app lifecycle, foreground
+service rules, the launcher, and app updates; and a stripped/headless setup
+would still need the app running.
+
+**A tiny standalone proxy in front of llama-server is better:**
+
+- It is independent of the Android UI and of app updates. The same binary
+  works in option a today and in option c or b later.
+- It can be started by the same Magisk boot script as `llama-server-pager`,
+  with its log and pid next to the server's.
+- It is small (a single static Go/C binary, or a short script under Termux)
+  with no third-party dependencies.
+- It can inject the API key and serve exactly one page, so the browser sees
+  one URL (`http://<phone-ip>:8000/`).
+
+**Zero-code alternative:** llama-server has a bundled web UI, but the app
+starts it with `--no-webui` (`app/README.md`). Removing that flag would give a
+web UI with no new code, but the UI is larger, it asks for the API key in the
+browser when auth is on, and it exposes more than the single chat page. Keep
+that as a debug fallback; ship the small proxy for v1.
+
+---
+
+## 5. The way in for a stronger agent
+
+Goal: a remote shell over the network for tuning, **off by default**, and able
+to stay shut.
+
+### 5.1 How it works with Magisk
+
+- Put a small SSH server for arm64 (Dropbear or an OpenSSH build) in
+  `/data/local/tmp/bootai/bin/` with its host key generated once.
+- Authorized keys live in `/data/adb/bootai/authorized_keys` (or a dedicated
+  user's `.ssh`), mode 600. **Key-only auth, no password.**
+- The Magisk `service.d` script checks one flag file, for example
+  `/data/adb/bootai/agent.enable`. If the flag is absent, the script exits and
+  **no listener starts**. That is the default state.
+- To turn it on over adb (already authorized from the PC/Fedora):
+  `adb shell su -c 'touch /data/adb/bootai/agent.enable'` then run the start
+  snippet. To turn it off: remove the flag and `pkill sshd`. After a reboot
+  with the flag gone, nothing listens.
+- Bind the server to the Wi-Fi/hotspot interface on a non-default port
+  (for example 2222), optionally add an `iptables`/`nft` rule that allows only
+  the laptop's address or the hotspot subnet, and log connects to
+  `/data/local/tmp/bootai/agent.log`.
+- The agent gets root (the same as Magisk `su`): it can edit the boot script,
+  change pager env/flags, read server logs, set `oom_score_adj`, tune cpusets
+  and thermal, and push new binaries to `/data/local/tmp`. Use `scp`/`sftp`
+  over the same SSH session.
+- **adb itself is also a control path.** The phone has `adb tcpip 5555` on
+  Wi-Fi, which listens on all interfaces once enabled. Treat it as part of the
+  same rule: keep USB adb as the safe local path, and turn `adb tcpip` off at
+  boot (`adb usb`) when not needed, or accept it as the existing agent path.
+
+### 5.2 With a stripped ROM (option c) or initramfs (option b)
+
+- **Stripped Android ROM:** Magisk still lives in `init_boot`, so the same
+  flag-file + `service.d` script works. There may be no app or launcher to
+  toggle it, so enable/disable over adb (USB or already-enabled Wi-Fi) or by
+  editing the flag over an existing session. If the ROM is a GSI without
+  Magisk, keep USB adb and add the SSH daemon to the system image instead;
+  then the toggle as a normal init service reading a flag file.
+- **Initramfs:** the init script starts `sshd` only if the flag file is
+  present in the initramfs or on a mounted partition. No UI exists, so the
+  same flag-file rule applies; the flag must be reachable without booting
+  Android (for example on a small unencrypted partition or in the boot
+  ramdisk).
+- **How it stays shut in all cases:** no daemon runs by default; key-only
+  auth; non-default port; optional single-client allowlist; the flag file is
+  the single on/off switch; removing the flag and rebooting leaves no
+  listener. Keep the model API key and the shell login separate: the API key
+  only protects the chat API, not the phone.
+
+---
+
+## 6. Speed to a first useful version, and what to cut
+
+### 6.1 Estimate
+
+On option a, with the phone free from the current test run:
+
+- **Day 1 - boot to server.** Write
+  `/data/adb/service.d/91-motoqwen-boot.sh`: wait for `sys.boot_completed=1`,
+  wait for Wi-Fi (or start the hotspot), set `oom_score_adj=-1000`, start
+  `llama-server-pager` with the measured settings and the app's API key,
+  restart on exit, log everything. Test 3 cold reboots: server answers on the
+  LAN, no LMK kills, temperature stable. (About 1 day.)
+- **Day 2 - chat page.** Tiny static HTML + proxy on a second port. Test from
+  the laptop over the phone hotspot with Wi-Fi and internet off. (About 1
+  day.)
+- **Day 3 - agent access + notes.** Flag-file SSH start/stop, one reboot with
+  flag off to prove no listener, one with flag on, short runbook. (Half a
+  day.)
+
+**v1 end state:** power on, wait about 40 s plus server start, laptop joins
+the phone hotspot, opens the page, chats. No flash, no ROM change.
+
+### 6.2 What to cut from v1
+
+- No initramfs and no custom ROM/GSI; no launcher or Google removal beyond
+  what the existing debloat plan already did.
+- No Bluetooth tethering (fallback only).
+- No token streaming, chat history, multi-session queue, or model picker.
+- No app changes; the app stays as a maintenance/debug UI over adb.
+- No hotspot auto-start requirement for the very first test: if
+  `cmd wifi start-softap` is not reliable at boot, test with the laptop
+  sharing its hotspot or with the hotspot toggled once, then automate.
+- No NPU/GPU work, no new pager patches, no custom boot logo/animation.
+- No remote SSH in the first demo: add it after the boot-to-chat loop is
+  stable, and leave it off.
+
+---
+
+## 7. Recommendation
+
+**v1: Option a.** Keep the current cleaned Android 16 + Magisk build. Add a
+Magisk boot script that starts `llama-server-pager` and a tiny one-page chat
+proxy, keeps the screen off, and connects over the phone's hotspot or a saved
+Wi-Fi. This uses only pieces already proven on this phone and can be removed
+by deleting files and rebooting.
+
+**Main risk:** boot-time networking and memory. Starting and keeping the
+Android hotspot from a root boot script is not yet tested on Android 16, and
+the model needs most of free RAM; if the hotspot does not come up headlessly
+or Android kills the server (LMK), the device is not reachable or not serving
+until fixed. Keep `oom_score_adj=-1000`, watch `MemAvailable` and thermal, and
+test several cold reboots before trusting it.
+
+**Laptop connection:** the laptop joins the phone's Wi-Fi hotspot (or the
+saved shared network), finds the phone's address as its own default gateway
+on that interface, and opens `http://<phone-ip>:8000/`. No internet is
+needed; the page and proxy are local.
+
+**The one decision that is Yoav's:** whether the phone should be the Wi-Fi
+hotspot (portable, laptop joins the phone, hotspot must start at boot) or the
+laptop/another device should share its hotspot (fixed lab address, laptop must
+stay on). This choice sets the boot script's network path and how the laptop
+finds the phone.
