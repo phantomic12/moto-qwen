@@ -1469,3 +1469,119 @@ has no `qemu-aarch64`. When the phone is free:
    `adb shell 'BLOOD_THREADS=8 /data/local/tmp/engine /data/local/tmp/<granite>.gguf 1318,18926,432,45600,438 32'`
    and the Qwen prompt `785,6722,315,9625,374 32`. Record `prompt_ms`, `prompt_tps`, `decode_ms`, `decode_tps`; check both 32-token id lists.
 4. For a lone kernel number, cross-compile a small bench that calls the same `matvec_q2_k_q8` / `matvec_q3_k_q8` (or `quant_matvec`) on the same saved q8 and weight slices and report real phone ns/matvec. Do not report QEMU results as arm64 hardware numbers.
+
+### Step 8: Granite combined block, Qwen3 Q4_0 gate/up, and phone check
+
+#### Granite combined block breakdown and fixes
+
+Temporary fine timers in `forward_granitemoe_batch` (5 prompt tokens, 8
+threads, profile build only) split the old 46.22 ms attention/router/norm/
+quant/other block into:
+
+| Part | ms | share of 140.40 ms prompt |
+|---|---:|---:|
+| router f32 matvec (`matvec_f32`) | 15.16 | 10.8% |
+| rope + KV f16 write | 11.79 | 8.4% |
+| q8_K quant: attn input | 4.30 | 3.1% |
+| q8_K quant: attn output `ao` | 3.39 | 2.4% |
+| q8_K quant: FFN input | 3.34 | 2.4% |
+| expert residual mix | 4.19 | 3.0% |
+| attention scores/softmax/values | 1.72 | 1.2% |
+| transposes | 0.84 | 0.6% |
+| FFN RMS norm | 0.76 | 0.5% |
+| router top-8/softmax | 0.22 | 0.2% |
+| O residual add | 0.18 | 0.1% |
+| expert setup/sort/copy | 0.07 | 0.1% |
+| embedding dequant | 0.03 | 0.0% |
+
+The largest part was the scalar f32 router matvec, not a quantized kernel.
+`matvec_f32` was a scalar loop using `std.bytes.load_u32_le` per element.
+It now loads weights with `f32x8.load(w, ...)` and activations with
+`f32x8.load_slice(x, ...)`, accumulates with `f32x8.fma`, and reduces once
+per row. Router time fell from 15.16 ms to 2.15 ms.
+
+The second part was rope: `rope_norm_at` recomputed `f64.pow`, `cos` and
+`sin` inside the head loop for every layer, head and token. Cos/sin tables
+are now built once per prompt token (and once per decode position) with the
+same `f64` math, and new `rope_norm_at_tab` / `rope_neox_at_tab` functions
+apply them to all heads. Rope + KV write fell from 11.79 ms to 0.87 ms.
+The redundant `q8_f[i] = q16_f[i].to_i8()` logits copies and duplicate
+`q8_f` declarations were removed; `quant_q8_k` already fills q8 directly.
+
+After these changes the same profile build (total 117.59 ms) measured:
+dense Q2_K 9.53 ms, dense Q3_K 14.22 ms, expert wall 67.37 ms (gate/up Q2_K
+30.92, down Q3_K 33.05, expert other 3.40), logits Q6_K 3.92 ms, and the
+old combined block is now 22.55 ms:
+
+| Part | ms |
+|---|---:|
+| q8_K quant: attn input 4.56, ao output 3.56, FFN input 3.33 | 11.45 |
+| expert residual mix | 4.41 |
+| router matvec | 2.15 |
+| attention | 1.53 |
+| rope + KV write | 0.87 |
+| transposes | 0.85 |
+| FFN RMS norm | 0.76 |
+| router top-8/softmax | 0.21 |
+| O residual add | 0.18 |
+| expert setup/sort/copy | 0.08 |
+| embedding dequant + remainder | 0.07 |
+
+So attention/router/norm/quant/other fell from 46.22 ms to 22.55 ms (-51%).
+The remaining q8_K quantizer passes (11.45 ms) are the largest piece of that
+block now.
+
+#### Qwen3 gate/up Q4_0
+
+The batched `gemm_q4_0` still chunks output rows by 8 rows (`chunk_len` 64
+floats), and it is called once for gate and once for up. Inside a row,
+`gemm_row_q4_0` reads each Q4_0 weight block once and applies it to all five
+prompt tokens; the weight block is not read once per token. The inner loop
+was compared with llama.cpp's AVX2 `ggml_vec_dot_q4_0_q8_0`:
+
+- llama.cpp keeps one `__m256` accumulator in a register, unpacks nibbles,
+  runs `maddubs_epi16` + `madd_epi16`, converts to float and FMAs the block
+  scale. Its batched path uses repacked `block_q4_0x8` 8x8 GEMM to share
+  activation vectors across eight rows.
+- Our old generic `gemm_row_q4_0` looped `for t in 0..n_tok` with array
+  `accv[t]` and `corr[t]`. The generated x86 code spilled and reloaded each
+  token accumulator to the stack on every block and checked token bounds
+  inside the block loop.
+- New `gemm_row_q4_0_5` is used when `n_tok == 5`. It pre-slices the five
+  token q8/qd/qsum views, keeps five scalar `f32x8` accumulators and five
+  scalar corrections in registers, unpacks each two-block weight pair once,
+  and runs five fixed `maddubs` + `madd` + `fma` updates per block with no
+  per-block accumulator spills. The generic path remains for other token
+  counts.
+
+Profile gate/up time fell from 93.51 ms to 54.65 ms (-41.5%). QKV, O and
+Q4_0 down also use `gemm_q4_0` and improved from 34.70/16.49/40.69 ms to
+20.84/10.00/24.01 ms; Q4_1 down stayed at 7.41 ms. Qwen other fell from
+41.53 ms to 25.93 ms from the shared rope table and removed logits copy.
+
+#### Final 8-thread timings
+
+Median of three runs after rebuilding the final engine with all 32 greedy
+tokens matching on both models:
+
+| Model | Prompt t/s | Prompt ms | Decode t/s | Decode ms |
+|---|---:|---:|---:|---:|
+| Granite MoE Q2_K | 41.88 | 119.40 | 35.36 | 876.58 |
+| Qwen3-1.7B Q4_0 | 31.77 | 157.37 | 17.91 | 1731.23 |
+
+Against the earlier llama.cpp T8 numbers in this doc (Granite 80.52 prompt /
+59.40 decode, Qwen3 64.39 prompt / 27.11 decode): Granite prompt 0.520x,
+decode 0.595x; Qwen3 prompt 0.493x, decode 0.661x. Granite prompt rose from
+36.03 to 41.88 t/s (+16%) and decode from 30.70 to 35.36 t/s (+15%);
+Qwen3 prompt rose from 20.28 to 31.77 t/s (+57%) and decode from 17.36 to
+17.91 t/s (+3%).
+
+#### Phone check
+
+Checked before building anything for arm64: `adb devices -l` showed
+`192.168.1.147:5555 device product:rtwo_gu model:motorola_edge_plus_2023
+device:rtwo transport_id:1`. `adb -s 192.168.1.147:5555 shell "ps -A | grep
+llama"` returned `root 6733 1 36488296 3545476 0 0 S
+llama-server-pager`. The phone is still busy with another test, so no
+matvec binary was pushed or run and no real arm64 timing was taken in this
+step. The phone timing steps remain in the Step 7 section.

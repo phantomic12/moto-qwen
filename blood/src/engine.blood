@@ -123,6 +123,21 @@ fn rope_norm_at(mut v: [f32], base0: u64, n_heads: u64, head_dim: u64, n_rot: u6
     }
 }
 
+fn rope_norm_at_tab(mut v: [f32], base0: u64, n_heads: u64, head_dim: u64, n_rot: u64, tab_off: u64, cs_tab: [f32], sn_tab: [f32]) {
+    let half: u64 = n_rot / 2u64
+    for h in 0..n_heads {
+        let base: u64 = base0 + h * head_dim
+        for j in 0..half {
+            let cs: f32 = cs_tab[tab_off + j]
+            let sn: f32 = sn_tab[tab_off + j]
+            let x0: f32 = v[base + 2u64 * j]
+            let x1: f32 = v[base + 2u64 * j + 1u64]
+            v[base + 2u64 * j] = x0 * cs - x1 * sn
+            v[base + 2u64 * j + 1u64] = x0 * sn + x1 * cs
+        }
+    }
+}
+
 fn silu(x: f32) -> f32 {
     x / (1.0f32 + std.f32.exp(-x))
 }
@@ -173,6 +188,19 @@ fn forward_qwen3(
     let gateup: [f32; 12288] = [0.0f32; 12288]
 
     bl.kern.dequant_row_q6k(all, m.tabs[tok_ti] + token_id * emb_blocks * 210u64, emb_blocks, mut x)
+    let rope_half: u64 = n_rot / 2u64
+    let rope_cs: [f32; 256] = [0.0f32; 256]
+    let rope_sn: [f32; 256] = [0.0f32; 256]
+    let rope_fb: f64 = theta.to_f64()
+    let rope_nf: f64 = n_rot.to_f64()
+    let rope_posf: f64 = pos.to_f64()
+    for j in 0..rope_half {
+        let expo: f64 = (2.0f64 * j.to_f64()) / rope_nf
+        let freq: f64 = 1.0f64 / std.f64.pow(rope_fb, expo)
+        let ang: f64 = rope_posf * freq
+        rope_cs[j] = std.f64.cos(ang).to_f32()
+        rope_sn[j] = std.f64.sin(ang).to_f32()
+    }
 
     for il in 0..n_layer {
         let an_ti: u64 = gid(ids, il, ROLE_ATTN_NORM)
@@ -191,8 +219,8 @@ fn forward_qwen3(
         for h in 0..n_head_kv {
             rms_norm_range(all, m.tabs[kn], eps, mut k, h * head_dim, head_dim)
         }
-        rope_neox(mut q, n_head, head_dim, n_rot, pos, theta)
-        rope_neox(mut k, n_head_kv, head_dim, n_rot, pos, theta)
+        rope_neox_at_tab(mut q, 0u64, n_head, head_dim, n_rot, 0u64, rope_cs, rope_sn)
+        rope_neox_at_tab(mut k, 0u64, n_head_kv, head_dim, n_rot, 0u64, rope_cs, rope_sn)
         let kbase: u64 = ((il * 2u64) * max_seq + pos) * kv_dim
         let vbase: u64 = ((il * 2u64 + 1u64) * max_seq + pos) * kv_dim
         for i in 0..kv_dim {
@@ -259,8 +287,7 @@ fn forward_qwen3(
     }
     rms_norm_into(all, m.tabs[out_norm_ti], eps, x, n_embd, mut xn)
     bl.kern.quant_q8_k(xn, n_embd, mut qd, mut q16, mut q8b, mut bs16)
-    for i in 0..n_embd { q8[i] = q16[i].to_i8() }
-    bl.kern.matvec_q6_k_mt(all, m.tabs[tok_ti], n_vocab, n_embd / 256u64, q8, qd, bs16, mut logits)
+    bl.kern.matvec_q6_k_mt(all, m.tabs[tok_ti], n_vocab, n_embd / 256u64, q8b, qd, bs16, mut logits)
 }
 
 
@@ -290,6 +317,21 @@ fn rope_neox_at(mut v: [f32], base0: u64, n_heads: u64, head_dim: u64, n_rot: u6
             let ang: f64 = posf * freq
             let cs: f32 = std.f64.cos(ang).to_f32()
             let sn: f32 = std.f64.sin(ang).to_f32()
+            let x0: f32 = v[base + j]
+            let x1: f32 = v[base + j + half]
+            v[base + j] = x0 * cs - x1 * sn
+            v[base + j + half] = x0 * sn + x1 * cs
+        }
+    }
+}
+
+fn rope_neox_at_tab(mut v: [f32], base0: u64, n_heads: u64, head_dim: u64, n_rot: u64, tab_off: u64, cs_tab: [f32], sn_tab: [f32]) {
+    let half: u64 = n_rot / 2u64
+    for h in 0..n_heads {
+        let base: u64 = base0 + h * head_dim
+        for j in 0..half {
+            let cs: f32 = cs_tab[tab_off + j]
+            let sn: f32 = sn_tab[tab_off + j]
             let x0: f32 = v[base + j]
             let x1: f32 = v[base + j + half]
             v[base + j] = x0 * cs - x1 * sn
@@ -362,6 +404,21 @@ fn forward_qwen3_batch(
             x[t * 2048u64 + i] = emb[i]
         }
     }
+    let rope_half: u64 = n_rot / 2u64
+    let rope_cs: [f32; 512] = [0.0f32; 512]
+    let rope_sn: [f32; 512] = [0.0f32; 512]
+    let rope_fb: f64 = theta.to_f64()
+    let rope_nf: f64 = n_rot.to_f64()
+    for t in 0..n_tok {
+        let rope_posf: f64 = t.to_f64()
+        for j in 0..rope_half {
+            let expo: f64 = (2.0f64 * j.to_f64()) / rope_nf
+            let freq: f64 = 1.0f64 / std.f64.pow(rope_fb, expo)
+            let ang: f64 = rope_posf * freq
+            rope_cs[t * rope_half + j] = std.f64.cos(ang).to_f32()
+            rope_sn[t * rope_half + j] = std.f64.sin(ang).to_f32()
+        }
+    }
 
     for il in 0..n_layer {
         let an_ti: u64 = gid(ids, il, ROLE_ATTN_NORM)
@@ -384,8 +441,8 @@ fn forward_qwen3_batch(
             for h in 0..n_head_kv {
                 rms_norm_range(all, m.tabs[kn], eps, mut k, t * kv_dim + h * head_dim, head_dim)
             }
-            rope_neox_at(mut q, t * qn_dim, n_head, head_dim, n_rot, t, theta)
-            rope_neox_at(mut k, t * kv_dim, n_head_kv, head_dim, n_rot, t, theta)
+            rope_neox_at_tab(mut q, t * qn_dim, n_head, head_dim, n_rot, t * rope_half, rope_cs, rope_sn)
+            rope_neox_at_tab(mut k, t * kv_dim, n_head_kv, head_dim, n_rot, t * rope_half, rope_cs, rope_sn)
             let kbase: u64 = ((il * 2u64) * max_seq + t) * kv_dim
             let vbase: u64 = ((il * 2u64 + 1u64) * max_seq + t) * kv_dim
             for i in 0..kv_dim {
@@ -475,14 +532,12 @@ fn forward_qwen3_batch(
     let qd_f: [f32; 256] = [0.0f32; 256]
     let q16_f: [i16; 6144] = [0i16; 6144]
     let q8_f: [i8; 6144] = [0i8; 6144]
-    let q8_f: [i8; 6144] = [0i8; 6144]
     let bs_f: [i16; 400] = [0i16; 400]
     for i in 0..n_embd {
         xlast[i] = x[last * 2048u64 + i]
     }
     rms_norm_into(all, m.tabs[out_norm_ti], eps, xlast, n_embd, mut xnlast)
     bl.kern.quant_q8_k(xnlast, n_embd, mut qd_f, mut q16_f, mut q8_f, mut bs_f)
-    for i in 0..n_embd { q8_f[i] = q16_f[i].to_i8() }
     bl.kern.matvec_q6_k_mt(all, m.tabs[tok_ti], n_vocab, n_embd / 256u64, q8_f, qd_f, bs_f, mut logits)
 }
 
@@ -557,6 +612,21 @@ fn forward_granitemoe_batch(
             x[t * n_embd + i] = emb[i] * emb_scale
         }
     }
+    let rope_half: u64 = n_rot / 2u64
+    let rope_cs: [f32; 512] = [0.0f32; 512]
+    let rope_sn: [f32; 512] = [0.0f32; 512]
+    let rope_fb: f64 = theta.to_f64()
+    let rope_nf: f64 = n_rot.to_f64()
+    for t in 0..n_tok {
+        let rope_posf: f64 = t.to_f64()
+        for j in 0..rope_half {
+            let expo: f64 = (2.0f64 * j.to_f64()) / rope_nf
+            let freq: f64 = 1.0f64 / std.f64.pow(rope_fb, expo)
+            let ang: f64 = rope_posf * freq
+            rope_cs[t * rope_half + j] = std.f64.cos(ang).to_f32()
+            rope_sn[t * rope_half + j] = std.f64.sin(ang).to_f32()
+        }
+    }
 
     for il in 0..n_layer {
         let an_ti: u64 = gid(ids, il, ROLE_ATTN_NORM)
@@ -571,8 +641,8 @@ fn forward_granitemoe_batch(
         transpose_dense(ktmp, kv_dim, n_tok, mut k)
         transpose_dense(vtmp, kv_dim, n_tok, mut v)
         for t in 0..n_tok {
-            rope_norm_at(mut q, t * qn_dim, n_head, head_dim, n_rot, t, theta)
-            rope_norm_at(mut k, t * kv_dim, n_head_kv, head_dim, n_rot, t, theta)
+            rope_norm_at_tab(mut q, t * qn_dim, n_head, head_dim, n_rot, t * rope_half, rope_cs, rope_sn)
+            rope_norm_at_tab(mut k, t * kv_dim, n_head_kv, head_dim, n_rot, t * rope_half, rope_cs, rope_sn)
             let kbase: u64 = ((il * 2u64) * max_seq + t) * kv_dim
             let vbase: u64 = ((il * 2u64 + 1u64) * max_seq + t) * kv_dim
             for i in 0..kv_dim {
@@ -785,14 +855,12 @@ fn forward_granitemoe_batch(
     let qd_f: [f32; 16] = [0.0f32; 16]
     let q16_f: [i16; 1536] = [0i16; 1536]
     let q8_f: [i8; 1536] = [0i8; 1536]
-    let q8_f: [i8; 1536] = [0i8; 1536]
     let bs_f: [i16; 96] = [0i16; 96]
     for i in 0..n_embd {
         xlast[i] = x[last * n_embd + i]
     }
     rms_norm_into(all, m.tabs[out_norm_ti], eps, xlast, n_embd, mut xnlast)
     bl.kern.quant_q8_k(xnlast, n_embd, mut qd_f, mut q16_f, mut q8_f, mut bs_f)
-    for i in 0..n_embd { q8_f[i] = q16_f[i].to_i8() }
     bl.kern.matvec_q6_k_mt(all, m.tabs[tok_ti], n_vocab, n_embd / 256u64, q8_f, qd_f, bs_f, mut logits)
     if logit_scale != 0.0f32 {
         let inv: f32 = 1.0f32 / logit_scale
@@ -858,6 +926,19 @@ fn forward_granitemoe(
     if emb_scale != 0.0f32 {
         for i in 0..n_embd { x[i] *= emb_scale }
     }
+    let rope_half: u64 = n_rot / 2u64
+    let rope_cs: [f32; 256] = [0.0f32; 256]
+    let rope_sn: [f32; 256] = [0.0f32; 256]
+    let rope_fb: f64 = theta.to_f64()
+    let rope_nf: f64 = n_rot.to_f64()
+    let rope_posf: f64 = pos.to_f64()
+    for j in 0..rope_half {
+        let expo: f64 = (2.0f64 * j.to_f64()) / rope_nf
+        let freq: f64 = 1.0f64 / std.f64.pow(rope_fb, expo)
+        let ang: f64 = rope_posf * freq
+        rope_cs[j] = std.f64.cos(ang).to_f32()
+        rope_sn[j] = std.f64.sin(ang).to_f32()
+    }
     let kq_scale: f32 = if attn_scale != 0.0f32 { attn_scale } else { 1.0f32 / std.f32.sqrt(head_dim.to_f32()) }
     let group: u64 = n_head / n_head_kv
     let ffn_q2_blocks: u64 = n_embd / 256u64
@@ -872,8 +953,8 @@ fn forward_granitemoe(
         bl.kern.matvec_granite_qkv_mt(all, m.tabs[gid(ids, il, ROLE_Q)], rows_q, m.tabs[gid(ids, il, ROLE_K)], rows_kv, m.tabs[gid(ids, il, ROLE_V)], rows_kv, n_embd / 256u64, q16, qd, bs16, mut qkv)
         for i in 0..rows_q { q[i] = qkv[i] }
         for i in 0..rows_kv { k[i] = qkv[rows_q + i]; v[i] = qkv[rows_q + rows_kv + i] }
-        rope_norm(mut q, n_head, head_dim, n_rot, pos, theta)
-        rope_norm(mut k, n_head_kv, head_dim, n_rot, pos, theta)
+        rope_norm_at_tab(mut q, 0u64, n_head, head_dim, n_rot, 0u64, rope_cs, rope_sn)
+        rope_norm_at_tab(mut k, 0u64, n_head_kv, head_dim, n_rot, 0u64, rope_cs, rope_sn)
         let kbase: u64 = ((il * 2u64) * max_seq + pos) * kv_dim
         let vbase: u64 = ((il * 2u64 + 1u64) * max_seq + pos) * kv_dim
         for i in 0..kv_dim {
@@ -996,8 +1077,7 @@ fn forward_granitemoe(
     let _ = ffn_q2_blocks
     rms_norm_into(all, m.tabs[out_norm_ti], eps, x, n_embd, mut xn)
     bl.kern.quant_q8_k(xn, n_embd, mut qd, mut q16, mut q8b, mut bs16)
-    for i in 0..n_embd { q8[i] = q16[i].to_i8() }
-    bl.kern.matvec_q6_k_mt(all, m.tabs[tok_ti], n_vocab, n_embd / 256u64, q8, qd, bs16, mut logits)
+    bl.kern.matvec_q6_k_mt(all, m.tabs[tok_ti], n_vocab, n_embd / 256u64, q8b, qd, bs16, mut logits)
     if logit_scale != 0.0f32 {
         let inv: f32 = 1.0f32 / logit_scale
         for i in 0..n_vocab { logits[i] *= inv }
