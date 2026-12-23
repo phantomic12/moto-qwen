@@ -55,6 +55,30 @@ fn dump_ids(path: str, ids: [u64], n: u64) needs { std.sys.Fs } {
     ()
 }
 
+/// Dump q8_K blocks in llama.cpp block_q8_K layout: f32 d, 256 i8 qs, 16 i16 bsums.
+fn dump_q8k_block(path: str, qd: [f32], q8: [i8], bs: [i16], blocks: u64) needs { std.sys.Fs } {
+    let b: Vec<u8> = Vec.with_capacity<u8>(blocks * 292u64)
+    for bi in 0..blocks {
+        b.push_u32_le(qd[bi].to_bits())
+        for j in 0..256u64 {
+            let v: i32 = q8[bi * 256u64 + j].to_i32()
+            b.push((v & 255i32).to_u8())
+        }
+        for j in 0..16u64 {
+            let v: i32 = bs[bi * 16u64 + j].to_i32()
+            b.push((v & 255i32).to_u8())
+            b.push(((v >> 8i32) & 255i32).to_u8())
+        }
+    }
+    let _: bool = try {
+        std.sys.Fs.write_os(std.path.OsPath.from_str(path), b)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    ()
+}
+
 fn rms_norm_plain(x: [f32], xoff: u64, n: u64, eps: f32, mut out: [f32], ooff: u64) {
     let ss: f64 = 0.0f64
     for i in 0..n {
@@ -126,6 +150,7 @@ fn hc_mix(m: bl.model.Model, all: [u8], il: u64, is_ffn: bool, is_head: bool, hc
     }
     let lo: [f32; 256] = [0.0f32; 256]
     for i in 0..256u64 { lo[i] = bl.qwen4kern.silu(lo_inject[i] * 0.25f32) }
+    if do_dump { dump_f32("$sdir/l${il}_${stag}_hc_gate_in.bin", lo, 256u64) }
     let hc_gate: [f32; 8192] = [0.0f32; 8192]
     if is_head {
         let qd1: [f32; 8] = [0.0f32; 8]
@@ -137,6 +162,7 @@ fn hc_mix(m: bl.model.Model, all: [u8], il: u64, is_ffn: bool, is_head: bool, hc
         let q81: [i8; 256] = [0i8; 256]
         let bs1: [i16; 16] = [0i16; 16]
         bl.qwen4kern.quant_q8_k(lo, 0u64, 256u64, mut qd1, mut q81, mut bs1)
+        if do_dump { dump_q8k_block("$sdir/l${il}_${stag}_hc_gate_q8k.bin", qd1, q81, bs1, 1u64) }
         mv_q8k(m, all, uname, 8192u64, 256u64, q81, qd1, bs1, mut hc_gate)
     }
     if do_dump { dump_f32("$sdir/l${il}_${stag}_hc_gate.bin", hc_gate, 8192u64) }
