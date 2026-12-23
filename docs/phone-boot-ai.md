@@ -400,7 +400,9 @@ the phone hotspot, opens the page, chats. No flash, no ROM change.
 Magisk boot script that starts `llama-server-pager` and a tiny one-page chat
 proxy, keeps the screen off, and connects over the phone's hotspot or a saved
 Wi-Fi. This uses only pieces already proven on this phone and can be removed
-by deleting files and rebooting.
+by deleting files and rebooting. Built in `tools/boot-ai/` (proxy, boot
+script, agent door, tests, and install/recovery steps); the phone hotspot is
+the chosen v1 connection.
 
 **Main risk:** boot-time networking and memory. Starting and keeping the
 Android hotspot from a root boot script is not yet tested on Android 16, and

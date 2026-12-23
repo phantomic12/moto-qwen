@@ -1,0 +1,85 @@
+# boot-ai proof transcript
+date_utc: 2026-12-23T07:00:10Z
+host: MINGW64_NT-10.0-26100 3.6.10-5a1665c8.x86_64 x86_64, go version go1.26.1 windows/amd64
+
+## 1. Built binaries (Go, standard library only, stripped)
+total 12736
+-rwxr-xr-x 1 Yoav 197121 6811648 Dec 23 01:55 boot-ai-proxy
+-rw-r--r-- 1 Yoav 197121 6226046 Dec 23 01:55 boot-ai-proxy-arm64
+e995f760aea0982fd39b46aef18af5ad1bbbd5525c6a5cab35b5bc738a0052ac *tools/boot-ai/bin/boot-ai-proxy-arm64
+
+## 2. Real llama-server on Fedora (x86_64)
+version: 1.2.0-dev (build 13584, commit 30b3543c9)
+built with Clang 21.1.8 for Linux x86_64
+cmd: ./llama-server -m /home/yoav/models/Qwen3-1.7B-Q4_0.gguf --host 127.0.0.1 --port 18080 -c 2048 -t 4 --no-webui --api-key localtestkey --reasoning off
+pid: 340055
+0.00.998.296 I srv  server_run_i: model loaded
+PC tunnel: ssh -N -L 127.0.0.1:8080:127.0.0.1:18080 yoav@192.168.1.144
+proxy: ./tools/boot-ai/bin/boot-ai-proxy -listen 127.0.0.1:8000 -upstream http://127.0.0.1:8080 -upstream-key localtestkey -max-tokens 128
+
+## 3. Proxy health/status (token off, default)
+GET /healthz -> ok
+GET /api/status -> ready
+GET / bytes -> 9188
+
+## 4. Streaming chat through proxy (curl, SSE)
+raw SSE first 5 lines:
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"role":"assistant","content":null}}],"created":1798009212,"id":"chatcmpl-6HjqRWSLMeLqVhocVPeiXPkdz9P9wA8J","model":"/home/yoav/models/Qwen3-1.7B-Q4_0.gguf","system_fingerprint":"b13584-30b3543c9","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":"Hello"}}],"created":1798009212,"id":"chatcmpl-6HjqRWSLMeLqVhocVPeiXPkdz9P9wA8J","model":"/home/yoav/models/Qwen3-1.7B-Q4_0.gguf","system_fingerprint":"b13584-30b3543c9","object":"chat.completion.chunk"}
+
+data: {"choices":[{"finish_reason":null,"index":0,"delta":{"content":" from"}}],"created":1798009212,"id":"chatcmpl-6HjqRWSLMeLqVhocVPeiXPkdz9P9wA8J","model":"/home/yoav/models/Qwen3-1.7B-Q4_0.gguf","system_fingerprint":"b13584-30b3543c9","object":"chat.completion.chunk"}
+
+SSE data lines: 8
+content deltas: Hello  from  the  phone . 
+finish line: "finish_reason":"stop"
+"prompt_per_second":22.347367480110844
+"predicted_per_second":25.501616802505282
+
+## 5. Optional token (second proxy on :8001 with -token secret123)
+GET / without token -> 401
+POST /api/chat without token -> 401
+GET /?token=secret123 -> 303 redirect=http://127.0.0.1:8001/
+POST /api/chat with Bearer secret123 -> 200
+POST /api/chat with bad token -> 401
+
+## 6. Headless Chrome, 390x844 viewport, real page + real stream
+viewport: {"w":390,"h":844,"dpr":1}
+requests: http://127.0.0.1:8000/, http://127.0.0.1:8000/api/status, http://127.0.0.1:8000/api/chat
+status: model ready
+prompt: In two short sentences, greet someone using a local AI on a phone.
+stream snapshots (chars over time): 200ms=15, 400ms=39, 600ms=60, 800ms=61
+reply: Hello! I'm your local AI assistant. How can I help you today?
+screenshot: tools/boot-ai/proof/chat-390.png
+png size: 390x844 17950 bytes
+
+## 7. Boot script stub tests (PC)
+ok - normal: exit 0
+ok - normal: model started
+ok - normal: pager env set
+ok - normal: pager policy set
+ok - normal: proxy started
+ok - normal: hotspot after proxy
+ok - normal: adb tcp on
+ok - normal: agent off by default
+ok - normal: summary written
+ok - normal: order is model -> proxy -> hotspot
+ok - failmodel: exit 0
+ok - failmodel: model skipped in log
+ok - failmodel: proxy still started
+ok - failmodel: hotspot still starts
+ok - failmodel: summary has model_alive=0
+ok - failmodel2: exit 0
+ok - failmodel2: missing model file skipped
+ok - failmodel2: hotspot still starts
+ok - agentnoflag: exit 0
+ok - agentnoflag: flag absent blocks sshd
+ok - agentnoflag: no dropbear process
+ok - agentdisabled: exit 0
+ok - agentdisabled: AGENT_SSH=0 blocks sshd even with flag
+ok - agentdisabled: no dropbear process
+ok - agenton: exit 0
+ok - agenton: sshd started
+ok - agenton: HOME is agent dir
+ok - agenton: log says started
+passes=28 fails=0

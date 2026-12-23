@@ -1,0 +1,42 @@
+{
+  "url": "http://127.0.0.1:8000/",
+  "prompt": "In two short sentences, greet someone using a local AI on a phone.",
+  "reply": "Hello! I'm your local AI assistant. How can I help you today?",
+  "done": true,
+  "viewport": {
+    "w": 390,
+    "h": 844,
+    "dpr": 1
+  },
+  "page_title": "rtwo local AI",
+  "status_text": "model ready",
+  "stream_snapshots": [
+    {
+      "t_ms": 200,
+      "chars": 15,
+      "text": "Hello! I'm your"
+    },
+    {
+      "t_ms": 400,
+      "chars": 39,
+      "text": "Hello! I'm your local AI assistant. How"
+    },
+    {
+      "t_ms": 600,
+      "chars": 60,
+      "text": "Hello! I'm your local AI assistant. How can I help you today"
+    },
+    {
+      "t_ms": 800,
+      "chars": 61,
+      "text": "Hello! I'm your local AI assistant. How can I help you today?"
+    }
+  ],
+  "requests": [
+    "http://127.0.0.1:8000/",
+    "http://127.0.0.1:8000/api/status",
+    "http://127.0.0.1:8000/api/chat"
+  ],
+  "screenshot": "chat-390.png",
+  "final_text": "Chat runs on the phone. The first reply after boot can be slow.\nIn two short sentences, greet someone using a local AI on a phone.\nHello! I'm your local AI assistant. How can I help you today?"
+}

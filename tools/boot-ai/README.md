@@ -1,0 +1,426 @@
+# boot-ai: boot the rtwo phone straight into the local model
+
+Date: 2026-12-23. This folder is the v1 build for the option chosen in
+`docs/phone-boot-ai.md`: **Option a** (current cleaned Android 16 + Magisk) with
+the **phone as the Wi-Fi hotspot**. Nothing was installed on the phone and no
+phone command was run. All tests ran on the PC and the Fedora box.
+
+The model side is unchanged: `/data/local/tmp/qwen4/bin/llama-server-pager`
+with Qwen4-35B-A3B UD-IQ1_S and the expert pager (`docs/qwen4-35b-phone.md`).
+
+## What is here
+
+| Path | What it is |
+|---|---|
+| `proxy/main.go` | Chat proxy, Go standard library only (no framework, no dependencies). |
+| `proxy/web/index.html` | One 9 KB page, CSS and JS inline, no external links, no internet. |
+| `proxy/go.mod` | Go module (`go 1.22`; built with Go 1.26.1). |
+| `build.sh` | Builds the host binary and the static `linux/arm64` phone binary. |
+| `boot/boot-ai.sh` | Magisk `service.d` boot script. Waits for boot, starts model, proxy, hotspot, adb-tcp, agent door. |
+| `boot/config.example.sh` | Config template for `/data/local/tmp/boot-ai/config.sh`. |
+| `tests/test_boot.sh` | PC test for the boot script with command stubs (28 checks). |
+| `tests/browser_chat.mjs` | Headless Chrome test: 390x844 viewport, real prompt, screenshot. |
+| `proof/transcript.txt` | Real command output from the test run. |
+| `proof/chat-390.png` | Screenshot of the page at 390x844 after a real streamed reply. |
+| `proof/browser-result.json` | Viewport, requests, stream snapshots, reply text. |
+
+## 1. The chat proxy
+
+- **Language:** Go 1.26.1, standard library only. One static binary.
+- **Size:** `boot-ai-proxy-arm64` is **6,226,046 bytes (6.0 MB)**, statically
+  linked, stripped (`-s -w`). Host Windows build is 6.8 MB. No C compiler or
+  runtime is needed on the phone.
+- **Page:** `GET /` serves the single HTML file with inline CSS/JS. The page is
+  responsive, works at 390 px wide, has a text box, a Send/Stop button, a status
+  line, and a streaming reply bubble. It has no external links, fonts, images,
+  or scripts. A strict CSP allows only inline style/script and same-origin
+  fetch. `GET /api/status` says `ready` or `loading` from llama-server `/health`.
+- **Forwarding:** `POST /api/chat` takes `{"messages":[...]}`, adds text-only
+  validation, sets `stream: true`, `temperature: 0`, `seed: 1`, a token limit
+  (default 512, same as the hard max), reads the model id from `/v1/models`, and
+  forwards to `llama-server`'s `/v1/chat/completions` (default
+  `http://127.0.0.1:8080`). The response is copied chunk by chunk and flushed,
+  so SSE tokens show up as they arrive. Errors show in the page.
+- **Upstream key:** `-upstream-key` (or env `LLAMA_API_KEY`) adds
+  `Authorization: Bearer <key>` to llama-server. The browser never sees this
+  key. Use it when the phone's llama-server runs with `--api-key`.
+- **Optional client token:** `-token` (or env `BOOT_AI_TOKEN`), **empty by
+  default = off**. When set, the page and API need the token: open
+  `/?token=<token>` once (sets an HttpOnly cookie, then redirects to `/`), or
+  send `Authorization: Bearer <token>` / `X-Boot-AI-Token` (for curl). Wrong or
+  missing token gets 401.
+
+Flags:
+
+```
+-listen        listen address (default 0.0.0.0:8000)
+-upstream      llama-server base URL (default http://127.0.0.1:8080)
+-upstream-key  Authorization key for llama-server (default empty)
+-token         client token for the proxy (default empty = off)
+-max-tokens    default and maximum reply tokens (default 512, max 4096)
+-model         force a model id (default: read /v1/models)
+```
+
+Build:
+
+```sh
+sh tools/boot-ai/build.sh            # -> tools/boot-ai/bin/boot-ai-proxy (host)
+                                      #    tools/boot-ai/bin/boot-ai-proxy-arm64 (phone)
+```
+
+## 2. What was tested (proof)
+
+`proof/transcript.txt` has the real output. Summary:
+
+- **Real llama-server:** Fedora x86_64, llama.cpp `1.2.0-dev` build 13584
+  (commit `30b3543c9`), model **Qwen3-1.7B-Q4_0.gguf** (small model), started
+  with `--api-key localtestkey` on `127.0.0.1:18080`. An SSH tunnel mapped it to
+  PC `127.0.0.1:8080`. The proxy ran on the PC with `-upstream-key localtestkey`.
+- **Streaming curl:** SSE from the proxy had 8 `data:` lines; content pieces
+  `Hello from the phone .`; `finish_reason: stop`; ~25.8 predicted tok/s.
+- **Token test:** with `-token secret123`: page without token 401, chat without
+  token 401, `/?token=secret123` 303 redirect, Bearer token chat 200, bad token
+  401. Default (no `-token`) worked with no token.
+- **Headless Chrome:** viewport 390x844 (dpr 1), page loaded, real prompt sent,
+  reply streamed through 4 snapshots (15 -> 39 -> 60 -> 61 chars over 800 ms),
+  reply: `Hello! I'm your local AI assistant. How can I help you today?`
+  Screenshot `proof/chat-390.png` is 390x844, 17,950 bytes. Only 3 requests:
+  `/`, `/api/status`, `/api/chat` - all on localhost, no internet.
+- **Boot script:** `sh tools/boot-ai/tests/test_boot.sh` -> **28 passes, 0
+  fails**: normal order model -> proxy -> hotspot, missing model binary and
+  missing model file both still start the hotspot, `AGENT_SSH=0` keeps sshd off,
+  `AGENT_SSH=1` with no flag keeps sshd off, and both switches on starts
+  key-only sshd on port 2222.
+
+**Not tested (be honest):**
+
+- The arm64 proxy binary has not been run on Android yet.
+- The real Qwen4-35B-A3B model was not used in the browser test (small Qwen3
+  model was used; the proxy does not care which GGUF).
+- `cmd wifi start-softap` from a root boot script has **not** been tested on
+  this Android 16 phone. Test it live before installing the boot hook.
+- The boot script ran with stubs, not on the phone.
+
+Reproduce the proxy test (Fedora + PC):
+
+```sh
+# On Fedora: run llama-server on 18080 with --api-key localtestkey
+/home/yoav/src/llama.cpp/build-host/bin/llama-server \
+  -m /home/yoav/models/Qwen3-1.7B-Q4_0.gguf \
+  --host 127.0.0.1 --port 18080 -c 2048 -t 4 --no-webui \
+  --api-key localtestkey --reasoning off
+# On the PC: tunnel 8080 -> Fedora 18080
+ssh -N -L 127.0.0.1:8080:127.0.0.1:18080 yoav@192.168.1.144 &
+# On the PC: proxy and tests
+sh tools/boot-ai/build.sh
+./tools/boot-ai/bin/boot-ai-proxy -listen 127.0.0.1:8000 \
+  -upstream http://127.0.0.1:8080 -upstream-key localtestkey
+curl -N -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"Reply with exactly: Hello from the phone."}]}' \
+  http://127.0.0.1:8000/api/chat
+node tools/boot-ai/tests/browser_chat.mjs http://127.0.0.1:8000/ \
+  tools/boot-ai/proof/chat-390.png tools/boot-ai/proof/browser-result.json
+sh tools/boot-ai/tests/test_boot.sh
+```
+
+## 3. The boot script
+
+Install path: `/data/adb/service.d/91-boot-ai.sh` (root, 755). Config:
+`/data/local/tmp/boot-ai/config.sh` (copy `boot/config.example.sh`).
+
+Order at boot:
+
+1. Wait for `sys.boot_completed=1` (max `WAIT_MAX`, default 180 s), then wait
+   `START_DELAY` (default 12 s) so `/data/adb/service.d/99-tuning.sh` sets the
+   cpusets first.
+2. **Model:** export the measured pager env from `docs/qwen4-35b-phone.md`
+   (`LLAMA_MMAP_ADVICE=random`, `LLAMA_EXPERT_PAGER_MB=2500`,
+   `LLAMA_EXPERT_PAGER_POLICY=lru`, `LLAMA_EXPERT_PAGER_WORKERS=8`,
+   `LLAMA_EXPERT_PAGER_DEBUG=1`), start `llama-server-pager` with
+   `--load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU --perf
+   --metrics -c 512 -t 4 -ngl 0 --fit off --no-mmproj --no-warmup --reasoning
+   off --host 127.0.0.1 --port 8080 -np 1 --no-webui --seed 1 --temp 0
+   --cache-ram 0 --no-cache-idle-slots`, and set `oom_score_adj=-1000`.
+3. **Proxy:** start `boot-ai-proxy` on `0.0.0.0:8000` with the upstream key and
+   optional token from config.
+4. **Hotspot:** `cmd wifi start-softap "$HOTSPOT_SSID" wpa2 "$HOTSPOT_PASS"`,
+   then log `ip -4 addr` and `cmd wifi status`.
+5. **adb TCP:** set `service.adb.tcp.port=5555` and restart adbd so adb works
+   over the hotspot after a blind reboot (adb RSA auth still applies). Turn off
+   with `ENABLE_ADB_TCP=0`.
+6. **Agent SSH:** only if both switches are on (section 4).
+
+Fail-safe: no `set -e`; every step logs and continues. If the model binary or
+model file is missing, or the model exits, the script still starts the proxy and
+the hotspot. It always exits 0. Logs (world-readable where possible):
+
+- `/data/local/tmp/boot-ai/boot.log` - every step, rc, pids, addr, errors
+- `/data/local/tmp/boot-ai/started.log` - one-screen summary (`model_alive`,
+  `proxy_alive`, `agent_alive`)
+- `/data/local/tmp/boot-ai/proxy.log`
+- `/data/local/tmp/boot-ai/agent.log`
+- `/data/local/tmp/qwen4/boot-server.log` - model server log
+
+The script stops old pids from its pid files before starting (matched by
+`/proc/<pid>/cmdline`), so running it by hand is safe.
+
+**Hotspot warning:** `cmd wifi start-softap` from a root shell is the part most
+likely to differ on Android 16. The script logs its exit code and output. Test it
+on the live phone over USB adb first. If it is rejected, Android still boots and
+USB adb still works; use a working hotspot start (for example the phone's saved
+hotspot toggle) before installing the boot hook.
+
+## 4. The agent door (off by default)
+
+Two independent switches are required; both are off by default:
+
+1. `AGENT_SSH=1` in `config.sh` (template has `0`).
+2. The flag file `/data/adb/boot-ai/agent.enable` must exist.
+
+It also needs: an SSH server binary at `SSHD_BIN`
+(`/data/local/tmp/boot-ai/bin/dropbear`), a host key at `SSH_HOST_KEY`, and
+`$AGENT_HOME/.ssh/authorized_keys` with **only** your public key. The script
+starts `dropbear -F -E -p 2222 -s -r <host_key>` with `HOME=$AGENT_HOME`.
+`-s` disables password logins, so key-only.
+
+Setup once the phone is free:
+
+```sh
+# 1. Generate a client key on the PC (if you do not have one), and copy the
+#    public key to the phone:
+ssh-keygen -t ed25519 -f ~/.ssh/rtwo-agent
+adb -s PHONE_SERIAL shell 'su -c "mkdir -p /data/adb/boot-ai/.ssh; chmod 700 /data/adb/boot-ai/.ssh"'
+adb -s PHONE_SERIAL push ~/.ssh/rtwo-agent.pub /data/local/tmp/boot-ai/agent.pub
+adb -s PHONE_SERIAL shell 'su -c "cat /data/local/tmp/boot-ai/agent.pub > /data/adb/boot-ai/.ssh/authorized_keys; chmod 600 /data/adb/boot-ai/.ssh/authorized_keys; rm /data/local/tmp/boot-ai/agent.pub"'
+
+# 2. Put a static arm64 Dropbear at /data/local/tmp/boot-ai/bin/dropbear and
+#    make the host key (on Fedora with dropbear installed: `dnf install dropbear`):
+dropbearkey -t ed25519 -f /tmp/rtwo_ssh_host_key
+adb -s PHONE_SERIAL push /tmp/rtwo_ssh_host_key /data/local/tmp/boot-ai/ssh_host_key
+adb -s PHONE_SERIAL shell 'su -c "cp /data/local/tmp/boot-ai/ssh_host_key /data/adb/boot-ai/ssh_host_key; chmod 600 /data/adb/boot-ai/ssh_host_key; chmod 755 /data/local/tmp/boot-ai/bin/dropbear"'
+
+# 3. Note the root home path on the phone (Dropbear reads authorized_keys from
+#    the user's passwd home; set AGENT_HOME to that path if it is not /data/adb/boot-ai):
+adb -s PHONE_SERIAL shell 'su -c "getent passwd 0 || grep ^root /system/etc/passwd"'
+
+# 4. Open the door: set AGENT_SSH=1 in config.sh, create the flag, restart the
+#    boot script (or reboot). Connect from the PC:
+ssh -i ~/.ssh/rtwo-agent -p 2222 root@<phone-ip>
+```
+
+Keep it shut:
+
+- Default `AGENT_SSH=0` and no flag file -> the script logs `agent-ssh: off` and
+  starts nothing.
+- Even with `AGENT_SSH=1`, no flag file -> no listener. Even with the flag file,
+  `AGENT_SSH=0` -> no listener.
+- During testing, open the flag on purpose and remove it after:
+  `adb shell su -c 'rm /data/adb/boot-ai/agent.enable; cat /data/local/tmp/boot-ai/agent.pid | xargs kill'`
+  then reboot to prove it stays closed.
+- Key-only, no root password, no empty password, non-default port 2222. The log
+  records the pid and port; `agent.log` has connection messages.
+- adb over TCP on port 5555 is also a network shell door (`ENABLE_ADB_TCP=1`
+  in config). It still needs the PC's authorized adb key, but turn it off
+  (`ENABLE_ADB_TCP=0`) if you want only USB adb.
+
+## 5. Install on the phone (only when the phone is free)
+
+Do not run this while another chat is using the phone. Nothing below has been
+run on the phone yet. Use USB adb for the setup; do not switch to Wi-Fi adb
+until the end. All changes are under `/data` and are reversible (no flash, no
+partition change).
+
+```sh
+SERIAL=PHONE_SERIAL
+# 0. Build on the PC.
+sh tools/boot-ai/build.sh
+
+# 1. Copy binary, script and config to the phone.
+adb -s $SERIAL shell 'su -c "mkdir -p /data/local/tmp/boot-ai/bin"'
+adb -s $SERIAL push tools/boot-ai/bin/boot-ai-proxy-arm64 /data/local/tmp/boot-ai/bin/boot-ai-proxy
+adb -s $SERIAL push tools/boot-ai/boot/boot-ai.sh /data/local/tmp/boot-ai/boot-ai.sh
+adb -s $SERIAL push tools/boot-ai/boot/config.example.sh /data/local/tmp/boot-ai/config.sh
+adb -s $SERIAL shell 'su -c "chmod 755 /data/local/tmp/boot-ai/bin/boot-ai-proxy /data/local/tmp/boot-ai/boot-ai.sh; chmod 644 /data/local/tmp/boot-ai/config.sh"'
+adb -s $SERIAL shell 'su -c "ls -l /data/local/tmp/boot-ai /data/local/tmp/boot-ai/bin /data/local/tmp/qwen4/bin/llama-server-pager /data/local/tmp/qwen4/models"'
+
+# 2. Edit the config on the phone (pull, edit, push).
+adb -s $SERIAL pull /data/local/tmp/boot-ai/config.sh /tmp/rtwo-boot-ai-config.sh
+#    Set HOTSPOT_SSID and HOTSPOT_PASS (>= 8 chars). Leave API_KEY empty or use
+#    the same key as the MotoQwen app. Leave PROXY_TOKEN empty and AGENT_SSH=0.
+#    Leave HOTSPOT_SSID/PASS EMPTY for the first manual test (step 3).
+adb -s $SERIAL push /tmp/rtwo-boot-ai-config.sh /data/local/tmp/boot-ai/config.sh
+adb -s $SERIAL shell 'su -c "chmod 644 /data/local/tmp/boot-ai/config.sh"'
+```
+
+### 5.1 Test the model + proxy by hand first (hotspot fields empty)
+
+With `HOTSPOT_SSID`/`HOTSPOT_PASS` empty, the script skips the hotspot and does
+not cut your USB or Wi-Fi connection.
+
+```sh
+adb -s $SERIAL shell 'su -c "BOOT_AI_BASE=/data/local/tmp/boot-ai START_DELAY=0 sh /data/local/tmp/boot-ai/boot-ai.sh"'
+adb -s $SERIAL shell 'cat /data/local/tmp/boot-ai/started.log; echo ---; cat /data/local/tmp/boot-ai/boot.log'
+adb -s $SERIAL forward tcp:8000 tcp:8000
+curl -sS http://127.0.0.1:8000/healthz          # expect: ok
+curl -sS http://127.0.0.1:8000/api/status       # expect: ready or loading
+curl -sS -N -H 'Content-Type: application/json' \
+  -d '{"messages":[{"role":"user","content":"Say hello."}]}' \
+  http://127.0.0.1:8000/api/chat                # expect: SSE data: lines
+adb -s $SERIAL shell 'su -c "P=\$(cat /data/local/tmp/boot-ai/llama.pid); ps -p \$P -o pid,rss,args; cat /proc/\$P/oom_score_adj"'
+# Stop the test processes before the next step:
+adb -s $SERIAL shell 'su -c "for f in /data/local/tmp/boot-ai/llama.pid /data/local/tmp/boot-ai/proxy.pid; do [ -f \$f ] && kill \$(cat \$f); done"'
+```
+
+If the model fails, read `/data/local/tmp/qwen4/boot-server.log` and
+`boot.log`. Confirm the model path in config matches both shards
+(`...-00001-of-00002.gguf` is the one to open; shard 2 must be next to it).
+
+### 5.2 Test the hotspot command before installing the boot hook
+
+Over USB adb, put the real `HOTSPOT_SSID`/`HOTSPOT_PASS` in config, then test
+the exact command the script will run:
+
+```sh
+adb -s $SERIAL shell 'su -c "cmd wifi start-softap TESTSSID wpa2 testpass123; echo rc=\$?"'
+adb -s $SERIAL shell 'cmd wifi status; ip -4 addr'
+# If it works, stop it for now:
+adb -s $SERIAL shell 'su -c "cmd wifi stop-softap"'
+```
+
+Warning: starting or stopping the hotspot drops Wi-Fi. Use USB adb for this
+step. If `cmd wifi start-softap` is rejected, stop here and find the working
+way to start the hotspot (saved hotspot toggle, Settings automation) before
+installing the boot hook. The boot script alone cannot fix a rejected command.
+
+### 5.3 Install the Magisk boot hook
+
+```sh
+adb -s $SERIAL shell 'su -c "cp /data/local/tmp/boot-ai/boot-ai.sh /data/adb/service.d/91-boot-ai.sh; chmod 755 /data/adb/service.d/91-boot-ai.sh; ls -l /data/adb/service.d"'
+```
+
+Keep `/data/adb/service.d/99-tuning.sh` intact. Reboot:
+
+```sh
+adb -s $SERIAL reboot
+```
+
+Unplug USB for the true blind test, or keep the cable nearby for recovery.
+
+## 6. What to check after the first reboot (no screen)
+
+Wait about 60-75 seconds (Android about 40 s + 12 s delay + start), then:
+
+1. **Join the phone hotspot from the laptop** (`HOTSPOT_SSID`). With no
+   internet, the phone is still the gateway.
+2. **Find the phone IP:** on Linux `ip -4 route show default` -> the gateway is
+   the phone; on Windows `ipconfig` -> "Default Gateway" on the hotspot adapter.
+   Do not assume `192.168.43.1`; read the gateway.
+3. **From the laptop:**
+   ```sh
+   curl -sS http://<phone-ip>:8000/healthz      # ok
+   curl -sS http://<phone-ip>:8000/api/status   # ready or loading
+   curl -sS http://<phone-ip>:8000/ | head -5   # HTML page
+   # and open http://<phone-ip>:8000/ in a browser
+   ```
+4. **adb over the hotspot (RSA auth still applies):**
+   ```sh
+   adb connect <phone-ip>:5555
+   adb devices                     # <phone-ip>:5555  device
+   ```
+   If it shows `unauthorized`, the host key is not the one accepted on the
+   phone; plug USB and accept the prompt (the screen is off but adb keys work
+   over USB if this PC was already authorized).
+5. **Read the logs without a screen:**
+   ```sh
+   adb shell cat /data/local/tmp/boot-ai/started.log
+   adb shell cat /data/local/tmp/boot-ai/boot.log
+   adb shell cat /data/local/tmp/boot-ai/proxy.log
+   adb shell su -c 'tail -n 80 /data/local/tmp/qwen4/boot-server.log'
+   ```
+   Expected in `started.log`: `model_alive=1`, `proxy_alive=1`.
+6. **Process, memory, thermal, network:**
+   ```sh
+   adb shell 'ps -A | grep -E "llama-server|boot-ai-proxy"'
+   adb shell su -c 'P=$(cat /data/local/tmp/boot-ai/llama.pid); cat /proc/$P/oom_score_adj'   # -1000
+   adb shell 'ip -4 addr; cmd wifi status'
+   adb shell 'cat /proc/meminfo | head -5'
+   adb shell 'dumpsys meminfo | head -20'
+   adb shell 'logcat -d | grep -i -E "lowmemorykiller|lmk" | tail -20'
+   adb shell 'for z in /sys/class/thermal/thermal_zone*/type; do echo "$z $(cat $z) $(cat ${z%type}temp)"; done'
+   ```
+7. **One real chat from the laptop page** and watch it stream. The first reply
+   after boot can be slow (model page-in and prompt prefill). Check the server
+   log and `MemAvailable` during and after.
+
+## 7. Recovery if the phone boots and does not serve
+
+Do these in order. This design never touches `boot`, `init_boot`, `vendor_boot`,
+`vbmeta`, or `super`, so recovery is a file change, not a flash.
+
+1. **USB adb works (best path):**
+   ```sh
+   adb devices
+   adb shell cat /data/local/tmp/boot-ai/boot.log
+   adb shell su -c 'rm /data/adb/service.d/91-boot-ai.sh'
+   adb reboot
+   ```
+   Android boots as before, without the boot script.
+2. **Only Wi-Fi adb works:** get the phone IP from the laptop default gateway
+   (section 6), then `adb connect <phone-ip>:5555`. If it says `device`, run the
+   remove command above. If it says `unauthorized` and USB is not available, go
+   to step 4.
+3. **Phone is on the hotspot but the page does not answer:** the hotspot and
+   adb are up, so use adb to read `boot.log` and `proxy.log`. Common fixes:
+   - `model: SKIP` or `model_alive=0`: wrong path in `config.sh`, or missing
+     model shard, or the server log has the error. Fix config and reboot.
+   - `proxy: SKIP`: binary not pushed or not `chmod 755`.
+   - `hotspot: cmd wifi start-softap rc=...`: the hotspot command failed; use
+     USB adb to start it by hand, then fix the boot method before the next
+     reboot.
+   - Page loads but reply errors: llama-server is not running or the upstream
+     key does not match `API_KEY`. Check `proxy.log` and `boot-server.log`.
+4. **No USB adb, no network, black screen:** the phone still boots Android.
+   Force the bootloader (Volume Down + Power about 3 s from off, per
+   `rescue/RESTORE-PLAN.md` Case B), then on Fedora:
+   ```sh
+   sh rescue/flash.sh -n --from-adb --image /home/user/rtwo-backups/1-5-stock/init_boot-1-5-stock.img   # dry run, must exit 0
+   sh rescue/flash.sh --from-adb --image /home/user/rtwo-backups/1-5-stock/init_boot-1-5-stock.img
+   ```
+   (Use the exact Case B steps in `rescue/RESTORE-PLAN.md`; if adb is not
+   alive, `sh rescue/flash.sh -n --image ...` then real, from the bootloader.)
+   This restores stock `init_boot_b`, which turns Magisk off and disables all
+   `service.d` scripts, so Android boots clean. No data is wiped. Then root
+   again with the avbfix image (`--magisk`, Case C step 3), remove
+   `/data/adb/service.d/91-boot-ai.sh`, and reboot.
+5. **Bad config file:** you can also remove the config or the script over adb;
+   with no script in `service.d`, nothing starts at boot.
+
+The model's own guard is `oom_score_adj=-1000` (set by the script). It keeps
+lmkd from killing the server; it does not stop Android from killing other
+background apps under memory pressure.
+
+## 8. What can lock the phone out
+
+- **Running the script over Wi-Fi adb while it starts the hotspot.** Starting
+  the hotspot changes the Wi-Fi interface and can drop Wi-Fi adb. Always run the
+  first test and the install over USB adb.
+- **A bad hotspot command or bad SSID/password.** If `cmd wifi start-softap`
+  fails, there is no hotspot and no network; USB adb is the way back. Test the
+  command live (5.2) before installing the boot hook.
+- **`ENABLE_ADB_TCP=1` restarting adbd.** If `stop adbd` / `start adbd` does not
+  come back, USB adb drops until reboot. The hotspot still starts; use the
+  hotspot page or reboot.
+- **Wrong paths in `config.sh`** (model shard, binary, config not readable):
+  model/proxy skip, hotspot still starts. USB adb or the bootloader route gets
+  you in.
+- **No screen and no USB cable:** the only remaining doors are hotspot + adb TCP
+  or hotspot + page. If the hotspot never came up, you must force the bootloader
+  and use the Fedora box (section 7.4).
+- **Memory pressure:** the model uses most of free RAM. `oom_score_adj=-1000`
+  protects it, but heavy background work or a larger pager cache can cause LMK
+  kills of other processes or slow boot. Keep the measured 2.5 GB cache.
+- **Agent door left open:** `AGENT_SSH=1` plus the flag file is a root shell on
+  the Wi-Fi. Keep both off, use key-only auth, and remove the flag when done.
+  adb TCP 5555 is also open to the hotspot when `ENABLE_ADB_TCP=1`.
+- **Do not remove the launcher, SystemUI, Settings or Magisk** while doing this;
+  the current build keeps them for recovery and for the existing check scripts.

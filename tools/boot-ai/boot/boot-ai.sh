@@ -1,0 +1,275 @@
+#!/system/bin/sh
+# boot-ai.sh - start the rtwo local AI node at boot (Magisk service.d).
+#
+# Install as /data/adb/service.d/91-boot-ai.sh (root, mode 755).
+# It waits for Android boot, starts llama-server-pager, starts the chat proxy,
+# then starts the phone hotspot. It NEVER exits on a model/proxy error: the
+# hotspot and adb-over-Wi-Fi still come up so the phone stays reachable.
+#
+# Every step is logged to $BOOT_AI_BASE/boot.log (default
+# /data/local/tmp/boot-ai/boot.log). Read it from the PC with:
+#   adb shell su -c 'cat /data/local/tmp/boot-ai/boot.log'
+#   adb shell cat /data/local/tmp/boot-ai/boot.log       # world-readable
+#
+# Paths and commands can be overridden by a config file:
+#   /data/local/tmp/boot-ai/config.sh  (copy of boot/config.example.sh)
+# For PC tests, set BOOT_AI_BASE and BOOT_AI_CONFIG.
+set +e
+umask 022
+
+BOOT_AI_BASE="${BOOT_AI_BASE:-/data/local/tmp/boot-ai}"
+CONFIG_FILE="${BOOT_AI_CONFIG:-$BOOT_AI_BASE/config.sh}"
+LOG="${BOOT_AI_LOG:-$BOOT_AI_BASE/boot.log}"
+mkdir -p "$BOOT_AI_BASE" 2>/dev/null
+
+log() {
+  printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" "$*" >> "$LOG" 2>/dev/null
+  printf '%s %s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)" "$*"
+}
+
+log "=== boot-ai start (base=$BOOT_AI_BASE) ==="
+if [ -f "$CONFIG_FILE" ]; then
+  . "$CONFIG_FILE"
+  log "config: loaded $CONFIG_FILE"
+else
+  log "config: $CONFIG_FILE not found, using defaults"
+fi
+
+# --- defaults (config.sh overrides any of these) ---
+QWEN_DIR=${QWEN_DIR:-/data/local/tmp/qwen4}
+LLAMA_BIN=${LLAMA_BIN:-$QWEN_DIR/bin/llama-server-pager}
+LLAMA_MODEL=${LLAMA_MODEL:-$QWEN_DIR/models/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf}
+LLAMA_HOST=${LLAMA_HOST:-127.0.0.1}
+LLAMA_PORT=${LLAMA_PORT:-8080}
+LLAMA_CTX=${LLAMA_CTX:-512}
+LLAMA_THREADS=${LLAMA_THREADS:-4}
+LLAMA_EXPERT_PAGER_MB=${LLAMA_EXPERT_PAGER_MB:-2500}
+LLAMA_EXPERT_PAGER_POLICY=${LLAMA_EXPERT_PAGER_POLICY:-lru}
+LLAMA_EXPERT_PAGER_WORKERS=${LLAMA_EXPERT_PAGER_WORKERS:-8}
+LLAMA_EXPERT_PAGER_DEBUG=${LLAMA_EXPERT_PAGER_DEBUG:-1}
+API_KEY=${API_KEY:-}
+
+PROXY_BIN=${PROXY_BIN:-$BOOT_AI_BASE/bin/boot-ai-proxy}
+PROXY_LISTEN=${PROXY_LISTEN:-0.0.0.0:8000}
+PROXY_TOKEN=${PROXY_TOKEN:-}
+MAX_TOKENS=${MAX_TOKENS:-512}
+
+HOTSPOT_SSID=${HOTSPOT_SSID:-}
+HOTSPOT_PASS=${HOTSPOT_PASS:-}
+HOTSPOT_SECURITY=${HOTSPOT_SECURITY:-wpa2}
+
+ENABLE_ADB_TCP=${ENABLE_ADB_TCP:-1}
+
+# Agent SSH door: off by default. Needs BOTH AGENT_SSH=1 and the flag file.
+AGENT_SSH=${AGENT_SSH:-0}
+AGENT_FLAG=${AGENT_FLAG:-/data/adb/boot-ai/agent.enable}
+AGENT_PORT=${AGENT_PORT:-2222}
+AGENT_HOME=${AGENT_HOME:-/data/adb/boot-ai}
+SSHD_BIN=${SSHD_BIN:-$BOOT_AI_BASE/bin/dropbear}
+SSH_HOST_KEY=${SSH_HOST_KEY:-/data/adb/boot-ai/ssh_host_key}
+
+WAIT_MAX=${WAIT_MAX:-180}
+START_DELAY=${START_DELAY:-12}
+
+LLAMA_PIDFILE="$BOOT_AI_BASE/llama.pid"
+PROXY_PIDFILE="$BOOT_AI_BASE/proxy.pid"
+AGENT_PIDFILE="$BOOT_AI_BASE/agent.pid"
+LLAMA_LOG="${LLAMA_LOG:-$QWEN_DIR/boot-server.log}"
+PROXY_LOG="${PROXY_LOG:-$BOOT_AI_BASE/proxy.log}"
+AGENT_LOG="${AGENT_LOG:-$BOOT_AI_BASE/agent.log}"
+START_LOG="${START_LOG:-$BOOT_AI_BASE/started.log}"
+
+# --- helpers ---
+stop_old() {
+  pf=$1
+  pat=$2
+  [ -f "$pf" ] || return 0
+  old=$(cat "$pf" 2>/dev/null)
+  if [ -n "$old" ] && kill -0 "$old" 2>/dev/null; then
+    if [ -z "$pat" ] || grep -q "$pat" "/proc/$old/cmdline" 2>/dev/null; then
+      kill "$old" 2>/dev/null
+      sleep 1
+      kill -9 "$old" 2>/dev/null
+      log "old process pid $old stopped (match: $pat)"
+    fi
+  fi
+  rm -f "$pf" 2>/dev/null
+}
+
+run_detached() {
+  # run_detached <module> <logfile> <cmd...>
+  _name=$1
+  _logfile=$2
+  shift 2
+  if command -v setsid >/dev/null 2>&1; then
+    setsid "$@" >> "$_logfile" 2>&1 < /dev/null &
+  else
+    "$@" >> "$_logfile" 2>&1 < /dev/null &
+  fi
+  echo $!
+}
+
+wait_boot() {
+  i=0
+  while [ "$(getprop sys.boot_completed 2>/dev/null | tr -d '\r')" != "1" ] && [ "$i" -lt "$WAIT_MAX" ]; do
+    sleep 1
+    i=$((i + 1))
+  done
+  if [ "$i" -ge "$WAIT_MAX" ]; then
+    log "boot: WARNING sys.boot_completed != 1 after ${WAIT_MAX}s; continuing anyway"
+  else
+    log "boot: sys.boot_completed=1 after ${i}s"
+  fi
+  if [ "$START_DELAY" -gt 0 ] 2>/dev/null; then
+    log "boot: waiting ${START_DELAY}s for late boot tuning (99-tuning.sh)"
+    sleep "$START_DELAY"
+  fi
+}
+
+start_model() {
+  if [ ! -x "$LLAMA_BIN" ]; then
+    log "model: SKIP, binary missing or not executable: $LLAMA_BIN"
+    return 0
+  fi
+  if [ ! -f "$LLAMA_MODEL" ]; then
+    log "model: SKIP, model file missing: $LLAMA_MODEL"
+    return 0
+  fi
+  export LLAMA_MMAP_ADVICE=random
+  export LLAMA_EXPERT_PAGER_MB
+  export LLAMA_EXPERT_PAGER_POLICY
+  export LLAMA_EXPERT_PAGER_WORKERS
+  export LLAMA_EXPERT_PAGER_DEBUG
+  set -- -m "$LLAMA_MODEL" \
+    --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU \
+    --perf --metrics \
+    -c "$LLAMA_CTX" -t "$LLAMA_THREADS" -ngl 0 --fit off \
+    --no-mmproj --no-warmup --reasoning off \
+    --host "$LLAMA_HOST" --port "$LLAMA_PORT" -np 1 --no-webui \
+    --seed 1 --temp 0 --cache-ram 0 --no-cache-idle-slots
+  if [ -n "$API_KEY" ]; then
+    set -- "$@" --api-key "$API_KEY"
+  fi
+  (
+    cd "$QWEN_DIR" 2>/dev/null || cd "$BOOT_AI_BASE"
+    if command -v setsid >/dev/null 2>&1; then
+      exec setsid "$LLAMA_BIN" "$@" >> "$LLAMA_LOG" 2>&1 < /dev/null
+    else
+      exec "$LLAMA_BIN" "$@" >> "$LLAMA_LOG" 2>&1 < /dev/null
+    fi
+  ) &
+  pid=$!
+  echo "$pid" > "$LLAMA_PIDFILE"
+  echo -1000 > "/proc/$pid/oom_score_adj" 2>/dev/null
+  log "model: started pid $pid bin=$LLAMA_BIN host=$LLAMA_HOST port=$LLAMA_PORT ctx=$LLAMA_CTX threads=$LLAMA_THREADS cache=${LLAMA_EXPERT_PAGER_MB}MB policy=$LLAMA_EXPERT_PAGER_POLICY workers=$LLAMA_EXPERT_PAGER_WORKERS api_key=$([ -n "$API_KEY" ] && echo on || echo off)"
+  log "model: log file $LLAMA_LOG"
+  sleep 1
+  if ! kill -0 "$pid" 2>/dev/null; then
+    log "model: WARNING process is not running 1s after start (see $LLAMA_LOG)"
+  fi
+}
+
+start_proxy() {
+  if [ ! -x "$PROXY_BIN" ]; then
+    log "proxy: SKIP, binary missing or not executable: $PROXY_BIN"
+    return 0
+  fi
+  set -- -listen "$PROXY_LISTEN" -upstream "http://127.0.0.1:$LLAMA_PORT" -max-tokens "$MAX_TOKENS"
+  if [ -n "$PROXY_TOKEN" ]; then
+    set -- "$@" -token "$PROXY_TOKEN"
+  fi
+  if [ -n "$API_KEY" ]; then
+    set -- "$@" -upstream-key "$API_KEY"
+  fi
+  pid=$(run_detached proxy "$PROXY_LOG" "$PROXY_BIN" "$@")
+  echo "$pid" > "$PROXY_PIDFILE"
+  log "proxy: started pid $pid listen=$PROXY_LISTEN upstream=http://127.0.0.1:$LLAMA_PORT token=$([ -n "$PROXY_TOKEN" ] && echo on || echo off) max_tokens=$MAX_TOKENS"
+  log "proxy: log file $PROXY_LOG"
+  sleep 1
+  if ! kill -0 "$pid" 2>/dev/null; then
+    log "proxy: WARNING process is not running 1s after start (see $PROXY_LOG)"
+  fi
+}
+
+start_hotspot() {
+  if [ -z "$HOTSPOT_SSID" ] || [ -z "$HOTSPOT_PASS" ]; then
+    log "hotspot: SKIP, HOTSPOT_SSID/HOTSPOT_PASS not set in config"
+    return 0
+  fi
+  out=$(cmd wifi start-softap "$HOTSPOT_SSID" "$HOTSPOT_SECURITY" "$HOTSPOT_PASS" 2>&1)
+  rc=$?
+  log "hotspot: cmd wifi start-softap ssid=$HOTSPOT_SSID security=$HOTSPOT_SECURITY rc=$rc out=$(printf '%s' "$out" | tr '\n' ' ')"
+  sleep 2
+  ip -4 addr 2>&1 | while IFS= read -r line; do log "addr: $line"; done
+  cmd wifi status 2>&1 | while IFS= read -r line; do log "wifi: $line"; done
+  return 0
+}
+
+enable_adb_tcp() {
+  if [ "$ENABLE_ADB_TCP" != "1" ]; then
+    log "adb-tcp: off (ENABLE_ADB_TCP=$ENABLE_ADB_TCP)"
+    return 0
+  fi
+  setprop service.adb.tcp.port 5555 2>>"$LOG"
+  rc=$?
+  stop adbd >> "$LOG" 2>&1
+  start adbd >> "$LOG" 2>&1
+  log "adb-tcp: port 5555 rc=$rc (adb RSA auth is still required; turn off with ENABLE_ADB_TCP=0)"
+  return 0
+}
+
+start_agent() {
+  if [ "$AGENT_SSH" != "1" ]; then
+    log "agent-ssh: off (AGENT_SSH=$AGENT_SSH)"
+    return 0
+  fi
+  if [ ! -f "$AGENT_FLAG" ]; then
+    log "agent-ssh: off (flag file absent: $AGENT_FLAG)"
+    return 0
+  fi
+  if [ ! -x "$SSHD_BIN" ]; then
+    log "agent-ssh: SKIP, sshd not executable: $SSHD_BIN"
+    return 0
+  fi
+  if [ ! -f "$SSH_HOST_KEY" ]; then
+    log "agent-ssh: SKIP, host key missing: $SSH_HOST_KEY"
+    return 0
+  fi
+  if [ ! -f "$AGENT_HOME/.ssh/authorized_keys" ]; then
+    log "agent-ssh: SKIP, no authorized_keys at $AGENT_HOME/.ssh/authorized_keys"
+    return 0
+  fi
+  chmod 600 "$SSH_HOST_KEY" "$AGENT_HOME/.ssh/authorized_keys" 2>/dev/null
+  pid=$(run_detached agent "$AGENT_LOG" env HOME="$AGENT_HOME" "$SSHD_BIN" -F -E -p "$AGENT_PORT" -s -r "$SSH_HOST_KEY")
+  echo "$pid" > "$AGENT_PIDFILE"
+  log "agent-ssh: started pid $pid port=$AGENT_PORT key-only flag=$AGENT_FLAG keys=$AGENT_HOME/.ssh/authorized_keys"
+  log "agent-ssh: log file $AGENT_LOG"
+  sleep 1
+  if ! kill -0 "$pid" 2>/dev/null; then
+    log "agent-ssh: WARNING process is not running 1s after start (see $AGENT_LOG)"
+  fi
+}
+
+# --- main: order is model, proxy, hotspot; every step is fail-safe ---
+WAIT_START=$(date +%s 2>/dev/null)
+wait_boot
+stop_old "$LLAMA_PIDFILE" "llama-server"
+stop_old "$PROXY_PIDFILE" "boot-ai-proxy"
+stop_old "$AGENT_PIDFILE" "dropbear"
+start_model || log "model: start returned error (continuing)"
+start_proxy || log "proxy: start returned error (continuing)"
+start_hotspot || log "hotspot: start returned error (continuing)"
+enable_adb_tcp || log "adb-tcp: start returned error (continuing)"
+start_agent || log "agent-ssh: start returned error (continuing)"
+
+# Summary line for quick checks after a blind reboot.
+{
+  printf 'time=%s\n' "$(date '+%Y-%m-%d %H:%M:%S' 2>/dev/null)"
+  printf 'model_pid=%s model_alive=%s\n' "$(cat "$LLAMA_PIDFILE" 2>/dev/null)" "$(p=$(cat "$LLAMA_PIDFILE" 2>/dev/null); [ -n "$p" ] && kill -0 "$p" 2>/dev/null && echo 1 || echo 0)"
+  printf 'proxy_pid=%s proxy_alive=%s\n' "$(cat "$PROXY_PIDFILE" 2>/dev/null)" "$(p=$(cat "$PROXY_PIDFILE" 2>/dev/null); [ -n "$p" ] && kill -0 "$p" 2>/dev/null && echo 1 || echo 0)"
+  printf 'agent_pid=%s agent_alive=%s\n' "$(cat "$AGENT_PIDFILE" 2>/dev/null)" "$(p=$(cat "$AGENT_PIDFILE" 2>/dev/null); [ -n "$p" ] && kill -0 "$p" 2>/dev/null && echo 1 || echo 0)"
+  printf 'proxy_url=http://<phone-ip>:8000/\n'
+} > "$START_LOG" 2>/dev/null
+chmod 644 "$LOG" "$START_LOG" "$PROXY_LOG" "$AGENT_LOG" 2>/dev/null
+log "=== boot-ai done (summary: $START_LOG) ==="
+exit 0

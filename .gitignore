@@ -36,3 +36,6 @@ models/
 *.gguf
 rtwo-backups/
 *.tar
+
+# boot-ai build output and local test files
+tools/boot-ai/bin/
