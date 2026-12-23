@@ -31,7 +31,10 @@ with Qwen4-35B-A3B UD-IQ1_S and the expert pager (`docs/qwen4-35b-phone.md`).
 | `proof/memtest-current.json`, `-trim.json` (+`.png`) | 4k/8k page chat memory test, old vs trimmed cache. |
 | `proof/memory-watchdog-failsafe.txt` | Memory table, watchdog test, broken-model fail-safe test and rollback. |
 | `proof/restored-chat.png`, `restored-chat.json` | Reply after restoring the config and rebooting (final config). |
-| `tests/browser_long_chat.mjs` | Two-turn headless Chrome chat test with memory sampling between turns. |
+| `tests/browser_long_chat.mjs` | Two-turn headless Chrome chat test with memory sampling and run-state capture. |
+| `proof/final-reboots.txt` | Final config (12288/2000/hot 16/idx 8) two cold reboots + long page prompt. |
+| `proof/final-reboot1.png`, `-2.png` (+`.json`) | Final config reboot screenshots, reply text and page run states. |
+| `proof/long-prompt.json`, `.png` | 4.5k-token prompt through the new page (reading progress, first token, reply). |
 | `proof/chat-390-phone.png` | Phone screenshot at 390x844 over USB forward (ctx 4096 test). |
 | `proof/browser-result-phone.json` | Phone run browser result (ctx 4096 test). |
 | `proof/chat-390-hotspot.png` | Phone screenshot at 390x844 over the hotspot after a real reboot (ctx 16384). |
@@ -48,9 +51,16 @@ with Qwen4-35B-A3B UD-IQ1_S and the expert pager (`docs/qwen4-35b-phone.md`).
   line, and a streaming reply bubble. It has no external links, fonts, images,
   or scripts. A strict CSP allows only inline style/script and same-origin
   fetch. `GET /api/status` says `ready` or `loading` from llama-server `/health`.
-- **Forwarding:** `POST /api/chat` takes `{"messages":[...]}`, adds text-only
-  validation, sets `stream: true`, `temperature: 0`, `seed: 1`, a token limit
-  (default 512, same as the hard max), reads the model id from `/v1/models`, and
+  While a request runs it shows a live state line with a spinner and elapsed
+  time: `Reading prompt… 13 / 38 tokens (34%) · 0:01 · 9.7 tok/s` (from
+  llama-server `return_progress` stream data), then `Writing reply… 0:04
+  (first token at 0:04) · 15 chars`, and after it ends a note `Reply done in
+  0:06 · first token at 0:04`. Without progress data it still shows `Reading
+  prompt… 0:42 · waiting for the first token`, so the page never looks dead.
+- **Forwarding:** `POST /api/chat` takes `{"messages":[...]}` (up to 1 MiB),
+  adds text-only validation, sets `stream: true`, `return_progress: true`,
+  `temperature: 0`, `seed: 1`, a token limit (default 512, same as the hard
+  max), reads the model id from `/v1/models`, and
   forwards to `llama-server`'s `/v1/chat/completions` (default
   `http://127.0.0.1:8080`). The response is copied chunk by chunk and flushed,
   so SSE tokens show up as they arrive. Errors show in the page.
@@ -267,8 +277,70 @@ stock `init_boot` rescue. Nothing was flashed for this test.
   `Hey there! Your phone's got a brain now — hope it's a good one.`
   (`proof/restored-chat.png`).
 
+### 2.6 Final config (12288 / 2000 / hot 16 / idx 8): two cold reboots + page states
+
+Both reboots used `adb reboot` over USB adb, with the new proxy binary (page
+13,059 bytes, `return_progress` on). The laptop joined `rtwo-ai` with a clean
+join each time and read the gateway; a short page chat at 390x844 followed.
+Full facts: `proof/final-reboots.txt`.
+
+| Reboot | boot_completed | Serving ready | Hotspot IP = laptop gateway | Page reply | First token (page) | Server prompt / gen / total | Browser wall | MemAvailable after | SwapFree after | LMK |
+|---|---:|---:|---|---|---:|---|---:|---:|---:|---:|
+| 1 (03:59:42) | 36 s | 54 s | 10.137.145.68 | 63 chars | 0:04 | 3.64 s / 2.93 s / 6.57 s | 8 s | 1,335,920 KiB | 4,862,188 KiB | 0 |
+| 2 (04:01:14) | 36 s | 55 s | 10.140.214.119 | 63 chars | 0:04 | 3.53 s / 3.06 s / 6.59 s | 8 s | 1,271,356 KiB | 4,974,932 KiB | 0 |
+
+Reply: `Hey there! Your phone's got a brain now — hope it's a good one.`
+Both boots: model pid alive, proxy alive, watchdog started, `-c 12288 -ctk q4_0
+-ctv q4_0`, hot 16, idx_hot 8, pager 2000, `oom_score_adj=-1000`, server
+`n_ctx_slot=12288`, `/healthz` ok, `/api/status` ready, hotspot `rc=0`, adb TCP
+5555, `AGENT_SSH=0`. `started.log` `model_alive=1 proxy_alive=1 agent_alive=0`.
+
+Page states seen on both reboots (from `run_states` in the JSON):
+  `Reading prompt… 0 / 38 tokens (0%) · 0:00` -> `Reading prompt… 13 / 38 tokens
+(34%) · 0:01 · 9.7 tok/s` -> `Reading prompt… 34 / 38 tokens (89%) · 0:03 ·
+10.4 tok/s` -> `Writing reply… 0:04 (first token at 0:04) · 0 chars` -> ... ->
+`Writing reply… 0:06 (first token at 0:04) · 58 chars`.
+
+Long prompt through the new page (4,559 tokens, final config): turn 1 took
+345 s (5:45), first token at 5:44, reply "OK"; 350 run states captured; see
+`proof/long-prompt.json`, `proof/long-prompt.png`.
+
+### 2.7 What to expect
+
+- **Boot to serving:** 54-55 s from `adb reboot` to `/api/status=ready` on the
+  final config. `sys.boot_completed=1` at 36 s; the script waits 12 s for
+  `99-tuning.sh`; the model loads in about 4.7 s; proxy and hotspot are up at
+  the same time. The page URL is `http://<laptop-gateway>:8000/`.
+- **Short prompt (cold, first reply after boot):** about 4 s to first token,
+  8 s wall for a 63-char reply (server 6.6 s: 38 prompt tokens at ~10.5 t/s,
+  19 reply tokens at ~6 t/s).
+- **Long prompt (cold, ~4.5k tokens):** about **5.5-7 minutes to first token**.
+  Final page run: 4,559 prompt tokens, first token at **5:44**, reply done at
+  5:45 (`proof/long-prompt.json`, 350 run states). The page showed a spinner
+  and ticking elapsed time all along, with `Reading prompt… X / Y tokens (Z%)`
+  and tok/s from the server stream (the server sends progress about every 2k
+  tokens: 13 → 2,061 at 2:21 → 4,043 at 5:01 → 4,555 at 5:44), then switched to
+  `Writing reply… 5:45 (first token at 5:44) · 2 chars`. A follow-up short
+  message in the same chat took 6 s. After the long chat: 801,348 KiB
+  `MemAvailable`, ~907 MiB swap used, 0 LMK kills.
+- **Safe context:** about **9.1k tokens** tested with 0 LMK kills (two 4.56k
+  turns) and ~665 MiB `MemAvailable` left at the end. Default `LLAMA_CTX=12288`.
+  **16k is out** as a safe default; keep chats under ~9k tokens.
+- **Speed:** about 6 tok/s generation, about 10-12 tok/s prompt reading.
+
+**Hotspot idle shutdown (seen after reboot 2 tests):** Android's softap has
+`AutoShutdownEnabled = true` with `IdleShutdownTimeoutMillis = 600000`, so the
+hotspot turns off after about 10 minutes with no clients (the `wlan2` interface
+disappeared; model and proxy stayed up and USB adb still worked). Restart it
+over adb with `cmd wifi start-softap rtwo-ai wpa2 rtwo-qwen4-ai`, or keep a
+client joined. The phone's own Wi-Fi (`wlan0`, `192.168.1.147`) and port 8000
+stay reachable too when the hotspot is off.
+
 **Still open / notes:**
 
+- Hotspot turns off after ~10 min without a client (Android auto-shutdown).
+  The boot script starts it at boot; a client must join (or the hotspot must be
+  started again) to keep it up.
 - 16k context is not proven safe as a default; the safe tested chat is ~9.1k
   tokens with `LLAMA_CTX=12288`.
 - The laptop was joined to `rtwo-ai` only for the tests. The phone keeps

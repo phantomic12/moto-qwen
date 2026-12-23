@@ -1,0 +1,72 @@
+boot-ai final config repeat reboots and page states - 2026-12-23
+Phone: rtwo ZY22JH55BV, Android 16, Magisk 31100, no screen. USB adb from Fedora.
+Final config: LLAMA_CTX=12288, pager 2000 MiB LRU, hot 16, idx_hot 8,
+q4_0 paged KV, --reasoning off --no-reasoning-preserve, hotspot rtwo-ai /
+rtwo-qwen4-ai, PROXY_TOKEN empty, AGENT_SSH=0, ENABLE_ADB_TCP=1, WATCHDOG=1.
+New proxy binary with return_progress=true and the new inline page
+(13,059 bytes) deployed before reboot 1.
+
+1. Cold reboot 1 (03:59:42, adb reboot over USB)
+- boot_completed 36 s; /api/status=ready at 54 s from reboot.
+- boot.log: model started 04:00:30 ctx=12288 hot=16 idx_hot=8 cache=2000,
+  proxy 04:00:31, hotspot rc=0 04:00:33, adb-tcp 04:00:35, agent off,
+  watchdog started pid 6851. started.log model_alive=1 proxy_alive=1.
+- Model cmdline: -c 12288 -ctk q4_0 -ctv q4_0; oom=-1000; server
+  n_ctx_slot=12288. Hotspot wlan2 10.137.145.68/24, adb TCP 5555.
+- Laptop joined rtwo-ai (clean join), gateway 10.137.145.68. /healthz ok,
+  /api/status ready, page 13059 bytes.
+- Page chat prompt: "In two short sentences, greet someone using a local AI on
+  a phone." Reply: "Hey there! Your phone's got a brain now — hope it's a
+  good one." (63 chars). Browser wall 8 s. Server: prompt 38 tok 3.64 s
+  (10.45 t/s), gen 19 tok 2.93 s (6.14 t/s), total 6.57 s.
+  Page states: "Reading prompt… 0 / 38 tokens (0%) · 0:00" ->
+  "Reading prompt… 13 / 38 tokens (34%) · 0:01 · 9.7 tok/s" ->
+  "Reading prompt… 34 / 38 tokens (89%) · 0:03 · 10.4 tok/s" ->
+  "Writing reply… 0:04 (first token at 0:04) · 0 chars" ->
+  ... -> "Writing reply… 0:06 (first token at 0:04) · 58 chars".
+  First token at 0:04 from submit.
+- After reply: MemAvailable 1,335,920 KiB (idle 2,598,628), SwapFree
+  4,862,188 KiB (idle 5,193,708), LMK kills 0.
+- Files: proof/final-reboot1.json, proof/final-reboot1.png.
+
+2. Cold reboot 2 (04:01:14, adb reboot over USB)
+- boot_completed 36 s; /api/status=ready at 55 s from reboot.
+- boot.log: model started 04:02:03 ctx=12288 hot=16 idx_hot=8 cache=2000,
+  proxy 04:02:04, hotspot rc=0 04:02:06, adb-tcp 04:02:08, agent off,
+  watchdog started pid 6903. started.log model_alive=1 proxy_alive=1.
+- Same model checks; hotspot wlan2 10.140.214.119/24, adb TCP 5555.
+- Laptop joined rtwo-ai, gateway 10.140.214.119. /healthz ok, /api/status
+  ready, page 13059 bytes.
+- Same prompt and reply. Browser wall 8 s. Server: prompt 38 tok 3.53 s
+  (10.76 t/s), gen 19 tok 3.06 s (5.88 t/s), total 6.59 s. Page states same
+  pattern: reading progress 0/38 -> 13/38 (34%) -> 34/38 (89%), writing reply
+  with "first token at 0:04", chars growing.
+- After reply: MemAvailable 1,271,356 KiB (idle 2,659,620), SwapFree
+  4,974,932 KiB (idle 5,127,764), LMK kills 0.
+- Files: proof/final-reboot2.json, proof/final-reboot2.png.
+
+3. Long prompt through the new page (final config, USB forward)
+- Turn 1: 270-sentence prompt (21,477 chars, 4,559 tokens), headless Chrome
+  at 390x844. Turn 2: one short sentence on the same page (129 chars, 4,603
+  total tokens with history), which took 6 s.
+- Turn 1 took 345 s (5:45). Page states: first token at 5:44; reply "OK"
+  (2 tokens). Progress updates came from llama-server about every 2k tokens:
+  - 0:00  Reading prompt… 13 / 4,559 tokens (0%) · 0:00
+  - 2:21  Reading prompt… 2,061 / 4,559 tokens (45%) · 2:21 · 14.5 tok/s
+  - 5:01  Reading prompt… 4,043 / 4,559 tokens (88%) · 5:01 · 13.4 tok/s
+  - 5:44  Reading prompt… 4,555 / 4,559 tokens (99%) · 5:44 · 13.2 tok/s
+  - 5:45  Writing reply… 5:45 (first token at 5:44) · 2 chars
+  The elapsed time ticked every second and the spinner stayed on the whole
+  time; the page never looked dead.
+- After the long chat: MemAvailable 801,348 KiB, SwapFree 4,702,292 KiB
+  (swap used ~907 MiB), RSS 4,298,292 KiB, LMK kills 0.
+- Files: proof/long-prompt.json (350 run states), proof/long-prompt.png.
+
+4. Hotspot note after the tests
+- After the laptop disconnected and about 10 minutes passed with no clients,
+  Android shut the softap down (AutoShutdownEnabled=true, idle 600000 ms):
+  wlan2 disappeared while model, proxy, watchdog and USB adb stayed up.
+- Restarted over USB adb: `cmd wifi start-softap rtwo-ai wpa2 rtwo-qwen4-ai`
+  rc=0, wlan2 up again at 10.140.214.119/24, /healthz ok, /api/status ready.
+  Final state: hook installed, model+proxy+watchdog alive, hotspot up,
+  AGENT_SSH=0, adb TCP 5555 on, laptop disconnected.

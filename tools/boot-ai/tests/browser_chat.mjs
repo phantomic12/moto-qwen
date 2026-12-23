@@ -134,18 +134,26 @@ try {
   })()`);
 
   const snapshots = [];
+  const runStates = [];
+  let lastRunState = "";
   let reply = "";
   let done = false;
   for (let i = 0; i < 600; i++) {
     const st = await evaluate(cdp, `(() => {
       const bubbles = [...document.querySelectorAll('.msg.assistant')];
       const last = bubbles[bubbles.length - 1];
+      const rs = document.querySelector('.msg.run-state');
       return {
         reply: last ? last.textContent : '',
         busy: document.getElementById('send').classList.contains('stop'),
         status: document.getElementById('status').textContent,
+        run: rs ? rs.textContent : '',
       };
     })()`);
+    if (st.run && st.run !== lastRunState) {
+      lastRunState = st.run;
+      runStates.push({ t_ms: i * 200, text: st.run });
+    }
     if (st.reply && st.reply !== reply) {
       reply = st.reply;
       snapshots.push({ t_ms: i * 200, chars: reply.length, text: reply.slice(0, 80) });
@@ -161,7 +169,7 @@ try {
   fs.writeFileSync(shotPath, Buffer.from(shot.data, "base64"));
   fs.writeFileSync(resultPath, JSON.stringify({
     url, prompt, reply, done, viewport, page_title: pageTitle,
-    status_text: statusText, stream_snapshots: snapshots,
+    status_text: statusText, stream_snapshots: snapshots, run_states: runStates,
     requests, screenshot: path.basename(shotPath), final_text: finalText,
   }, null, 2) + "\n");
   await cdp.send("Browser.close").catch(() => {});

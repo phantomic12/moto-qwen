@@ -61,6 +61,30 @@
   .msg.assistant { align-self: flex-start; background: var(--bot); border: 1px solid var(--line); }
   .msg.error { align-self: flex-start; color: var(--danger); background: #2a1b1d; border: 1px solid #5a2a2e; }
   .msg.system-note { align-self: center; color: var(--muted); font-size: 12px; background: transparent; padding: 2px; }
+  .msg.run-state {
+    align-self: flex-start;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    color: var(--muted);
+    background: transparent;
+    border: 1px dashed var(--line);
+    border-radius: 10px;
+    padding: 6px 10px;
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
+  }
+  .msg.run-state .spin {
+    width: 12px;
+    height: 12px;
+    flex: 0 0 auto;
+    border: 2px solid var(--line);
+    border-top-color: var(--accent);
+    border-radius: 50%;
+    animation: spin 0.9s linear infinite;
+  }
+  .msg.run-state.writing .spin { border-top-color: #6ee7a8; }
+  @keyframes spin { to { transform: rotate(360deg); } }
   #composer {
     flex: 0 0 auto;
     display: flex;
@@ -122,6 +146,12 @@
   var controller = null;
   var current = null;
   var currentText = "";
+  var runState = null;
+  var runTimer = null;
+  var runStart = 0;
+  var runPhase = "reading";
+  var runFirstTokenAt = 0;
+  var runProgress = null;
 
   function scrollDown() { chat.scrollTop = chat.scrollHeight; }
 
@@ -139,6 +169,84 @@
   function setStatus(state, label) {
     statusEl.className = state;
     statusEl.textContent = label;
+  }
+
+  function fmtTime(ms) {
+    var s = Math.max(0, Math.round(ms / 1000));
+    var m = Math.floor(s / 60);
+    s = s % 60;
+    return m + ":" + (s < 10 ? "0" : "") + s;
+  }
+
+  function fmtNum(n) { return String(n).replace(/\B(?=(\d{3})+(?!\d))/g, ","); }
+
+  function runText() {
+    var elapsed = fmtTime(Date.now() - runStart);
+    if (runPhase === "reading") {
+      var t = "Reading prompt\u2026 " + elapsed;
+      if (runProgress && runProgress.total > 0) {
+        var pct = Math.floor(100 * runProgress.processed / runProgress.total);
+        if (pct > 100) pct = 100;
+        t = "Reading prompt\u2026 " + fmtNum(runProgress.processed) + " / " + fmtNum(runProgress.total) + " tokens (" + pct + "%) \u00b7 " + elapsed;
+        var doneTok = runProgress.processed - runProgress.cache;
+        if (runProgress.time_ms > 500 && doneTok > 0) {
+          t += " \u00b7 " + (doneTok / (runProgress.time_ms / 1000)).toFixed(1) + " tok/s";
+        }
+      } else {
+        t += " \u00b7 waiting for the first token";
+      }
+      return t;
+    }
+    var t2 = "Writing reply\u2026 " + elapsed;
+    if (runFirstTokenAt) t2 += " (first token at " + fmtTime(runFirstTokenAt - runStart) + ")";
+    t2 += " \u00b7 " + currentText.length + " chars";
+    return t2;
+  }
+
+  function paintRunState() {
+    if (!runState) return;
+    runState.className = "msg run-state" + (runPhase === "writing" ? " writing" : "");
+    runState.textContent = "";
+    var sp = document.createElement("span");
+    sp.className = "spin";
+    runState.appendChild(sp);
+    var tx = document.createElement("span");
+    tx.textContent = runText();
+    runState.appendChild(tx);
+    scrollDown();
+  }
+
+  function startRunState() {
+    stopRunState();
+    runPhase = "reading";
+    runStart = Date.now();
+    runFirstTokenAt = 0;
+    runProgress = null;
+    currentText = "";
+    runState = document.createElement("div");
+    runState.className = "msg run-state";
+    chat.appendChild(runState);
+    paintRunState();
+    runTimer = setInterval(paintRunState, 250);
+  }
+
+  function stopRunState() {
+    if (runTimer) { clearInterval(runTimer); runTimer = null; }
+  }
+
+  function finishRunState(label, isNote) {
+    stopRunState();
+    if (!runState) return;
+    if (isNote) {
+      var secs = fmtTime(Date.now() - runStart);
+      var txt = label || ("Reply done in " + secs);
+      if (runFirstTokenAt) txt += " \u00b7 first token at " + fmtTime(runFirstTokenAt - runStart);
+      runState.className = "msg system-note";
+      runState.textContent = txt;
+    } else {
+      runState.remove();
+    }
+    runState = null;
   }
 
   function checkStatus() {
@@ -178,6 +286,10 @@
       var msg = obj.error.message || JSON.stringify(obj.error);
       throw new Error(msg);
     }
+    if (obj.prompt_progress) {
+      runProgress = obj.prompt_progress;
+      if (runPhase === "reading") paintRunState();
+    }
     var choices = obj.choices || [];
     if (!choices.length) return;
     var c = choices[0];
@@ -186,6 +298,11 @@
     else if (c.message && typeof c.message.content === "string") piece = c.message.content;
     else if (typeof c.text === "string") piece = c.text;
     if (piece) {
+      if (runPhase !== "writing") {
+        runPhase = "writing";
+        runFirstTokenAt = Date.now();
+        paintRunState();
+      }
       currentText += piece;
       if (current) {
         current.textContent = currentText;
@@ -197,6 +314,7 @@
   function sendMessage(prompt) {
     messages.push({ role: "user", content: prompt });
     addBubble("user", prompt);
+    startRunState();
     currentText = "";
     current = addBubble("assistant", "");
     current.classList.add("pending");
@@ -254,6 +372,7 @@
     }).then(function () {
       if (!currentText) current.textContent = "(empty reply)";
       current.classList.remove("pending");
+      finishRunState(null, true);
       if (currentText) messages.push({ role: "assistant", content: currentText });
       setBusy(false);
     }).catch(function (err) {
@@ -261,10 +380,12 @@
         if (!currentText) current.textContent = "(stopped)";
         if (currentText) messages.push({ role: "assistant", content: currentText });
         current.classList.remove("pending");
+        finishRunState("Stopped after " + fmtTime(Date.now() - runStart), true);
         setBusy(false);
         return;
       }
       if (current && !currentText) current.remove();
+      finishRunState("Request failed after " + fmtTime(Date.now() - runStart), true);
       addBubble("error", "Error: " + (err && err.message ? err.message : String(err)));
       setBusy(false);
     });

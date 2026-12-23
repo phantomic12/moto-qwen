@@ -455,6 +455,39 @@ The saved config was restored over USB adb and rebooted: serving ready in 55 s,
 push the saved good config to `/data/local/tmp/restore-cfg.tmp`, `su -c` copy
 it over `/data/local/tmp/boot-ai/config.sh`, `chmod 644`, `adb reboot`.
 
+**Final config repeat reboots (2026-12-23):** two clean cold reboots on
+12288 / 2000 MiB pager / hot 16 / idx 8, each with a short real page chat over
+the hotspot. Both: `sys.boot_completed` 36 s, serving ready 54 s and 55 s,
+hotspot up, first token at 0:04 from the page, 63-char reply in 8 s wall
+(server 6.6 s: 38 prompt tokens ~10.5 t/s, 19 reply tokens ~6 t/s), 0 LMK
+kills, `MemAvailable` after reply 1,335,920 / 1,271,356 KiB, hotspot IPs
+10.137.145.68 and 10.140.214.119 (each read as the laptop gateway). Watchdog
+started on both. Details: `tools/boot-ai/README.md` section 2.6 and
+`proof/final-reboots.txt`.
+
+**Page states (never looks dead):** while a request runs the page shows a live
+spinner, elapsed time, and phase. It sends `return_progress: true` to
+llama-server and reads the `prompt_progress` stream data, so a long prompt
+shows `Reading prompt… 13 / 38 tokens (34%) · 0:01 · 9.7 tok/s` (and
+`X / Y` climbs during a 4.5k prompt), then switches to `Writing reply… 0:04
+(first token at 0:04) · 15 chars`, and after the end shows `Reply done in
+0:06 · first token at 0:04`. Without progress data it still shows `Reading
+prompt… 0:42 · waiting for the first token`. It stays one inline file, no new
+page files, no internet.
+
+**What to expect:** boot to serving 54-55 s; short prompt ~4 s to first token
+and ~8 s wall; long prompt (~4.5k tokens) about 5.5-7 minutes to first token
+(final page run: 4,559 tokens, first token at 5:44, 345 s total, progress
+13 -> 2,061 at 2:21 -> 4,043 at 5:01 -> 4,555 at 5:44, then `Writing reply…`);
+safe context about 9.1k tokens with ~0.65 GiB free at the end; default
+`LLAMA_CTX=12288`; 16k is out; generation about 6 tok/s.
+
+**Hotspot idle shutdown:** Android turns the softap off after about 10 minutes
+with no clients (`AutoShutdownEnabled=true`, 600000 ms). Seen after the reboot
+2 tests: `wlan2` disappeared while the model, proxy and adb stayed up. Start it
+again with `cmd wifi start-softap rtwo-ai wpa2 rtwo-qwen4-ai` or keep a client
+joined.
+
 **Main risk:** memory and laptop Wi-Fi timing. The model needs most of free
 RAM, and `MemAvailable` after a long chat reply is now about 0.65 GiB at 9k
 tokens. Keep `oom_score_adj=-1000`, keep `LLAMA_CTX=12288` (16k out), and watch

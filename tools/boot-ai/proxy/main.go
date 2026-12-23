@@ -28,7 +28,7 @@ import (
 var indexHTML []byte
 
 const (
-	maxBodyBytes  = 64 << 10
+	maxBodyBytes  = 1 << 20
 	maxUpstreamKB = 32 << 10
 )
 
@@ -52,12 +52,13 @@ type chatRequest struct {
 }
 
 type upstreamRequest struct {
-	Model       string        `json:"model,omitempty"`
-	Messages    []chatMessage `json:"messages"`
-	Stream      bool          `json:"stream"`
-	Temperature float64       `json:"temperature"`
-	Seed        int           `json:"seed"`
-	MaxTokens   int           `json:"max_tokens"`
+	Model          string        `json:"model,omitempty"`
+	Messages       []chatMessage `json:"messages"`
+	Stream         bool          `json:"stream"`
+	Temperature    float64       `json:"temperature"`
+	Seed           int           `json:"seed"`
+	MaxTokens      int           `json:"max_tokens"`
+	ReturnProgress bool          `json:"return_progress,omitempty"`
 }
 
 type server struct {
@@ -329,12 +330,13 @@ func (s *server) handleChat(w http.ResponseWriter, r *http.Request) {
 
 	model := s.modelID(r.Context())
 	payload, err := json.Marshal(upstreamRequest{
-		Model:       model,
-		Messages:    in.Messages,
-		Stream:      true,
-		Temperature: 0,
-		Seed:        1,
-		MaxTokens:   maxTok,
+		Model:          model,
+		Messages:       in.Messages,
+		Stream:         true,
+		Temperature:    0,
+		Seed:           1,
+		MaxTokens:      maxTok,
+		ReturnProgress: true,
 	})
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "cannot build request")

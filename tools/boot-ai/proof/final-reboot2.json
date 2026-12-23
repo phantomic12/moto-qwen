@@ -1,0 +1,180 @@
+{
+  "url": "http://10.140.214.119:8000/",
+  "prompt": "In two short sentences, greet someone using a local AI on a phone.",
+  "reply": "Hey there! Your phone's got a brain now — hope it's a good one.",
+  "done": true,
+  "viewport": {
+    "w": 390,
+    "h": 844,
+    "dpr": 1
+  },
+  "page_title": "rtwo local AI",
+  "status_text": "model ready",
+  "stream_snapshots": [
+    {
+      "t_ms": 3400,
+      "chars": 3,
+      "text": "Hey"
+    },
+    {
+      "t_ms": 3600,
+      "chars": 9,
+      "text": "Hey there"
+    },
+    {
+      "t_ms": 3800,
+      "chars": 10,
+      "text": "Hey there!"
+    },
+    {
+      "t_ms": 4000,
+      "chars": 15,
+      "text": "Hey there! Your"
+    },
+    {
+      "t_ms": 4200,
+      "chars": 21,
+      "text": "Hey there! Your phone"
+    },
+    {
+      "t_ms": 4400,
+      "chars": 27,
+      "text": "Hey there! Your phone's got"
+    },
+    {
+      "t_ms": 4600,
+      "chars": 29,
+      "text": "Hey there! Your phone's got a"
+    },
+    {
+      "t_ms": 4800,
+      "chars": 35,
+      "text": "Hey there! Your phone's got a brain"
+    },
+    {
+      "t_ms": 5000,
+      "chars": 39,
+      "text": "Hey there! Your phone's got a brain now"
+    },
+    {
+      "t_ms": 5200,
+      "chars": 41,
+      "text": "Hey there! Your phone's got a brain now —"
+    },
+    {
+      "t_ms": 5400,
+      "chars": 46,
+      "text": "Hey there! Your phone's got a brain now — hope"
+    },
+    {
+      "t_ms": 5600,
+      "chars": 51,
+      "text": "Hey there! Your phone's got a brain now — hope it's"
+    },
+    {
+      "t_ms": 5800,
+      "chars": 53,
+      "text": "Hey there! Your phone's got a brain now — hope it's a"
+    },
+    {
+      "t_ms": 6000,
+      "chars": 58,
+      "text": "Hey there! Your phone's got a brain now — hope it's a good"
+    },
+    {
+      "t_ms": 6200,
+      "chars": 63,
+      "text": "Hey there! Your phone's got a brain now — hope it's a good one."
+    }
+  ],
+  "run_states": [
+    {
+      "t_ms": 0,
+      "text": "Reading prompt… 0:00 · waiting for the first token"
+    },
+    {
+      "t_ms": 200,
+      "text": "Reading prompt… 0 / 38 tokens (0%) · 0:00"
+    },
+    {
+      "t_ms": 600,
+      "text": "Reading prompt… 0 / 38 tokens (0%) · 0:01"
+    },
+    {
+      "t_ms": 1400,
+      "text": "Reading prompt… 13 / 38 tokens (34%) · 0:01 · 9.5 tok/s"
+    },
+    {
+      "t_ms": 1600,
+      "text": "Reading prompt… 13 / 38 tokens (34%) · 0:02 · 9.5 tok/s"
+    },
+    {
+      "t_ms": 2400,
+      "text": "Reading prompt… 13 / 38 tokens (34%) · 0:03 · 9.5 tok/s"
+    },
+    {
+      "t_ms": 3200,
+      "text": "Reading prompt… 34 / 38 tokens (89%) · 0:03 · 10.8 tok/s"
+    },
+    {
+      "t_ms": 3400,
+      "text": "Writing reply… 0:04 (first token at 0:04) · 0 chars"
+    },
+    {
+      "t_ms": 3600,
+      "text": "Writing reply… 0:04 (first token at 0:04) · 9 chars"
+    },
+    {
+      "t_ms": 4000,
+      "text": "Writing reply… 0:04 (first token at 0:04) · 10 chars"
+    },
+    {
+      "t_ms": 4200,
+      "text": "Writing reply… 0:04 (first token at 0:04) · 15 chars"
+    },
+    {
+      "t_ms": 4400,
+      "text": "Writing reply… 0:05 (first token at 0:04) · 23 chars"
+    },
+    {
+      "t_ms": 4600,
+      "text": "Writing reply… 0:05 (first token at 0:04) · 27 chars"
+    },
+    {
+      "t_ms": 4800,
+      "text": "Writing reply… 0:05 (first token at 0:04) · 35 chars"
+    },
+    {
+      "t_ms": 5000,
+      "text": "Writing reply… 0:05 (first token at 0:04) · 39 chars"
+    },
+    {
+      "t_ms": 5400,
+      "text": "Writing reply… 0:06 (first token at 0:04) · 41 chars"
+    },
+    {
+      "t_ms": 5600,
+      "text": "Writing reply… 0:06 (first token at 0:04) · 49 chars"
+    },
+    {
+      "t_ms": 5800,
+      "text": "Writing reply… 0:06 (first token at 0:04) · 51 chars"
+    },
+    {
+      "t_ms": 6000,
+      "text": "Writing reply… 0:06 (first token at 0:04) · 58 chars"
+    },
+    {
+      "t_ms": 6200,
+      "text": "Writing reply… 0:07 (first token at 0:04) · 63 chars"
+    }
+  ],
+  "requests": [
+    "http://10.140.214.119:8000/",
+    "http://10.140.214.119:8000/api/status",
+    "http://10.140.214.119:8000/api/chat",
+    "http://10.140.214.119:8000/api/status"
+  ],
+  "screenshot": "final-reboot2.png",
+  "final_text": "Chat runs on the phone. The first reply after boot can be slow.\nIn two short sentences, greet someone using a local AI on a phone.\nReply done in 0:07 · first token at 0:04\nHey there! Your phone's got a brain now — hope it's a good one."
+}

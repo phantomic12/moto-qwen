@@ -125,16 +125,21 @@ try {
     })()`);
     let reply = "";
     let done = false;
+    const runStates = [];
+    let lastRun = "";
     for (let i = 0; i < 7200; i++) {
       const st = await evaluate(cdp, `(() => {
         const bubbles = [...document.querySelectorAll('.msg.assistant')];
         const last = bubbles[bubbles.length - 1];
+        const rs = document.querySelector('.msg.run-state');
         return {
           reply: last ? last.textContent : '',
           busy: document.getElementById('send').classList.contains('stop'),
           status: document.getElementById('status').textContent,
+          run: rs ? rs.textContent : '',
         };
       })()`);
+      if (st.run && st.run !== lastRun) { lastRun = st.run; runStates.push({ t_ms: i * 250, text: st.run }); }
       if (st.reply) reply = st.reply;
       if (!st.busy && reply) { done = true; break; }
       await sleep(250);
@@ -146,7 +151,7 @@ try {
       try { sample = execSync(process.env.SAMPLE_CMD, { encoding: "utf8", timeout: 30000 }).trim(); }
       catch (e) { sample = "SAMPLE_CMD failed: " + (e.message || e); }
     }
-    turns.push({ turn: t + 1, prompt_chars: prompt.length, reply: reply.slice(0, 200), seconds, sample });
+    turns.push({ turn: t + 1, prompt_chars: prompt.length, reply: reply.slice(0, 200), seconds, sample, run_states: runStates });
     console.log(`turn ${t + 1}: chars=${prompt.length} seconds=${seconds} reply=${JSON.stringify(reply.slice(0, 80))}`);
     console.log("SAMPLE after turn " + (t + 1) + ":\n" + sample);
   }

@@ -1,0 +1,1456 @@
+{
+  "url": "http://127.0.0.1:8001/",
+  "turns": [
+    {
+      "turn": 1,
+      "prompt_chars": 21477,
+      "reply": "OK",
+      "seconds": 345,
+      "sample": "",
+      "run_states": [
+        {
+          "t_ms": 0,
+          "text": "Reading prompt… 0:00 · waiting for the first token"
+        },
+        {
+          "t_ms": 250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:00"
+        },
+        {
+          "t_ms": 500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:01"
+        },
+        {
+          "t_ms": 1500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:02"
+        },
+        {
+          "t_ms": 2500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:03"
+        },
+        {
+          "t_ms": 3500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:04"
+        },
+        {
+          "t_ms": 4250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:05"
+        },
+        {
+          "t_ms": 5250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:06"
+        },
+        {
+          "t_ms": 6250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:07"
+        },
+        {
+          "t_ms": 7250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:08"
+        },
+        {
+          "t_ms": 8250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:09"
+        },
+        {
+          "t_ms": 9000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:10"
+        },
+        {
+          "t_ms": 10000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:11"
+        },
+        {
+          "t_ms": 11000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:12"
+        },
+        {
+          "t_ms": 12000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:13"
+        },
+        {
+          "t_ms": 13000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:14"
+        },
+        {
+          "t_ms": 13750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:15"
+        },
+        {
+          "t_ms": 14750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:16"
+        },
+        {
+          "t_ms": 15750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:17"
+        },
+        {
+          "t_ms": 16750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:18"
+        },
+        {
+          "t_ms": 17750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:19"
+        },
+        {
+          "t_ms": 18500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:20"
+        },
+        {
+          "t_ms": 19500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:21"
+        },
+        {
+          "t_ms": 20500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:22"
+        },
+        {
+          "t_ms": 21500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:23"
+        },
+        {
+          "t_ms": 22500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:24"
+        },
+        {
+          "t_ms": 23250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:25"
+        },
+        {
+          "t_ms": 24250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:26"
+        },
+        {
+          "t_ms": 25250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:27"
+        },
+        {
+          "t_ms": 26250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:28"
+        },
+        {
+          "t_ms": 27250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:29"
+        },
+        {
+          "t_ms": 28000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:30"
+        },
+        {
+          "t_ms": 29000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:31"
+        },
+        {
+          "t_ms": 30000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:32"
+        },
+        {
+          "t_ms": 31000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:33"
+        },
+        {
+          "t_ms": 32000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:34"
+        },
+        {
+          "t_ms": 32750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:35"
+        },
+        {
+          "t_ms": 33750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:36"
+        },
+        {
+          "t_ms": 34750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:37"
+        },
+        {
+          "t_ms": 35750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:38"
+        },
+        {
+          "t_ms": 36750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:39"
+        },
+        {
+          "t_ms": 37500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:40"
+        },
+        {
+          "t_ms": 38500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:41"
+        },
+        {
+          "t_ms": 39500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:42"
+        },
+        {
+          "t_ms": 40500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:43"
+        },
+        {
+          "t_ms": 41500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:44"
+        },
+        {
+          "t_ms": 42250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:45"
+        },
+        {
+          "t_ms": 43250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:46"
+        },
+        {
+          "t_ms": 44250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:47"
+        },
+        {
+          "t_ms": 45250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:48"
+        },
+        {
+          "t_ms": 46000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:49"
+        },
+        {
+          "t_ms": 47000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:50"
+        },
+        {
+          "t_ms": 48000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:51"
+        },
+        {
+          "t_ms": 49000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:52"
+        },
+        {
+          "t_ms": 50000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:53"
+        },
+        {
+          "t_ms": 50750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:54"
+        },
+        {
+          "t_ms": 51750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:55"
+        },
+        {
+          "t_ms": 52750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:56"
+        },
+        {
+          "t_ms": 53750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:57"
+        },
+        {
+          "t_ms": 54750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:58"
+        },
+        {
+          "t_ms": 55500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 0:59"
+        },
+        {
+          "t_ms": 56500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:00"
+        },
+        {
+          "t_ms": 57500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:01"
+        },
+        {
+          "t_ms": 58500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:02"
+        },
+        {
+          "t_ms": 59500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:03"
+        },
+        {
+          "t_ms": 60250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:04"
+        },
+        {
+          "t_ms": 61250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:05"
+        },
+        {
+          "t_ms": 62250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:06"
+        },
+        {
+          "t_ms": 63250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:07"
+        },
+        {
+          "t_ms": 64250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:08"
+        },
+        {
+          "t_ms": 65000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:09"
+        },
+        {
+          "t_ms": 66000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:10"
+        },
+        {
+          "t_ms": 67000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:11"
+        },
+        {
+          "t_ms": 68000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:12"
+        },
+        {
+          "t_ms": 69000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:13"
+        },
+        {
+          "t_ms": 69750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:14"
+        },
+        {
+          "t_ms": 70750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:15"
+        },
+        {
+          "t_ms": 71750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:16"
+        },
+        {
+          "t_ms": 72750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:17"
+        },
+        {
+          "t_ms": 73750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:18"
+        },
+        {
+          "t_ms": 74500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:19"
+        },
+        {
+          "t_ms": 75500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:20"
+        },
+        {
+          "t_ms": 76500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:21"
+        },
+        {
+          "t_ms": 77500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:22"
+        },
+        {
+          "t_ms": 78250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:23"
+        },
+        {
+          "t_ms": 79250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:24"
+        },
+        {
+          "t_ms": 80250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:25"
+        },
+        {
+          "t_ms": 81250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:26"
+        },
+        {
+          "t_ms": 82000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:27"
+        },
+        {
+          "t_ms": 83000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:28"
+        },
+        {
+          "t_ms": 84000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:29"
+        },
+        {
+          "t_ms": 85000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:30"
+        },
+        {
+          "t_ms": 86000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:31"
+        },
+        {
+          "t_ms": 86750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:32"
+        },
+        {
+          "t_ms": 87750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:33"
+        },
+        {
+          "t_ms": 88750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:34"
+        },
+        {
+          "t_ms": 89750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:35"
+        },
+        {
+          "t_ms": 90750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:36"
+        },
+        {
+          "t_ms": 91500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:37"
+        },
+        {
+          "t_ms": 92500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:38"
+        },
+        {
+          "t_ms": 93500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:39"
+        },
+        {
+          "t_ms": 94500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:40"
+        },
+        {
+          "t_ms": 95250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:41"
+        },
+        {
+          "t_ms": 96250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:42"
+        },
+        {
+          "t_ms": 97250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:43"
+        },
+        {
+          "t_ms": 98250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:44"
+        },
+        {
+          "t_ms": 99250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:45"
+        },
+        {
+          "t_ms": 100000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:46"
+        },
+        {
+          "t_ms": 101000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:47"
+        },
+        {
+          "t_ms": 102000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:48"
+        },
+        {
+          "t_ms": 103000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:49"
+        },
+        {
+          "t_ms": 104000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:50"
+        },
+        {
+          "t_ms": 104750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:51"
+        },
+        {
+          "t_ms": 105750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:52"
+        },
+        {
+          "t_ms": 106750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:53"
+        },
+        {
+          "t_ms": 107750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:54"
+        },
+        {
+          "t_ms": 108750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:55"
+        },
+        {
+          "t_ms": 109500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:56"
+        },
+        {
+          "t_ms": 110500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:57"
+        },
+        {
+          "t_ms": 111500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:58"
+        },
+        {
+          "t_ms": 112500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 1:59"
+        },
+        {
+          "t_ms": 113500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 2:00"
+        },
+        {
+          "t_ms": 114250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 2:01"
+        },
+        {
+          "t_ms": 115250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 2:02"
+        },
+        {
+          "t_ms": 116250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 2:03"
+        },
+        {
+          "t_ms": 117250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 2:04"
+        },
+        {
+          "t_ms": 118250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 2:05"
+        },
+        {
+          "t_ms": 119000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 2:06"
+        },
+        {
+          "t_ms": 120000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 2:07"
+        },
+        {
+          "t_ms": 121000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 2:08"
+        },
+        {
+          "t_ms": 122000,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 2:09"
+        },
+        {
+          "t_ms": 122750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 2:10"
+        },
+        {
+          "t_ms": 123750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 2:11"
+        },
+        {
+          "t_ms": 124750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 2:12"
+        },
+        {
+          "t_ms": 125750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 2:13"
+        },
+        {
+          "t_ms": 126750,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 2:14"
+        },
+        {
+          "t_ms": 127500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 2:15"
+        },
+        {
+          "t_ms": 128500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 2:16"
+        },
+        {
+          "t_ms": 129500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 2:17"
+        },
+        {
+          "t_ms": 130500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 2:18"
+        },
+        {
+          "t_ms": 131500,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 2:19"
+        },
+        {
+          "t_ms": 132250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 2:20"
+        },
+        {
+          "t_ms": 133250,
+          "text": "Reading prompt… 13 / 4,559 tokens (0%) · 2:21"
+        },
+        {
+          "t_ms": 133750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:21 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 134250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:22 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 135250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:23 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 136000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:24 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 137000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:25 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 138000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:26 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 139000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:27 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 140000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:28 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 140750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:29 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 141750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:30 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 142750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:31 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 143750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:32 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 144750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:33 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 145500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:34 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 146500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:35 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 147500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:36 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 148500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:37 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 149500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:38 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 150250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:39 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 151250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:40 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 152250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:41 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 153250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:42 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 154250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:43 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 155000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:44 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 156000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:45 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 157000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:46 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 158000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:47 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 159000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:48 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 159750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:49 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 160750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:50 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 161750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:51 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 162750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:52 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 163750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:53 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 164500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:54 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 165500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:55 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 166500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:56 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 167500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:57 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 168250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:58 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 169250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 2:59 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 170250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:00 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 171250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:01 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 172250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:02 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 173000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:03 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 174000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:04 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 175000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:05 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 176000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:06 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 176750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:07 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 177750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:08 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 178750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:09 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 179750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:10 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 180750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:11 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 181500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:12 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 182500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:13 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 183500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:14 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 184500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:15 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 185500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:16 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 186250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:17 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 187250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:18 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 188250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:19 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 189250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:20 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 190250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:21 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 191000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:22 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 192000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:23 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 193000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:24 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 194000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:25 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 195000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:26 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 195750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:27 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 196750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:28 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 197750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:29 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 198750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:30 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 199500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:31 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 200500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:32 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 201500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:33 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 202500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:34 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 203500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:35 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 204250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:36 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 205250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:37 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 206250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:38 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 207250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:39 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 208250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:40 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 209000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:41 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 210000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:42 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 211000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:43 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 212000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:44 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 213000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:45 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 213750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:46 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 214750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:47 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 215750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:48 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 216750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:49 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 217500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:50 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 218500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:51 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 219500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:52 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 220500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:53 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 221500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:54 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 222250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:55 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 223250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:56 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 224250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:57 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 225250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:58 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 226250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 3:59 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 227000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:00 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 228000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:01 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 229000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:02 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 230000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:03 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 230750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:04 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 231750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:05 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 232750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:06 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 233750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:07 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 234750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:08 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 235500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:09 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 236500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:10 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 237500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:11 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 238500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:12 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 239250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:13 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 240250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:14 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 241250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:15 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 242250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:16 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 243250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:17 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 244000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:18 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 245000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:19 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 246000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:20 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 247000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:21 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 248000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:22 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 248750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:23 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 249750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:24 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 250750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:25 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 251750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:26 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 252750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:27 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 253500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:28 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 254500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:29 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 255500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:30 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 256500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:31 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 257500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:32 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 258250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:33 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 259250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:34 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 260250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:35 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 261250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:36 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 262250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:37 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 263000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:38 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 264000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:39 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 265000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:40 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 266000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:41 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 266750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:42 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 267750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:43 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 268750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:44 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 269750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:45 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 270750,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:46 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 271500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:47 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 272500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:48 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 273500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:49 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 274500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:50 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 275500,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:51 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 276250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:52 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 277250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:53 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 278250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:54 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 279250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:55 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 280250,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:56 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 281000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:57 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 282000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:58 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 283000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 4:59 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 284000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 5:00 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 285000,
+          "text": "Reading prompt… 2,061 / 4,559 tokens (45%) · 5:01 · 14.5 tok/s"
+        },
+        {
+          "t_ms": 285250,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:01 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 285750,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:02 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 286750,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:03 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 287750,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:04 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 288750,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:05 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 289750,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:06 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 290500,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:07 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 291500,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:08 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 292500,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:09 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 293500,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:10 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 294250,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:11 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 295250,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:12 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 296250,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:13 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 297250,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:14 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 298250,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:15 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 299000,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:16 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 300000,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:17 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 301000,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:18 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 302000,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:19 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 303000,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:20 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 303750,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:21 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 304750,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:22 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 305750,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:23 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 306750,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:24 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 307750,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:25 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 308500,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:26 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 309500,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:27 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 310500,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:28 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 311500,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:29 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 312250,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:30 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 313250,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:31 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 314250,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:32 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 315250,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:33 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 316250,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:34 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 317000,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:35 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 318000,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:36 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 319000,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:37 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 320000,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:38 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 321000,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:39 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 321750,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:40 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 322750,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:41 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 323750,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:42 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 324750,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:43 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 325750,
+          "text": "Reading prompt… 4,043 / 4,559 tokens (88%) · 5:44 · 13.4 tok/s"
+        },
+        {
+          "t_ms": 326000,
+          "text": "Reading prompt… 4,555 / 4,559 tokens (99%) · 5:44 · 13.2 tok/s"
+        },
+        {
+          "t_ms": 326500,
+          "text": "Writing reply… 5:45 (first token at 5:44) · 2 chars"
+        }
+      ]
+    },
+    {
+      "turn": 2,
+      "prompt_chars": 129,
+      "reply": "OK",
+      "seconds": 6,
+      "sample": "",
+      "run_states": [
+        {
+          "t_ms": 0,
+          "text": "Reading prompt… 0:00 · waiting for the first token"
+        },
+        {
+          "t_ms": 250,
+          "text": "Reading prompt… 4,560 / 4,603 tokens (99%) · 0:00"
+        },
+        {
+          "t_ms": 500,
+          "text": "Reading prompt… 4,562 / 4,603 tokens (99%) · 0:01"
+        },
+        {
+          "t_ms": 1500,
+          "text": "Reading prompt… 4,562 / 4,603 tokens (99%) · 0:02"
+        },
+        {
+          "t_ms": 2500,
+          "text": "Reading prompt… 4,562 / 4,603 tokens (99%) · 0:03"
+        },
+        {
+          "t_ms": 3500,
+          "text": "Reading prompt… 4,562 / 4,603 tokens (99%) · 0:04"
+        },
+        {
+          "t_ms": 4500,
+          "text": "Reading prompt… 4,599 / 4,603 tokens (99%) · 0:05 · 8.6 tok/s"
+        },
+        {
+          "t_ms": 5000,
+          "text": "Writing reply… 0:05 (first token at 0:05) · 2 chars"
+        }
+      ]
+    }
+  ],
+  "screenshot": "tools/boot-ai/proof/long-prompt.png"
+}
