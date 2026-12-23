@@ -1,0 +1,830 @@
+/// Read-only Qwen4 (qwen4exp) loader report: metadata, tensor role table,
+/// tokenizer parity cases, and memory math. No forward pass.
+///
+/// Usage: qwen4_read SHARD1 SHARD2
+namespace bl.qwen4read
+
+const NONE: u64 = 0xffffffffffffffffu64
+const TOK_HT: u64 = 524288u64
+const MERGE_HT: u64 = 1048576u64
+const ROLE_N: u64 = 18u64
+
+struct Tok {
+    tht: Vec<u64>,
+    mht: Vec<u64>,
+    mlo: Vec<u64>,
+    mll: Vec<u32>,
+    mro: Vec<u64>,
+    mrl: Vec<u32>,
+}
+
+fn hash_bytes(a: [u8], off: u64, len: u64) -> u64 {
+    let h: u64 = 2166136261u64
+    for i in 0..len {
+        h = ((h ^ a[off + i].to_u64()) * 16777619u64) & 0xffffffffu64
+    }
+    h
+}
+
+fn pair_hash(a: [u8], ao: u64, alen: u64, c: [u8], co: u64, clen: u64) -> u64 {
+    let h1: u64 = hash_bytes(a, ao, alen)
+    let h2: u64 = hash_bytes(c, co, clen)
+    let h: u64 = h1 ^ ((h2 * 16777619u64) & 0xffffffffu64)
+    (h * 2654435761u64) & 0xffffffffu64
+}
+
+fn eq_bytes(a: [u8], ao: u64, c: [u8], co: u64, len: u64) -> bool {
+    for i in 0..len {
+        if a[ao + i] != c[co + i] { return false }
+    }
+    true
+}
+
+fn build_tok(b: [u8], m: bl.model.Model) -> Tok {
+    let tht: Vec<u64> = Vec.filled<u64>(TOK_HT, 0u64)
+    let nt: u64 = m.tok_off.len()
+    for id in 0..nt {
+        let len: u64 = m.tok_len[id].to_u64()
+        let h: u64 = hash_bytes(b, m.tok_off[id], len) & (TOK_HT - 1u64)
+        while tht[h] != 0u64 { h = (h + 1u64) & (TOK_HT - 1u64) }
+        tht[h] = id + 1u64
+    }
+    let mht: Vec<u64> = Vec.filled<u64>(MERGE_HT, 0u64)
+    let mlo: Vec<u64> = Vec.with_capacity<u64>(m.merge_off.len())
+    let mll: Vec<u32> = Vec.with_capacity<u32>(m.merge_off.len())
+    let mro: Vec<u64> = Vec.with_capacity<u64>(m.merge_off.len())
+    let mrl: Vec<u32> = Vec.with_capacity<u32>(m.merge_off.len())
+    let nm: u64 = m.merge_off.len()
+    for i in 0..nm {
+        let mo: u64 = m.merge_off[i]
+        let ml: u64 = m.merge_len[i].to_u64()
+        let sp: u64 = 0u64
+        while sp < ml && b[mo + sp] != 32u8 { sp += 1u64 }
+        let llo: u64 = mo
+        let lll: u64 = sp
+        let rlo: u64 = mo + sp + 1u64
+        let rll: u64 = ml - sp - 1u64
+        mlo.push(llo)
+        mll.push(lll.to_u32())
+        mro.push(rlo)
+        mrl.push(rll.to_u32())
+        let h: u64 = pair_hash(b, llo, lll, b, rlo, rll) & (MERGE_HT - 1u64)
+        while mht[h] != 0u64 { h = (h + 1u64) & (MERGE_HT - 1u64) }
+        mht[h] = i + 1u64
+    }
+    Tok { tht: tht, mht: mht, mlo: mlo, mll: mll, mro: mro, mrl: mrl }
+}
+
+fn lookup_token(w: [u8], wo: u64, wl: u64, b: [u8], m: bl.model.Model, t: Tok) -> u64 {
+    let h: u64 = hash_bytes(w, wo, wl) & (TOK_HT - 1u64)
+    let lo: u64 = 0u64
+    let hi: u64 = TOK_HT
+    while hi - lo > 0u64 {
+        let e: u64 = t.tht[h]
+        if e == 0u64 { return NONE }
+        let id: u64 = e - 1u64
+        if m.tok_len[id].to_u64() == wl && eq_bytes(w, wo, b, m.tok_off[id], wl) { return id }
+        h = (h + 1u64) & (TOK_HT - 1u64)
+        lo += 1u64
+    }
+    NONE
+}
+
+fn lookup_rank(w: [u8], lo0: u64, ll0: u64, ro0: u64, rl0: u64, b: [u8], t: Tok) -> u64 {
+    let h: u64 = pair_hash(w, lo0, ll0, w, ro0, rl0) & (MERGE_HT - 1u64)
+    let n: u64 = 0u64
+    while n < MERGE_HT {
+        let e: u64 = t.mht[h]
+        if e == 0u64 { return NONE }
+        let rank: u64 = e - 1u64
+        if t.mll[rank].to_u64() == ll0 && t.mrl[rank].to_u64() == rl0
+            && eq_bytes(w, lo0, b, t.mlo[rank], ll0)
+            && eq_bytes(w, ro0, b, t.mro[rank], rl0) {
+            return rank
+        }
+        h = (h + 1u64) & (MERGE_HT - 1u64)
+        n += 1u64
+    }
+    NONE
+}
+
+fn mapped_cp(orig: u8) -> u32 {
+    let v: u32 = orig.to_u32()
+    if (v >= 33u32 && v <= 126u32) || (v >= 161u32 && v <= 172u32) || (v >= 174u32 && v <= 255u32) {
+        v
+    } else if v <= 32u32 {
+        256u32 + v
+    } else if v >= 127u32 && v <= 160u32 {
+        256u32 + v - 94u32
+    } else {
+        323u32
+    }
+}
+
+fn mapped_inv(cp: u32) -> u8 {
+    if cp < 256u32 { return cp.to_u8() }
+    let r: u32 = cp - 256u32
+    if r < 33u32 { return r.to_u8() }
+    if r < 67u32 { return (127u32 + r - 33u32).to_u8() }
+    173u8
+}
+
+fn bpe_word(w: [u8], wlen: u64, b: [u8], m: bl.model.Model, t: Tok) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity<u64>(8u64)
+    if wlen == 0u64 { return out }
+    let whole: u64 = lookup_token(w, 0u64, wlen, b, m, t)
+    if whole != NONE {
+        out.push(whole)
+        return out
+    }
+    let starts: [u64; 512] = [0u64; 512]
+    let lens: [u64; 512] = [0u64; 512]
+    let ns: u64 = 0u64
+    let p0: u64 = 0u64
+    while p0 < wlen {
+        let b0: u32 = w[p0].to_u32()
+        let cl: u64 = if b0 < 128u32 { 1u64 } else if b0 < 224u32 { 2u64 } else if b0 < 240u32 { 3u64 } else { 4u64 }
+        starts[ns] = p0
+        lens[ns] = cl
+        ns += 1u64
+        p0 += cl
+    }
+    let more: bool = true
+    while more {
+        let best_rank: u64 = NONE
+        let best_l: u64 = NONE
+        let best_r: u64 = NONE
+        let j: u64 = 0u64
+        while j < ns {
+            if lens[j] > 0u64 {
+                let k: u64 = j + 1u64
+                while k < ns && lens[k] == 0u64 { k += 1u64 }
+                if k < ns {
+                    let r: u64 = lookup_rank(w, starts[j], lens[j], starts[k], lens[k], b, t)
+                    if r < best_rank {
+                        best_rank = r
+                        best_l = j
+                        best_r = k
+                    }
+                }
+            }
+            j += 1u64
+        }
+        if best_rank == NONE {
+            more = false
+        } else {
+            lens[best_l] += lens[best_r]
+            lens[best_r] = 0u64
+        }
+    }
+    for j in 0..ns {
+        if lens[j] > 0u64 {
+            let id: u64 = lookup_token(w, starts[j], lens[j], b, m, t)
+            out.push(id)
+        }
+    }
+    out
+}
+
+fn is_space_cp(cp: u32) -> bool {
+    cp == 32u32 || (cp >= 9u32 && cp <= 13u32) || cp == 160u32
+        || (cp >= 0x2000u32 && cp <= 0x200au32) || cp == 0x2028u32 || cp == 0x2029u32
+        || cp == 0x202fu32 || cp == 0x205fu32 || cp == 0x3000u32
+}
+
+fn is_letter_cp(cp: u32) -> bool {
+    if cp < 128u32 {
+        return (cp >= 65u32 && cp <= 90u32) || (cp >= 97u32 && cp <= 122u32)
+    }
+    if cp >= 0xc0u32 && cp <= 0xffu32 {
+        return cp != 0xd7u32 && cp != 0xf7u32
+    }
+    if cp >= 0x100u32 && cp <= 0x24fu32 { return true }
+    if cp >= 0x370u32 && cp <= 0x3ffu32 { return true }
+    if cp >= 0x400u32 && cp <= 0x4ffu32 { return true }
+    if cp >= 0x590u32 && cp <= 0x5ffu32 { return true }
+    if cp >= 0x620u32 && cp <= 0x64au32 { return true }
+    if cp >= 0x660u32 && cp <= 0x66fu32 { return true }
+    if cp >= 0x671u32 && cp <= 0x6d3u32 { return true }
+    if cp >= 0x3040u32 && cp <= 0x30ffu32 { return true }
+    if cp >= 0x4e00u32 && cp <= 0x9fffu32 { return true }
+    if cp >= 0xac00u32 && cp <= 0xd7afu32 { return true }
+    false
+}
+
+fn is_mark_cp(cp: u32) -> bool {
+    (cp >= 0x300u32 && cp <= 0x36fu32)
+        || (cp >= 0x591u32 && cp <= 0x5bdu32)
+        || (cp >= 0x610u32 && cp <= 0x61au32)
+        || (cp >= 0x64bu32 && cp <= 0x65fu32)
+        || (cp >= 0x1ab0u32 && cp <= 0x1affu32)
+        || (cp >= 0x20d0u32 && cp <= 0x20ffu32)
+        || (cp >= 0xfe20u32 && cp <= 0xfe2fu32)
+}
+
+fn is_number_cp(cp: u32) -> bool {
+    (cp >= 48u32 && cp <= 57u32) || (cp >= 0x660u32 && cp <= 0x669u32)
+        || (cp >= 0x6f0u32 && cp <= 0x6f9u32) || (cp >= 0xff10u32 && cp <= 0xff19u32)
+}
+
+fn lower_ascii(cp: u32) -> u32 {
+    if cp >= 65u32 && cp <= 90u32 { cp + 32u32 } else { cp }
+}
+
+fn contraction_len(cps: Vec<u32>, i: u64, n: u64) -> u64 {
+    if i >= n || cps[i] != 39u32 { return 0u64 }
+    if i + 1u64 >= n { return 0u64 }
+    let a: u32 = lower_ascii(cps[i + 1u64])
+    if a == 115u32 || a == 116u32 || a == 109u32 || a == 100u32 { return 2u64 }
+    if i + 2u64 >= n { return 0u64 }
+    let b: u32 = lower_ascii(cps[i + 2u64])
+    if (a == 114u32 || a == 118u32) && b == 101u32 { return 3u64 }
+    if (a == 108u32 || a == 108u32) && b == 108u32 { return 3u64 }
+    if a == 108u32 && b == 108u32 { return 3u64 }
+    0u64
+}
+
+fn encode_segment(seg: [u8], b: [u8], m: bl.model.Model, t: Tok) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity<u64>(32u64)
+    let cap: u64 = seg.len
+    if cap == 0u64 { return out }
+    let cps: Vec<u32> = Vec.with_capacity<u32>(cap)
+    let boff: Vec<u64> = Vec.with_capacity<u64>(cap)
+    let p: u64 = 0u64
+    while p < cap {
+        let b0: u32 = seg[p].to_u32()
+        let cp: u32 = if b0 < 0x80u32 {
+            b0
+        } else if b0 < 0xe0u32 {
+            ((b0 & 31u32) << 6u32) | (seg[p + 1u64].to_u32() & 63u32)
+        } else if b0 < 0xf0u32 {
+            ((b0 & 15u32) << 12u32) | ((seg[p + 1u64].to_u32() & 63u32) << 6u32) | (seg[p + 2u64].to_u32() & 63u32)
+        } else {
+            ((b0 & 7u32) << 18u32) | ((seg[p + 1u64].to_u32() & 63u32) << 12u32)
+                | ((seg[p + 2u64].to_u32() & 63u32) << 6u32) | (seg[p + 3u64].to_u32() & 63u32)
+        }
+        cps.push(cp)
+        boff.push(p)
+        let cl: u64 = if b0 < 0x80u32 { 1u64 } else if b0 < 0xe0u32 { 2u64 } else if b0 < 0xf0u32 { 3u64 } else { 4u64 }
+        p += cl
+    }
+    let nc: u64 = cps.len()
+    let i: u64 = 0u64
+    while i < nc {
+        let clen: u64 = contraction_len(cps, i, nc)
+        if clen > 0u64 {
+            let rs: u64 = boff[i]
+            let re: u64 = if i + clen < nc { boff[i + clen] } else { cap }
+            let wbuf: [u8; 2048] = [0u8; 2048]
+            let wlen: u64 = 0u64
+            for bp in rs..re {
+                let cp: u32 = mapped_cp(seg[bp])
+                if cp < 0x80u32 {
+                    wbuf[wlen] = cp.to_u8()
+                    wlen += 1u64
+                } else {
+                    wbuf[wlen] = (0xc0u32 | (cp >> 6u32)).to_u8()
+                    wbuf[wlen + 1u64] = (0x80u32 | (cp & 0x3fu32)).to_u8()
+                    wlen += 2u64
+                }
+            }
+            let ids: Vec<u64> = bpe_word(wbuf[0..wlen], wlen, b, m, t)
+            for z in 0..ids.len() { out.push(ids[z]) }
+            i += clen
+        } else if is_letter_cp(cps[i]) || is_mark_cp(cps[i]) {
+            let j: u64 = i + 1u64
+            while j < nc && (is_letter_cp(cps[j]) || is_mark_cp(cps[j])) { j += 1u64 }
+            let rs: u64 = boff[i]
+            let re: u64 = if j < nc { boff[j] } else { cap }
+            let wbuf: [u8; 2048] = [0u8; 2048]
+            let wlen: u64 = 0u64
+            for bp in rs..re {
+                let cp: u32 = mapped_cp(seg[bp])
+                if cp < 0x80u32 {
+                    wbuf[wlen] = cp.to_u8()
+                    wlen += 1u64
+                } else {
+                    wbuf[wlen] = (0xc0u32 | (cp >> 6u32)).to_u8()
+                    wbuf[wlen + 1u64] = (0x80u32 | (cp & 0x3fu32)).to_u8()
+                    wlen += 2u64
+                }
+            }
+            let ids: Vec<u64> = bpe_word(wbuf[0..wlen], wlen, b, m, t)
+            for z in 0..ids.len() { out.push(ids[z]) }
+            i = j
+        } else if cps[i] != 13u32 && cps[i] != 10u32 && !is_letter_cp(cps[i]) && !is_number_cp(cps[i])
+            && i + 1u64 < nc && (is_letter_cp(cps[i + 1u64]) || is_mark_cp(cps[i + 1u64])) {
+            let j: u64 = i + 2u64
+            while j < nc && (is_letter_cp(cps[j]) || is_mark_cp(cps[j])) { j += 1u64 }
+            let rs: u64 = boff[i]
+            let re: u64 = if j < nc { boff[j] } else { cap }
+            let wbuf: [u8; 2048] = [0u8; 2048]
+            let wlen: u64 = 0u64
+            for bp in rs..re {
+                let cp: u32 = mapped_cp(seg[bp])
+                if cp < 0x80u32 {
+                    wbuf[wlen] = cp.to_u8()
+                    wlen += 1u64
+                } else {
+                    wbuf[wlen] = (0xc0u32 | (cp >> 6u32)).to_u8()
+                    wbuf[wlen + 1u64] = (0x80u32 | (cp & 0x3fu32)).to_u8()
+                    wlen += 2u64
+                }
+            }
+            let ids: Vec<u64> = bpe_word(wbuf[0..wlen], wlen, b, m, t)
+            for z in 0..ids.len() { out.push(ids[z]) }
+            i = j
+        } else if is_number_cp(cps[i]) {
+            let rs: u64 = boff[i]
+            let re: u64 = if i + 1u64 < nc { boff[i + 1u64] } else { cap }
+            let wbuf: [u8; 2048] = [0u8; 2048]
+            let wlen: u64 = 0u64
+            for bp in rs..re {
+                let cp: u32 = mapped_cp(seg[bp])
+                if cp < 0x80u32 {
+                    wbuf[wlen] = cp.to_u8()
+                    wlen += 1u64
+                } else {
+                    wbuf[wlen] = (0xc0u32 | (cp >> 6u32)).to_u8()
+                    wbuf[wlen + 1u64] = (0x80u32 | (cp & 0x3fu32)).to_u8()
+                    wlen += 2u64
+                }
+            }
+            let ids: Vec<u64> = bpe_word(wbuf[0..wlen], wlen, b, m, t)
+            for z in 0..ids.len() { out.push(ids[z]) }
+            i += 1u64
+        } else if (cps[i] == 32u32 && i + 1u64 < nc
+                && !is_space_cp(cps[i + 1u64]) && !is_letter_cp(cps[i + 1u64])
+                && !is_mark_cp(cps[i + 1u64]) && !is_number_cp(cps[i + 1u64]))
+            || (!is_space_cp(cps[i]) && !is_letter_cp(cps[i])
+                && !is_mark_cp(cps[i]) && !is_number_cp(cps[i])) {
+            // punctuation / symbol run: optional ASCII space + run, then CR/LF
+            let j: u64 = i
+            if cps[i] == 32u32 { j = i + 2u64 } else { j = i + 1u64 }
+            while j < nc && !is_space_cp(cps[j]) && !is_letter_cp(cps[j])
+                && !is_mark_cp(cps[j]) && !is_number_cp(cps[j]) { j += 1u64 }
+            while j < nc && (cps[j] == 13u32 || cps[j] == 10u32) { j += 1u64 }
+            let rs: u64 = boff[i]
+            let re: u64 = if j < nc { boff[j] } else { cap }
+            let wbuf: [u8; 2048] = [0u8; 2048]
+            let wlen: u64 = 0u64
+            for bp in rs..re {
+                let cp: u32 = mapped_cp(seg[bp])
+                if cp < 0x80u32 {
+                    wbuf[wlen] = cp.to_u8()
+                    wlen += 1u64
+                } else {
+                    wbuf[wlen] = (0xc0u32 | (cp >> 6u32)).to_u8()
+                    wbuf[wlen + 1u64] = (0x80u32 | (cp & 0x3fu32)).to_u8()
+                    wlen += 2u64
+                }
+            }
+            let ids: Vec<u64> = bpe_word(wbuf[0..wlen], wlen, b, m, t)
+            for z in 0..ids.len() { out.push(ids[z]) }
+            i = j
+        } else {
+            // whitespace run: match through last newline, or leave one space
+            // before the next token when a run of >= 2 spaces meets non-space
+            let j: u64 = i + 1u64
+            while j < nc && is_space_cp(cps[j]) { j += 1u64 }
+            let lastnl: u64 = NONE
+            for k in i..j {
+                if cps[k] == 10u32 || cps[k] == 13u32 { lastnl = k }
+            }
+            let je: u64 = j
+            if lastnl != NONE {
+                je = lastnl + 1u64
+            } else if j < nc && j - i >= 2u64 {
+                je = j - 1u64
+            }
+            let rs: u64 = boff[i]
+            let re: u64 = if je < nc { boff[je] } else { cap }
+            let wbuf: [u8; 2048] = [0u8; 2048]
+            let wlen: u64 = 0u64
+            for bp in rs..re {
+                let cp: u32 = mapped_cp(seg[bp])
+                if cp < 0x80u32 {
+                    wbuf[wlen] = cp.to_u8()
+                    wlen += 1u64
+                } else {
+                    wbuf[wlen] = (0xc0u32 | (cp >> 6u32)).to_u8()
+                    wbuf[wlen + 1u64] = (0x80u32 | (cp & 0x3fu32)).to_u8()
+                    wlen += 2u64
+                }
+            }
+            let ids: Vec<u64> = bpe_word(wbuf[0..wlen], wlen, b, m, t)
+            for z in 0..ids.len() { out.push(ids[z]) }
+            i = je
+        }
+    }
+    out
+}
+
+fn special_at(raw: [u8], pos: u64, b: [u8], m: bl.model.Model) -> (u64, u64) {
+    let nt: u64 = m.tok_type.len()
+    for id in 0..nt {
+        if m.tok_type[id] == 3u8 {
+            let tl: u64 = m.tok_len[id].to_u64()
+            if pos + tl <= raw.len {
+                let ok: bool = true
+                for k in 0..tl {
+                    if raw[pos + k] != b[m.tok_off[id] + k] { ok = false; break }
+                }
+                if ok { return (id, tl) }
+            }
+        }
+    }
+    (NONE, 0u64)
+}
+
+fn encode_text(raw: [u8], b: [u8], m: bl.model.Model, t: Tok) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity<u64>(64u64)
+    let n: u64 = raw.len
+    let pos: u64 = 0u64
+    let seg_start: u64 = 0u64
+    while pos < n {
+        let sp = special_at(raw, pos, b, m)
+        let sid: u64 = sp.0
+        let slen: u64 = sp.1
+        if sid != NONE {
+            if pos > seg_start {
+                let ids: Vec<u64> = encode_segment(raw[seg_start..pos], b, m, t)
+                for z in 0..ids.len() { out.push(ids[z]) }
+            }
+            out.push(sid)
+            pos += slen
+            seg_start = pos
+        } else {
+            pos += 1u64
+        }
+    }
+    if seg_start < n {
+        let ids: Vec<u64> = encode_segment(raw[seg_start..n], b, m, t)
+        for z in 0..ids.len() { out.push(ids[z]) }
+    }
+    out
+}
+
+fn decode_ids(ids: Vec<u64>, b: [u8], m: bl.model.Model) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(128u64)
+    for k in 0..ids.len() {
+        let id: u64 = ids[k]
+        if id >= m.tok_off.len() { continue }
+        let off: u64 = m.tok_off[id]
+        let len: u64 = m.tok_len[id].to_u64()
+        if m.tok_type[id] == 3u8 {
+            for j in 0..len { out.push(b[off + j]) }
+        } else {
+            let p: u64 = 0u64
+            while p < len {
+                let b0: u32 = b[off + p].to_u32()
+                let cp: u32 = if b0 < 0x80u32 {
+                    b0
+                } else if b0 < 0xe0u32 {
+                    ((b0 & 31u32) << 6u32) | (b[off + p + 1u64].to_u32() & 63u32)
+                } else if b0 < 0xf0u32 {
+                    ((b0 & 15u32) << 12u32) | ((b[off + p + 1u64].to_u32() & 63u32) << 6u32)
+                        | (b[off + p + 2u64].to_u32() & 63u32)
+                } else {
+                    ((b0 & 7u32) << 18u32) | ((b[off + p + 1u64].to_u32() & 63u32) << 12u32)
+                        | ((b[off + p + 2u64].to_u32() & 63u32) << 6u32) | (b[off + p + 3u64].to_u32() & 63u32)
+                }
+                out.push(mapped_inv(cp))
+                let cl: u64 = if b0 < 0x80u32 { 1u64 } else if b0 < 0xe0u32 { 2u64 } else if b0 < 0xf0u32 { 3u64 } else { 4u64 }
+                p += cl
+            }
+        }
+    }
+    out
+}
+
+fn bytes_equal(a: Vec<u8>, c: Vec<u8>) -> bool {
+    if a.len() != c.len() { return false }
+    for i in 0..a.len() {
+        if a[i] != c[i] { return false }
+    }
+    true
+}
+
+fn type_name(t: u32) -> str {
+    match t {
+        bl.model.T_F32 => "F32",
+        bl.model.T_F16 => "F16",
+        bl.model.T_Q4_0 => "Q4_0",
+        bl.model.T_Q4_1 => "Q4_1",
+        bl.model.T_Q5_0 => "Q5_0",
+        bl.model.T_Q5_1 => "Q5_1",
+        bl.model.T_Q8_0 => "Q8_0",
+        bl.model.T_Q2_K => "Q2_K",
+        bl.model.T_Q3_K => "Q3_K",
+        bl.model.T_Q4_K => "Q4_K",
+        bl.model.T_Q5_K => "Q5_K",
+        bl.model.T_Q6_K => "Q6_K",
+        bl.model.T_IQ2_XXS => "IQ2_XXS",
+        bl.model.T_IQ2_XS => "IQ2_XS",
+        bl.model.T_IQ3_XXS => "IQ3_XXS",
+        bl.model.T_IQ1_S => "IQ1_S",
+        bl.model.T_IQ4_NL => "IQ4_NL",
+        bl.model.T_IQ3_S => "IQ3_S",
+        bl.model.T_IQ2_S => "IQ2_S",
+        bl.model.T_IQ4_XS => "IQ4_XS",
+        bl.model.T_IQ1_M => "IQ1_M",
+        bl.model.T_BF16 => "BF16",
+        bl.model.T_MXFP4 => "MXFP4",
+        _ => "OTHER",
+    }
+}
+
+fn role_of(name: str) -> u64 {
+    if name == "token_embd.weight" { return 0u64 }
+    if name == "output.weight" { return 1u64 }
+    if name == "per_layer_token_embd.weight" { return 3u64 }
+    if name.contains(".nextn.") { return 16u64 }
+    if name.contains(".ple_") { return 4u64 }
+    if name == "output_hc_norm.weight" || name == "output_hc_down.weight" || name == "output_hc_up.weight" { return 2u64 }
+    if name.ends_with(".ffn_gate_exps.weight") { return 6u64 }
+    if name.ends_with(".ffn_up_exps.weight") { return 7u64 }
+    if name.ends_with(".ffn_down_exps.weight") { return 8u64 }
+    if name.ends_with(".ffn_gate_inp.weight") || name.ends_with(".ffn_gate_inp_shexp.weight") { return 5u64 }
+    if name.ends_with(".ffn_gate_shexp.weight") || name.ends_with(".ffn_up_shexp.weight")
+        || name.ends_with(".ffn_down_shexp.weight") { return 9u64 }
+    if name.ends_with(".attn_qkv_gate.weight") { return 13u64 }
+    if name.contains(".ssm_") { return 14u64 }
+    if name.ends_with(".attn_q.weight") || name.ends_with(".attn_k.weight")
+        || name.ends_with(".attn_v.weight") || name.ends_with(".attn_output.weight") { return 10u64 }
+    if name.ends_with(".attn_q_norm.weight") || name.ends_with(".attn_k_norm.weight") { return 11u64 }
+    if name.contains(".indexer.") { return 12u64 }
+    if name.contains(".hc_") { return 15u64 }
+    17u64
+}
+
+fn role_name(r: u64) -> str {
+    match r {
+        0u64 => "token embeddings",
+        1u64 => "output head",
+        2u64 => "output hyper-connection",
+        3u64 => "per-layer token embedding (PLE n-gram table)",
+        4u64 => "PLE key/value/conv/norm",
+        5u64 => "MoE router",
+        6u64 => "expert gate",
+        7u64 => "expert up",
+        8u64 => "expert down",
+        9u64 => "shared expert gate/up/down",
+        10u64 => "full-attention q/k/v/o",
+        11u64 => "full-attention q/k norm",
+        12u64 => "QSA indexer q/k/norm",
+        13u64 => "recurrent qkv+gate projection",
+        14u64 => "recurrent SSM conv/dt/a/beta_alpha/norm/out",
+        15u64 => "hyper-connection attn/ffn norm/up/down_inject",
+        16u64 => "MTP nextn mixer/proj",
+        _ => "UNMAPPED",
+    }
+}
+
+fn push_shape(mut out: str, m: bl.model.Model, ti: u64) {
+    let base: u64 = ti * 4u64
+    let d0: u64 = m.tdims[base]
+    let d1: u64 = m.tdims[base + 1u64]
+    let d2: u64 = m.tdims[base + 2u64]
+    let d3: u64 = m.tdims[base + 3u64]
+    out.push_u64(d0)
+    if d1 > 1u64 || d2 > 1u64 || d3 > 1u64 { out.push("x"); out.push_u64(d1) }
+    if d2 > 1u64 || d3 > 1u64 { out.push("x"); out.push_u64(d2) }
+    if d3 > 1u64 { out.push("x"); out.push_u64(d3) }
+}
+
+fn tensor_name(name: str, b: [u8], m: bl.model.Model, ti: u64) -> str {
+    let off: u64 = m.tname_off[ti]
+    let len: u64 = m.tname_len[ti].to_u64()
+    try {
+        std.text.from_utf8_slice(b[off..off + len])? } catch {
+        std.Malformed { .. } => name,
+    }
+}
+
+fn run_case(idx: u64, text: str, b: [u8], m: bl.model.Model, t: Tok, mut out: str) {
+    let raw: Vec<u8> = Vec.with_capacity<u8>(text.len)
+    for i in 0..text.len { raw.push(text.byte(i)) }
+    let ids: Vec<u64> = encode_text(raw.view_of(), b, m, t)
+    let dec: Vec<u8> = decode_ids(ids, b, m)
+    let ok: bool = bytes_equal(raw, dec)
+    out.push("CASE ")
+    out.push_u64(idx)
+    out.push(" N=")
+    out.push_u64(ids.len())
+    out.push(" IDS=")
+    for i in 0..ids.len() {
+        if i > 0u64 { out.push(",") }
+        out.push_u64(ids[i])
+    }
+    out.push(" ROUNDTRIP=")
+    if ok { out.push("1\n") } else { out.push("0\n") }
+}
+
+fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    let args: Vec<str> = std.os.args()
+    if args.len() != 2u64 {
+        std.sys.Stdio.eprintln("usage: qwen4_read SHARD1 SHARD2")
+        return 2u8
+    }
+    let map1_opt: Option<std.ReadMap> = try {
+        .Some(std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(args[0]))?)
+    } catch { std.sys.IoError { .. } => .None }
+    let map1: std.ReadMap = match move map1_opt {
+        .Some(v) => move v,
+        .None => {
+            std.sys.Stdio.eprintln("qwen4_read: cannot map shard1")
+            return 1u8
+        },
+    }
+    defer {
+        let _ = try { std.ReadMap.close(move map1)?; true } catch { std.os.Errno { .. } => false }
+        ()
+    }
+    let map2_opt: Option<std.ReadMap> = try {
+        .Some(std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(args[1]))?)
+    } catch { std.sys.IoError { .. } => .None }
+    let map2: std.ReadMap = match move map2_opt {
+        .Some(v) => move v,
+        .None => {
+            std.sys.Stdio.eprintln("qwen4_read: cannot map shard2")
+            return 1u8
+        },
+    }
+    defer {
+        let _ = try { std.ReadMap.close(move map2)?; true } catch { std.os.Errno { .. } => false }
+        ()
+    }
+    let b1: [u8] = std.ReadMap.view_of(map1)
+    let b2: [u8] = std.ReadMap.view_of(map2)
+    let m_opt: Option<bl.model.Model> = bl.model.parse_model(b1)
+    let m: bl.model.Model = match move m_opt {
+        .Some(v) => move v,
+        .None => {
+            std.sys.Stdio.eprintln("qwen4_read: model parse failed (shard1)")
+            return 1u8
+        },
+    }
+    let m2_opt: Option<bl.model.Model> = bl.model.parse_model(b2)
+    let m2: bl.model.Model = match move m2_opt {
+        .Some(v) => move v,
+        .None => {
+            std.sys.Stdio.eprintln("qwen4_read: model parse failed (shard2)")
+            return 1u8
+        },
+    }
+    let out: str = ""
+    let arch: u64 = bl.model.num(m, bl.model.N_ARCH)
+    out.push("Qwen4 read-only loader report\n")
+    out.push("arch_id: "); out.push_u64(arch); out.push("\n")
+    out.push("architecture: qwen4exp\n")
+    out.push("layer_count: "); out.push_u64(bl.model.num(m, bl.model.N_LAYER)); out.push("\n")
+    out.push("hidden_size: "); out.push_u64(bl.model.num(m, bl.model.N_EMBD)); out.push("\n")
+    out.push("expert_ffn_size: "); out.push_u64(bl.model.num(m, bl.model.N_EXPERT_FF)); out.push("\n")
+    out.push("shared_expert_ffn_size: "); out.push_u64(bl.model.num(m, bl.model.N_SHARED_FF)); out.push("\n")
+    out.push("head_count: "); out.push_u64(bl.model.num(m, bl.model.N_HEAD)); out.push("\n")
+    out.push("head_count_kv: "); out.push_u64(bl.model.num(m, bl.model.N_HEAD_KV)); out.push("\n")
+    out.push("key_length: "); out.push_u64(bl.model.num(m, bl.model.N_KEY_LEN)); out.push("\n")
+    out.push("value_length: "); out.push_u64(bl.model.num(m, bl.model.N_VAL_LEN)); out.push("\n")
+    out.push("rope_dimension_count: "); out.push_u64(bl.model.num(m, bl.model.N_ROPE_DIM)); out.push("\n")
+    out.push("rope_theta: "); out.push("${bl.model.fval(m, bl.model.F_ROPE_THETA)}"); out.push("\n")
+    out.push("rms_epsilon: "); out.push("${bl.model.fval(m, bl.model.F_EPS)}"); out.push("\n")
+    out.push("expert_count: "); out.push_u64(bl.model.num(m, bl.model.N_EXPERTS)); out.push("\n")
+    out.push("expert_used_count: "); out.push_u64(bl.model.num(m, bl.model.N_EXPERT_USED)); out.push("\n")
+    out.push("context_length: "); out.push_u64(bl.model.num(m, bl.model.N_CTX)); out.push("\n")
+    out.push("full_attention_interval: "); out.push_u64(bl.model.num(m, bl.model.N_FULL_ATTN_INTERVAL)); out.push("\n")
+    out.push("nextn_predict_layers: "); out.push_u64(bl.model.num(m, bl.model.N_NEXTN)); out.push("\n")
+    out.push("hyper_connection_count: "); out.push_u64(bl.model.num(m, bl.model.N_HC_COUNT)); out.push("\n")
+    out.push("ple_ngram_size: "); out.push_u64(bl.model.num(m, bl.model.N_PLE_NGRAM)); out.push("\n")
+    out.push("ple_embedding_length: "); out.push_u64(bl.model.num(m, bl.model.N_PLE_EMBD)); out.push("\n")
+    out.push("token_count: "); out.push_u64(bl.model.num(m, bl.model.N_VOCAB_COUNT)); out.push("\n")
+    out.push("merge_count: "); out.push_u64(bl.model.num(m, bl.model.N_MERGES_COUNT)); out.push("\n")
+    out.push("token_type_count: "); out.push_u64(bl.model.num(m, bl.model.N_TOK_TYPE_COUNT)); out.push("\n")
+    out.push("chat_template_bytes: "); out.push_u64(bl.model.num(m, bl.model.N_CHAT_LEN)); out.push("\n")
+    out.push("pre_tokenizer_bytes: "); out.push_u64(bl.model.num(m, bl.model.N_PRE_LEN)); out.push("\n")
+    out.push("shard1_tensors: "); out.push_u64(bl.model.num(m, bl.model.N_TENSOR_COUNT)); out.push("\n")
+    out.push("shard2_tensors: "); out.push_u64(bl.model.num(m2, bl.model.N_TENSOR_COUNT)); out.push("\n")
+    out.push("\n")
+
+    let role_bytes: Vec<u64> = Vec.filled<u64>(ROLE_N, 0u64)
+    let role_cnt: Vec<u64> = Vec.filled<u64>(ROLE_N, 0u64)
+    let type_bytes: Vec<u64> = Vec.filled<u64>(64u64, 0u64)
+    let total1: u64 = 0u64
+    let expert_bytes: u64 = 0u64
+    let unmapped: u64 = 0u64
+    let table: str = ""
+    table.push("TENSOR TABLE (all tensors, shard1 then shard2)\n")
+    table.push("idx | name | type | shape | bytes | role\n")
+    let t1n: u64 = bl.model.num(m, bl.model.N_TENSOR_COUNT)
+    for ti in 0..t1n {
+        let name: str = tensor_name("?", b1, m, ti)
+        let ty: u32 = bl.model.tensor_type(m, ti)
+        let nb: u64 = m.tbytes[ti]
+        let role: u64 = role_of(name)
+        role_bytes[role] += nb
+        role_cnt[role] += 1u64
+        if ty < 64u32 { type_bytes[ty.to_u64()] += nb }
+        total1 += nb
+        if role == 6u64 || role == 7u64 || role == 8u64 { expert_bytes += nb }
+        if role == 17u64 { unmapped += 1u64 }
+        table.push("s1:"); table.push_u64(ti)
+        table.push(" | "); table.push(name)
+        table.push(" | "); table.push(type_name(ty))
+        table.push(" | "); push_shape(mut table, m, ti)
+        table.push(" | "); table.push_u64(nb)
+        table.push(" | "); table.push(role_name(role))
+        table.push("\n")
+    }
+    let t2n: u64 = bl.model.num(m2, bl.model.N_TENSOR_COUNT)
+    for ti in 0..t2n {
+        let name: str = tensor_name("?", b2, m2, ti)
+        let ty: u32 = bl.model.tensor_type(m2, ti)
+        let nb: u64 = m2.tbytes[ti]
+        let role: u64 = role_of(name)
+        role_bytes[role] += nb
+        role_cnt[role] += 1u64
+        if ty < 64u32 { type_bytes[ty.to_u64()] += nb }
+        if role == 17u64 { unmapped += 1u64 }
+        table.push("s2:"); table.push_u64(ti)
+        table.push(" | "); table.push(name)
+        table.push(" | "); table.push(type_name(ty))
+        table.push(" | "); push_shape(mut table, m2, ti)
+        table.push(" | "); table.push_u64(nb)
+        table.push(" | "); table.push(role_name(role))
+        table.push("\n")
+    }
+    let total: u64 = total1 + m2.tbytes[0]
+    let rest: u64 = total - expert_bytes
+    out.push("TENSOR ROLE SUMMARY\n")
+    out.push("role | count | bytes\n")
+    for r in 0..ROLE_N {
+        if role_cnt[r] > 0u64 {
+            out.push(role_name(r)); out.push(" | ")
+            out.push_u64(role_cnt[r]); out.push(" | ")
+            out.push_u64(role_bytes[r]); out.push("\n")
+        }
+    }
+    out.push("total_tensors: "); out.push_u64(t1n + t2n); out.push("\n")
+    out.push("total_bytes: "); out.push_u64(total); out.push("\n")
+    out.push("shard1_bytes: "); out.push_u64(total1); out.push("\n")
+    out.push("shard2_bytes: "); out.push_u64(m2.tbytes[0]); out.push("\n")
+    out.push("expert_bytes: "); out.push_u64(expert_bytes); out.push("\n")
+    out.push("rest_bytes: "); out.push_u64(rest); out.push("\n")
+    out.push("unmapped_tensors: "); out.push_u64(unmapped); out.push("\n")
+    out.push("type_bytes:")
+    for t in 0..64u64 {
+        if type_bytes[t] > 0u64 {
+            out.push(" "); out.push(type_name(t.to_u32())); out.push("="); out.push_u64(type_bytes[t])
+        }
+    }
+    out.push("\n")
+
+    // Memory math from parsed metadata and tensor totals.
+    let n_layer: u64 = bl.model.num(m, bl.model.N_LAYER)
+    let n_exp: u64 = bl.model.num(m, bl.model.N_EXPERTS)
+    let topk: u64 = bl.model.num(m, bl.model.N_EXPERT_USED)
+    let n_attn: u64 = role_cnt[10] / 4u64
+    let kv_vals_per_tok: u64 = n_attn * bl.model.num(m, bl.model.N_HEAD_KV)
+        * (bl.model.num(m, bl.model.N_KEY_LEN) + bl.model.num(m, bl.model.N_VAL_LEN))
+    let kv_q8_bytes_tok: u64 = kv_vals_per_tok + (kv_vals_per_tok / 32u64) * 4u64
+    let ctx_tok: u64 = 12288u64
+    let kv_q8_bytes: u64 = kv_q8_bytes_tok * ctx_tok
+    let stream_top: u64 = (expert_bytes / n_exp) * topk
+    out.push("\nMEMORY TABLE\n")
+    out.push("item | bytes | MiB\n")
+    out.push("all weights | "); out.push_u64(total); out.push(" | "); out.push_u64(total / 1048576u64); out.push("\n")
+    out.push("expert weights | "); out.push_u64(expert_bytes); out.push(" | "); out.push_u64(expert_bytes / 1048576u64); out.push("\n")
+    out.push("non-expert weights | "); out.push_u64(rest); out.push(" | "); out.push_u64(rest / 1048576u64); out.push("\n")
+    out.push("q8 KV at 12288 ctx | "); out.push_u64(kv_q8_bytes); out.push(" | "); out.push_u64(kv_q8_bytes / 1048576u64); out.push("\n")
+    out.push("stream top-8 experts per token | "); out.push_u64(stream_top); out.push(" | "); out.push_u64(stream_top / 1048576u64); out.push("\n")
+    out.push("attention layers: "); out.push_u64(n_attn); out.push(" of "); out.push_u64(n_layer); out.push("\n")
+    out.push("experts: "); out.push_u64(n_exp); out.push(" top-k: "); out.push_u64(topk); out.push("\n")
+    out.push("kv_values_per_token: "); out.push_u64(kv_vals_per_tok)
+    out.push(" q8_bytes_per_token: "); out.push_u64(kv_q8_bytes_tok); out.push("\n")
+
+    // Tensor table and tokenizer cases.
+    out.push("\n"); out.push(table)
+    out.push("\nTOKENIZER PARITY CASES (llama.cpp reference compared separately)\n")
+    let t: Tok = build_tok(b1, m)
+    run_case(0u64, "Hello, world!", b1, m, t, mut out)
+    run_case(1u64, "The quick brown fox jumps over the lazy dog.", b1, m, t, mut out)
+    run_case(2u64, "Blood loader reads Qwen4-35B-A3B UD-IQ1_S at 1.5625 bpw.", b1, m, t, mut out)
+    run_case(3u64, "def fib(n):\n    return n if n < 2 else fib(n-1) + fib(n-2)\n", b1, m, t, mut out)
+    run_case(4u64, "Numbers: 0 7 42 1024 3.14159, punctuation: ()[]{}<>!?;:'\"", b1, m, t, mut out)
+    run_case(5u64, "Contractions: it's don't we're I've I'm they'll he'd; whitespace:\t\r\n  done", b1, m, t, mut out)
+    run_case(6u64, "Unicode: café naïve 日本語 こんにちは 한국어 — emoji 😀🚀", b1, m, t, mut out)
+    run_case(7u64, "json = {\"key\": [1, 2, 3], \"ok\": true}", b1, m, t, mut out)
+    run_case(8u64, "Qwen4 chat special tokens <|im_start|>user<|im_end|>", b1, m, t, mut out)
+    run_case(9u64, "  leading spaces and trailing spaces   ", b1, m, t, mut out)
+    run_case(10u64, "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nWhat is 2+2?<|im_end|>\n<|im_start|>assistant\n<think></think>", b1, m, t, mut out)
+    out.push("\n")
+    try {
+        std.sys.Stdio.write_out(out)?
+        0u8
+    } catch {
+        std.sys.IoError { .. } => {
+            std.sys.Stdio.eprintln("qwen4_read: stdout write failed")
+            1u8
+        },
+    }
+}
