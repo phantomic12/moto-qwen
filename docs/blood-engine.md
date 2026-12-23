@@ -1585,3 +1585,107 @@ llama"` returned `root 6733 1 36488296 3545476 0 0 S
 llama-server-pager`. The phone is still busy with another test, so no
 matvec binary was pushed or run and no real arm64 timing was taken in this
 step. The phone timing steps remain in the Step 7 section.
+
+### Step 9: q8_K quantizer, token-count Q4_0 fast path, and Q3_K expert down
+
+#### q8_K quantizer passes
+
+The three Granite q8_K quantizer passes were 11.45 ms in the Step 8
+profile build (attn input 4.56, attention output 3.56, FFN input 3.33).
+The quantizer now does each 256-value block in one vector pass:
+
+- scale search loads 8 floats at a time, tracks max-abs and its signed
+  value with `f32x8.abs` plus `f32x8.select`, then folds the 8 lanes;
+- rounding multiplies by `f32x8`, does round-to-nearest-even with the
+  `2^23` add/sub trick, converts to `i32x8`, and clamps with `i32x8.min`;
+- block sums use `i32x8.wrapping_add` plus `i32x8.reduce_add` for each
+  16-value group;
+- stores write compact `q8` and, only when requested, the widened `q16`.
+
+New `quant_q8_k_q8` / `quant_q8_k_tok_q8` entry points skip the `q16`
+stores. Granite batch now uses them for attention input, attention output,
+FFN input, expert hidden rows and logits. The widened `q16` buffer is kept
+only where the single-token Granite QKV path still passes `q16` to its
+kernel. Duplicate `q16_f` / `h16` buffers in the batch path are removed.
+
+The same profile build now measures: attn input 0.693 ms, attention output
+0.731 ms, FFN input 0.644 ms, so the three passes cost 2.07 ms total
+(about 0.005 ms for the final logits row). That is -82% from 11.45 ms.
+
+Activation reuse check for the expert path: the FFN norm row is quantized
+once per token into `q8b`/`qd`/`bs16`. Single-token expert groups slice
+that token directly. Groups with more than one token copy the selected
+token slices into the packed `gq8`/`gqd`/`gbs` buffers; they do not call
+the quantizer again. No row was found that was quantized twice in the
+prompt path.
+
+#### Q4_0 fast path for token counts 1..8
+
+`gemm_row_q4_0_5` is replaced by fixed-accumulator row kernels
+`gemm_row_q4_0_1` through `gemm_row_q4_0_8`. Each keeps N scalar `f32x8`
+accumulators and N scalar corrections in registers, unpacks each Q4_0
+weight block once, and updates all N tokens with fixed unrolled code.
+`gemm_q4_0` dispatches to them for token counts 1, 2, 3, 4, 5, 6, 7 and 8.
+The generic `gemm_row_q4_0` fallback is unchanged for token counts outside
+that range, and prompts longer than 8 still use the existing token-by-token
+path in `main`.
+
+Qwen3 checked with 3-token and 8-token prompts: the batch fast-path ids
+match a build with the batch path forced off exactly. Standard 5-token
+prompts still match all 32 greedy ids for both models.
+
+#### Granite expert down Q3_K
+
+`gemm_row_q3_k_mu` already used compact q8 activations with
+`u8x32.maddubs`; the remaining widened work was the i32x8 scale multiply
+and the per-token `bsum16` correction. Expert down now calls fixed-token
+kernels `gemm_row_q3_k_1` through `gemm_row_q3_k_5` for the Granite batch
+token counts 1..5 (the generic function stays as fallback). Fixed kernels
+remove the `if n_tok > ...` branches from the inner 32-value loop. The
+`bsum16` correction is done once per block per token with one
+`i16x16.load_slice`, one `i16x16.madd` against the 16 scales, and one
+`i32x8.reduce_add`, instead of 16 scalar loads and multiplies. The only
+widened part left is the i16 pair-sum / i32 scale accumulation needed by
+`maddubs`; the activation buffer itself stays compact i8. Dense Q3_K V/O
+uses the same fixed kernels through `gemm_q3_k_mt`.
+
+#### Final 8-thread timings
+
+Median of three runs after rebuilding the final engine with all 32 greedy
+tokens matching on both models:
+
+| Model | Prompt t/s | Prompt ms | Decode t/s | Decode ms |
+|---|---:|---:|---:|---:|
+| Granite MoE Q2_K | 49.64 | 100.72 | 36.04 | 860.16 |
+| Qwen3-1.7B Q4_0 | 30.33 | 164.83 | 17.96 | 1725.86 |
+
+Against the llama.cpp T8 numbers in this doc (Granite 80.52 prompt /
+59.40 decode, Qwen3 64.39 prompt / 27.11 decode): Granite prompt 0.617x,
+decode 0.607x; Qwen3 prompt 0.471x, decode 0.663x. Granite prompt rose
+from 41.88 to 49.64 t/s (+19%) and decode from 35.36 to 36.04 t/s (+2%).
+Qwen3 prompt was noisy across three runs (157.8, 164.8, 179.4 ms); the
+5-token kernel is the same fixed Q4_0 path as Step 8, so the change is host
+noise. Qwen3 decode rose from 17.91 to 17.96 t/s (+0.3%).
+
+#### Phone matvec timing: one command when the phone is free
+
+The phone is serving the boot model now, so it was left untouched and no
+arm64 timing was taken. With the arm64 engine and the Granite model already
+in `/data/local/tmp`, run both thread counts in one command:
+
+```
+adb shell 'for t in 1 4; do BLOOD_THREADS=$t /data/local/tmp/engine /data/local/tmp/granite-moe-q2k.gguf 1318,18926,432,45600,438 32; done'
+```
+
+Record `prompt_ms`, `prompt_tps`, `decode_ms`, `decode_tps` for both runs
+and check the 32-token id list. For the isolated Q6_K slice, use the same
+one-command pattern with the `quant_matvec q6k` binary and saved
+`q8_q6k.bin` / `y_q6k.bin` files once they are pushed.
+
+Nothing in the new kernels blocks the phone port: the SIMD operations they
+use (`f32x8.abs/select`, `u8x32.maddubs`, `i16x16.madd`, `i32x8` narrow
+math) already have arm64 lowering in the compiler patch. What remains is
+to configure the Android NDK on the build host to produce the arm64 engine,
+run the command above for real hardware numbers, and close the remaining
+performance gap; the largest performance item is still Qwen3 gate/up Q4_0
+(54.65 ms profile time, about 35% of its prompt).

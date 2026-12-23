@@ -286,7 +286,7 @@ fn forward_qwen3(
         }
     }
     rms_norm_into(all, m.tabs[out_norm_ti], eps, x, n_embd, mut xn)
-    bl.kern.quant_q8_k(xn, n_embd, mut qd, mut q16, mut q8b, mut bs16)
+    bl.kern.quant_q8_k_q8(xn, n_embd, mut qd, mut q8b, mut bs16)
     bl.kern.matvec_q6_k_mt(all, m.tabs[tok_ti], n_vocab, n_embd / 256u64, q8b, qd, bs16, mut logits)
 }
 
@@ -530,14 +530,13 @@ fn forward_qwen3_batch(
     let xlast: [f32; 2048] = [0.0f32; 2048]
     let xnlast: [f32; 2048] = [0.0f32; 2048]
     let qd_f: [f32; 256] = [0.0f32; 256]
-    let q16_f: [i16; 6144] = [0i16; 6144]
     let q8_f: [i8; 6144] = [0i8; 6144]
     let bs_f: [i16; 400] = [0i16; 400]
     for i in 0..n_embd {
         xlast[i] = x[last * 2048u64 + i]
     }
     rms_norm_into(all, m.tabs[out_norm_ti], eps, xlast, n_embd, mut xnlast)
-    bl.kern.quant_q8_k(xnlast, n_embd, mut qd_f, mut q16_f, mut q8_f, mut bs_f)
+    bl.kern.quant_q8_k_q8(xnlast, n_embd, mut qd_f, mut q8_f, mut bs_f)
     bl.kern.matvec_q6_k_mt(all, m.tabs[tok_ti], n_vocab, n_embd / 256u64, q8_f, qd_f, bs_f, mut logits)
 }
 
@@ -584,7 +583,6 @@ fn forward_granitemoe_batch(
     let k: [f32; 4096] = [0.0f32; 4096]
     let v: [f32; 4096] = [0.0f32; 4096]
     let ao: [f32; 12288] = [0.0f32; 12288]
-    let q16: [i16; 12288] = [0i16; 12288]
     let q8b: [i8; 12288] = [0i8; 12288]
     let qd: [f32; 64] = [0.0f32; 64]
     let bs16: [i16; 768] = [0i16; 768]
@@ -632,7 +630,7 @@ fn forward_granitemoe_batch(
         let an_ti: u64 = gid(ids, il, ROLE_ATTN_NORM)
         for t in 0..n_tok {
             rms_norm_into_at(all, m.tabs[an_ti], eps, x, t * n_embd, mut xn, t * n_embd, n_embd)
-            bl.kern.quant_q8_k_tok(xn, t * n_embd, t, n_embd, mut qd, mut q16, mut q8b, mut bs16)
+            bl.kern.quant_q8_k_tok_q8(xn, t * n_embd, t, n_embd, mut qd, mut q8b, mut bs16)
         }
         bl.kern.gemm_q2_k_mt(all, m.tabs[gid(ids, il, ROLE_Q)], qn_dim, emb_blocks, q8b, qd, bs16, n_tok, mut qtmp)
         bl.kern.gemm_q2_k_mt(all, m.tabs[gid(ids, il, ROLE_K)], kv_dim, emb_blocks, q8b, qd, bs16, n_tok, mut ktmp)
@@ -684,7 +682,7 @@ fn forward_granitemoe_batch(
             }
         }
         for t in 0..n_tok {
-            bl.kern.quant_q8_k_tok(ao, t * n_embd, t, n_embd, mut qd, mut q16, mut q8b, mut bs16)
+            bl.kern.quant_q8_k_tok_q8(ao, t * n_embd, t, n_embd, mut qd, mut q8b, mut bs16)
         }
         bl.kern.gemm_q3_k_mt(all, m.tabs[gid(ids, il, ROLE_O)], n_embd, emb_blocks, q8b, qd, bs16, n_tok, mut atttmp)
         for t in 0..n_tok {
@@ -727,7 +725,7 @@ fn forward_granitemoe_batch(
             for kk in 0..n_used { wsum += wts_all[t * 8u64 + kk] }
             let wsumc: f32 = if wsum < 6.103515625e-5f32 { 6.103515625e-5f32 } else { wsum }
             for kk in 0..n_used { wts_all[t * 8u64 + kk] = wts_all[t * 8u64 + kk] / wsumc }
-            bl.kern.quant_q8_k_tok(xn, t * n_embd, t, n_embd, mut qd, mut q16, mut q8b, mut bs16)
+            bl.kern.quant_q8_k_tok_q8(xn, t * n_embd, t, n_embd, mut qd, mut q8b, mut bs16)
         }
         let gate_exps_ti: u64 = gid(ids, il, ROLE_GATE_EXPS)
         let up_exps_ti: u64 = gid(ids, il, ROLE_UP_EXPS)
@@ -798,7 +796,6 @@ fn forward_granitemoe_batch(
                     let g0: [f32; 512] = [0.0f32; 512]
                     let u0: [f32; 512] = [0.0f32; 512]
                     let h0: [f32; 512] = [0.0f32; 512]
-                    let h16: [i16; 512] = [0i16; 512]
                     let hq8: [i8; 512] = [0i8; 512]
                     let hd: [f32; 4] = [0.0f32; 4]
                     let hbs: [i16; 32] = [0i16; 32]
@@ -806,7 +803,7 @@ fn forward_granitemoe_batch(
                     bl.kern.matvec_q2_k_q8(all, g_off, n_ff, emb_blocks, q8s, qds, bss, mut g0)
                     bl.kern.matvec_q2_k_q8(all, u_off, n_ff, emb_blocks, q8s, qds, bss, mut u0)
                     for i in 0..n_ff { h0[i] = silu(g0[i]) * u0[i] }
-                    bl.kern.quant_q8_k(h0, n_ff, mut hd, mut h16, mut hq8, mut hbs)
+                    bl.kern.quant_q8_k_q8(h0, n_ff, mut hd, mut hq8, mut hbs)
                     bl.kern.matvec_q3_k_q8(all, d_off, n_embd, ffn_q3_blocks, hq8, hd, hbs, mut d0)
                     for i in 0..n_embd { ch[i * 8u64] = d0[i] }
                 } else {
@@ -822,7 +819,6 @@ fn forward_granitemoe_batch(
                     let egate: [f32; 4096] = [0.0f32; 4096]
                     let eup: [f32; 4096] = [0.0f32; 4096]
                     let ehid: [f32; 4096] = [0.0f32; 4096]
-                    let h16: [i16; 4096] = [0i16; 4096]
                     let hq8: [i8; 4096] = [0i8; 4096]
                     let hd: [f32; 64] = [0.0f32; 64]
                     let hbs: [i16; 256] = [0i16; 256]
@@ -832,7 +828,7 @@ fn forward_granitemoe_batch(
                         for i in 0..n_ff {
                             ehid[t * n_ff + i] = silu(egate[i * 8u64 + t]) * eup[i * 8u64 + t]
                         }
-                        bl.kern.quant_q8_k_tok(ehid, t * n_ff, t, n_ff, mut hd, mut h16, mut hq8, mut hbs)
+                        bl.kern.quant_q8_k_tok_q8(ehid, t * n_ff, t, n_ff, mut hd, mut hq8, mut hbs)
                     }
                     bl.kern.gemm_q3_k_seq(all, d_off, n_embd, ffn_q3_blocks, hq8, hd, hbs, nt, mut ch)
                 }
@@ -853,14 +849,13 @@ fn forward_granitemoe_batch(
     let xlast: [f32; 1536] = [0.0f32; 1536]
     let xnlast: [f32; 1536] = [0.0f32; 1536]
     let qd_f: [f32; 16] = [0.0f32; 16]
-    let q16_f: [i16; 1536] = [0i16; 1536]
     let q8_f: [i8; 1536] = [0i8; 1536]
     let bs_f: [i16; 96] = [0i16; 96]
     for i in 0..n_embd {
         xlast[i] = x[last * n_embd + i]
     }
     rms_norm_into(all, m.tabs[out_norm_ti], eps, xlast, n_embd, mut xnlast)
-    bl.kern.quant_q8_k(xnlast, n_embd, mut qd_f, mut q16_f, mut q8_f, mut bs_f)
+    bl.kern.quant_q8_k_q8(xnlast, n_embd, mut qd_f, mut q8_f, mut bs_f)
     bl.kern.matvec_q6_k_mt(all, m.tabs[tok_ti], n_vocab, n_embd / 256u64, q8_f, qd_f, bs_f, mut logits)
     if logit_scale != 0.0f32 {
         let inv: f32 = 1.0f32 / logit_scale
@@ -991,7 +986,7 @@ fn forward_granitemoe(
                 }
             }
         }
-        bl.kern.quant_q8_k(ao, n_embd, mut qd, mut q16, mut q8b, mut bs16)
+        bl.kern.quant_q8_k_q8(ao, n_embd, mut qd, mut q8b, mut bs16)
         bl.kern.matvec_q3_k_q8_mt(all, m.tabs[gid(ids, il, ROLE_O)], n_embd, n_embd / 256u64, q8b, qd, bs16, mut att)
         for i in 0..n_embd {
             x[i] = x[i] + att[i] * res_scale
@@ -1055,14 +1050,13 @@ fn forward_granitemoe(
             if kk < n_used {
                 let eg: [f32; 512] = [0.0f32; 512]
                 let eu: [f32; 512] = [0.0f32; 512]
-                let h16: [i16; 512] = [0i16; 512]
                 let hq8: [i8; 512] = [0i8; 512]
                 let hd: [f32; 4] = [0.0f32; 4]
                 let hbs: [i16; 32] = [0i16; 32]
                 bl.kern.matvec_q2_k(all, g_arr[kk], n_ff, n_embd / 256u64, q16, qd, bs16, mut eg)
                 bl.kern.matvec_q2_k(all, u_arr[kk], n_ff, n_embd / 256u64, q16, qd, bs16, mut eu)
                 for i in 0..n_ff { eg[i] = silu(eg[i]) * eu[i] }
-                bl.kern.quant_q8_k(eg, n_ff, mut hd, mut h16, mut hq8, mut hbs)
+                bl.kern.quant_q8_k_q8(eg, n_ff, mut hd, mut hq8, mut hbs)
                 bl.kern.matvec_q3_k_q8(all, d_arr[kk], n_embd, n_ff / 256u64, hq8, hd, hbs, mut ch)
             }
         })
@@ -1076,7 +1070,7 @@ fn forward_granitemoe(
     
     let _ = ffn_q2_blocks
     rms_norm_into(all, m.tabs[out_norm_ti], eps, x, n_embd, mut xn)
-    bl.kern.quant_q8_k(xn, n_embd, mut qd, mut q16, mut q8b, mut bs16)
+    bl.kern.quant_q8_k_q8(xn, n_embd, mut qd, mut q8b, mut bs16)
     bl.kern.matvec_q6_k_mt(all, m.tabs[tok_ti], n_vocab, n_embd / 256u64, q8b, qd, bs16, mut logits)
     if logit_scale != 0.0f32 {
         let inv: f32 = 1.0f32 / logit_scale
