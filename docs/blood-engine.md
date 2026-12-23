@@ -1028,3 +1028,93 @@ gap first: unroll the Q4_0/Q2_K/Q3_K block loops, remove more bounds checks,
 add a batched MoE prompt path, and re-measure. Start the phone port when the
 x86 decode ratio is about 1.5x or better.
 
+## Step 4: block loops, barriers, batched MoE and GEMV splitting
+
+Date: 2026-12-23. Machine: Intel i5-10210U, 4 cores / 8 threads, base
+1.60 GHz, max 4.20 GHz, unpinned (clock sampled 2.00 GHz before the final run
+and 3.40 GHz after it), 15 GiB RAM. Build: rootless Podman Debian 13 image
+with clang 21.1.8, Blood `check` and release `build bl.engine.main`.
+All 8-thread runs below use the same 5-token prompt and 32 greedy tokens as
+the earlier table.
+
+### What changed
+
+1. **Kernel block loops and bounds.** `dot_row_q4_0` now has a `requires`
+   clause, direct fixed slice loads, a two-block pair loop and a `f32x8`
+   accumulator; `dot_row_q4_1` and `dot_row_q3_k` use `requires` and `f32x8`
+   accumulators. `dot_row_q2_k` keeps scalar per-block accumulation because a
+   `f32x8` change altered Granite tokens after token 10. Dense Qwen3 GEMM
+   helpers use `requires` and fixed-size accumulators.
+2. **Barriers.** Granite Q/K/V are issued as one pool call (`matvec_granite_qkv_mt`)
+   and Qwen3 QKV and gate/up are merged into `matvec_q4_0_qkv_mt` and
+   `matvec_q4_0_two_mt`. This removes two pool barriers per layer in dense
+   attention. It gave little direct speed change, but keeps the token match.
+3. **Batched Granite MoE prompt path.** For prompt lengths 2..5,
+   `forward_granitemoe_batch` runs dense QKV/O as batched GEMM, groups prompt
+   tokens by selected expert, and runs one expert task per unique expert with
+   `gemm_q2_k_seq`/`gemm_q3_k_seq`. Single-token expert groups use the faster
+   `matvec_q2_k`/`matvec_q3_k` path. The group's activations are gathered into
+   contiguous token slots (the first version read token slots by group rank and
+   produced wrong tokens). Expert groups are ordered largest-first to reduce
+   pool tail imbalance. The Q2_K/Q3_K GEMM row functions unroll up to 5 token
+   accumulators and load from fixed 256-element token block slices. Prompts
+   longer than 5 tokens use the sequential path.
+4. **Decode GEMV splitting.** I tested llama.cpp-style larger contiguous row
+   chunks: 64 rows per task instead of 16 rows. Qwen3 decode stayed at
+   16.1 t/s and Granite decode stayed at 22.9 t/s (no gain), so the 16-row
+   chunks were kept. The remaining decode gap is the per-row kernel instruction
+   cost, not the row split: Blood widens u8 weights to i16 and uses
+   `i16x16.madd`, while llama.cpp AVX2 uses `maddubs` u8 x i8 directly and
+   fewer unpack operations per block.
+
+### Correctness
+
+After every step, the 32 greedy ids at 8 threads match `llama_run` exactly on
+both models:
+- Qwen3: `12095,13,576,6722,315,279,3639,4180,374,6515,11,422,727,13,576,6722,315,279,3639,15072,374,7148,13,576,6722,315,279,3639,4180,315,5159,374`
+- Granite: `2716,297,30,461,322,10769,438,45600,32,203,203,9927,44,6180,438,322,18926,432,45600,49,203,10963,44,886,18926,432,45600,438,2716,297,32,203`
+
+### 8-thread results before and after
+
+Prompt / decode tokens per second, 5 prompt tokens and 31 decode passes.
+Baseline is the Step 3 table above; Final is this step on the same machine.
+
+| Model | Metric | Step 3 baseline | Step 4 final | llama.cpp T8 | Final / llama |
+|---|---|---:|---:|---:|---:|
+| Granite MoE | prompt t/s | 23.61 | 26.30 | 80.52 | 0.33x |
+| Granite MoE | decode t/s | 23.63 | 23.07 | 59.40 | 0.39x |
+| Qwen3-1.7B | prompt t/s | 16.39 | 17.83 | 64.39 | 0.28x |
+| Qwen3-1.7B | decode t/s | 11.83 | 16.18 | 27.11 | 0.60x |
+
+Final timings: Granite prompt 190.1 ms / 26.30 t/s, decode 1343.8 ms /
+23.07 t/s; Qwen3 prompt 280.5 ms / 17.83 t/s, decode 1915.5 ms / 16.18 t/s.
+llama.cpp timings measured in the same session: Granite prompt 62.1 ms /
+80.52 t/s, decode 521.9 ms / 59.40 t/s; Qwen3 prompt 77.7 ms / 64.39 t/s,
+decode 1143.4 ms / 27.11 t/s.
+
+The Qwen3 decode gain is +37% (11.83 -> 16.18 t/s) and comes from the Q4_0
+block work. Granite prompt gains +11% (23.61 -> 26.30 t/s) from the batched MoE
+path. Granite decode is unchanged within run-to-run noise on this unpinned
+machine; the fused barriers and explicit kernels did not add a stable decode
+gain. Blood still uses less RAM than llama.cpp (earlier peak RSS table).
+
+### What still dominates
+
+The quantized GEMV/GEMM inner kernel is still the cost. On Granite decode,
+each of the 8 experts runs a sequential Q2_K/Q3_K matvec per layer in one
+worker, and the per-block unpack/scale work uses `widen_u8` plus `i16x16.madd`.
+On Granite prompt, the grouped expert GEMM now reuses weights across shared
+experts, but the same Q2_K/Q3_K block arithmetic dominates and the batch size
+is capped at 5 tokens with a sequential fallback. Qwen3 decode is the closest
+to llama.cpp (0.60x), but its Q4_0 kernel still has per-block bounds and unpack
+overhead. Pool barriers and unpinned clock variation are secondary costs.
+
+### Should the phone port start now?
+
+No. The ratios are still 0.28x-0.33x on prompt and 0.39x-0.60x on decode at 8
+threads on this x86 host, below the earlier 1.5x decode target. The next work
+should be the quantized block kernel itself: use narrower integer dot products
+where Blood exposes them, remove the remaining per-block slice/bounds work in
+the graniter and Qwen decode paths, and raise the Granite prompt batch size
+beyond 5 only after the kernel is faster. Start the phone port when the x86
+decode ratio is near or above 1.5x.
