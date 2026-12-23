@@ -1343,3 +1343,129 @@ Phone port decision: the phone port cannot start yet. The x86 prompt ratio
 is improved but still below 1x on both prompt paths (Granite 0.43x,
 Qwen3 0.32x) and decode remains below the target; the next kernel item is
 Q3_K (still `i16` widened) and the remaining attention/router overhead.
+
+### Step 7: arm64 widening multiply-accumulate, Q3_K maddubs, and prompt profiles
+
+#### Arm64 `simd_maddubs` lowering (replaces the Step 6 sequence)
+
+The Step 6 arm64 sequence widened both sides, multiplied, repacked and
+saturating-added (`ushll x2`, `sshll`, `mul x2`, `uzp1`, `uzp2`, `sqadd`).
+That path is replaced in `compiler/llvm/simd/lane_ops.blood`. Each 16-byte
+operand is first arranged as `[even bytes, odd bytes]` with a `shufflevector`,
+then sign-extended in low/high 8-byte halves, multiplied low and added high.
+LLVM 21 combines that shape into the NEON widening multiply-accumulate pair:
+
+```
+tbl     v0.16b, { v1.16b }, v0.16b
+dup     v1.16b, w19
+smull   v2.8h, v0.8b, v1.8b
+smlal2  v2.8h, v0.16b, v1.16b
+addv    h0, v2.8h
+```
+
+The `tbl` is the even/odd deinterleave setup; the `dup` is the splat second
+operand in this probe. The arithmetic is `smull` plus `smlal2` into `i16`.
+The old `ushll`/`sshll`/`mul`/`uzp`/`sqadd` chain is gone.
+
+The `u8x32.maddubs` form runs the helper for bytes 0..15 and bytes 16..31,
+and concatenates the two `<8 x i16>` results. Each 16-byte group produces one
+`smull`/`smlal2` pair, so each weight byte is used once and is not widened
+twice. For signed weights in 0..127 and `i8` activations, the two-product
+sum fits in `i16` (`-32512..32258`), so `smlal2` is exact and no separate
+saturation instruction is needed; all engine weights are in 0..63 or less.
+This arm64 branch treats weights as signed (0..127); it is not an exact
+`u8` 128..255 lowering.
+
+Checks after rebuilding the compiler (`./build-stage1.sh` exit 0, 50 s; std
+store rebuilt, 369 source files sealed):
+
+- `blood-stage1 test compiler/eval/interp_simd_tests.blood --engine vm`:
+  22/22 passed.
+- `armprobe` `u8x16.maddubs` value test (`u8` 1..16 * `i8` alternating
+  signs, expected reduce sum 136): passed on both `--engine vm` and
+  `--engine native` (x86), so interpreter and x86 results agree.
+- `compiler/llvm/llvm_simd_dot_tests.blood`: 3/8 passed. Separately, 4 tests
+  need `clang-23` (`IR_JUDGE_MIN_LLVM=23`; this container has Clang 21.1.8),
+  and 1 is the pre-existing portable-madd IR assertion that conflicts with
+  the Step 5 x86 `pmadd.wd` path. None of the 5 is from this arm64 change.
+
+#### Q3_K on compact q8 activations
+
+`kern.blood` now has `dot_row_q3_k_q8`, `matvec_q3_k_q8`,
+`matvec_q3_k_q8_mt`, `gemm_row_q3_k_mu`, and the q8 entry points
+`gemm_q3_k_seq` / `gemm_q3_k_mt`. For each 32-value chunk it builds
+`u = q2 + 4*bit` in `u8x32`, runs `u8x32.maddubs(u, q8)`, then
+`i16x16.madd(..., ones)` for `i32x8`, and scales lanes 0..3 with `sl0` and
+lanes 4..7 with `sl1`. The `-4` shift is corrected with
+`corr -= 4 * (sl0 * bsum16[s0] + sl1 * bsum16[s1])`. Accumulation stays in
+`f32x8` with the balanced correction before `fma`, matching the previous
+rounding; all 32 greedy tokens match on both models. `engine.blood` now passes
+the q8 activation buffer to every Granite Q3_K call (dense V/O and expert
+down, both seq/mt and single-token paths).
+
+Final 8-thread timings after rebuilding (median of three runs; tokens checked
+on every run):
+
+| Model | Prompt t/s | Prompt ms | Decode t/s | Decode ms |
+|---|---:|---:|---:|---:|
+| Granite MoE Q2_K | 36.03 | 138.79 | 30.70 | 1009.90 |
+| Qwen3-1.7B Q4_0 | 20.28 | 246.52 | 17.36 | 1785.92 |
+
+Granite prompt rose from 34.88 to 36.03 t/s (+3.3%) and decode from 26.79 to
+30.70 t/s (+14.6%). Qwen3 stayed about flat (20.3/17.4 vs 20.6/17.3 t/s).
+All 32 greedy tokens match the expected ids on both models. In the Granite
+prompt profile Q3_K (dense V/O plus expert down) is 46.73 ms, 33.3% of the
+140.40 ms prompt forward.
+
+#### Prompt time shares (5 prompt tokens, 8 threads)
+
+Temporary timers inside the batch functions (profile build only; timers
+removed before rebuild/commit) measure the current kernels. Expert shares are
+chunk-time sums scaled to the measured expert wall time; `other` is the
+remainder (attention, router, norms, quantizers, transposes, embedding and
+thread overhead).
+
+Granite MoE Q2_K prompt, total 140.40 ms:
+
+| Part | ms | share |
+|---|---:|---:|
+| dense Q2_K Q+K GEMM | 9.47 | 6.7% |
+| dense Q3_K V+O GEMM | 13.97 | 10.0% |
+| expert gate/up Q2_K | 30.72 | 21.9% |
+| expert down Q3_K | 32.76 | 23.3% |
+| expert other (silu/q8/mix) | 3.39 | 2.4% |
+| logits Q6_K | 3.86 | 2.7% |
+| attention/router/norm/quant/other | 46.22 | 32.9% |
+
+Qwen3-1.7B Q4_0 prompt, total 246.13 ms:
+
+| Part | ms | share |
+|---|---:|---:|
+| QKV Q4_0 GEMMs | 34.70 | 14.1% |
+| O Q4_0 GEMM | 16.49 | 6.7% |
+| gate/up Q4_0 GEMMs | 92.51 | 37.6% |
+| down Q4_0 GEMM | 40.69 | 16.5% |
+| down Q4_1 GEMM | 7.25 | 2.9% |
+| logits Q6_K | 12.95 | 5.3% |
+| attention/router/norm/quant/other | 41.53 | 16.9% |
+
+The largest single remaining kernel item is Qwen3 gate/up Q4_0 (92.51 ms,
+37.6% of its prompt). On Granite the largest single kernel is expert down
+Q3_K (32.76 ms, 23.3%); the largest combined block is attention/router/norm/
+quant/other (46.22 ms, 32.9%).
+
+Compiler patch updated at `blood/patches/simd_maddubs.patch`: 17 files
+changed, 195 insertions, 28 deletions; 506 diff lines / 39,021 bytes.
+
+#### Running the same matvec timing on the phone
+
+No real arm64 timing was taken in this step: the phone is busy and this host
+has no `qemu-aarch64`. When the phone is free:
+
+1. Build the arm64 engine with the Android NDK:
+   `ANDROID_NDK_HOME=<ndk> blood-stage1 build bl.engine.main --target android-arm64 --release -o bin/engine-android`.
+2. Push it to `/data/local/tmp/engine` (`adb push bin/engine-android /data/local/tmp/engine`; `adb shell chmod 755 /data/local/tmp/engine`). Use a model already on `/data/local/tmp` or push Granite MoE Q2_K and Qwen3-1.7B Q4_0 there.
+3. Run the same two commands on the phone with 8 threads, not QEMU:
+   `adb shell 'BLOOD_THREADS=8 /data/local/tmp/engine /data/local/tmp/<granite>.gguf 1318,18926,432,45600,438 32'`
+   and the Qwen prompt `785,6722,315,9625,374 32`. Record `prompt_ms`, `prompt_tps`, `decode_ms`, `decode_tps`; check both 32-token id lists.
+4. For a lone kernel number, cross-compile a small bench that calls the same `matvec_q2_k_q8` / `matvec_q3_k_q8` (or `quant_matvec`) on the same saved q8 and weight slices and report real phone ns/matvec. Do not report QEMU results as arm64 hardware numbers.

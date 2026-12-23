@@ -566,7 +566,7 @@ fn forward_granitemoe_batch(
         }
         bl.kern.gemm_q2_k_mt(all, m.tabs[gid(ids, il, ROLE_Q)], qn_dim, emb_blocks, q8b, qd, bs16, n_tok, mut qtmp)
         bl.kern.gemm_q2_k_mt(all, m.tabs[gid(ids, il, ROLE_K)], kv_dim, emb_blocks, q8b, qd, bs16, n_tok, mut ktmp)
-        bl.kern.gemm_q3_k_mt(all, m.tabs[gid(ids, il, ROLE_V)], kv_dim, emb_blocks, q16, qd, bs16, n_tok, mut vtmp)
+        bl.kern.gemm_q3_k_mt(all, m.tabs[gid(ids, il, ROLE_V)], kv_dim, emb_blocks, q8b, qd, bs16, n_tok, mut vtmp)
         transpose_dense(qtmp, qn_dim, n_tok, mut q)
         transpose_dense(ktmp, kv_dim, n_tok, mut k)
         transpose_dense(vtmp, kv_dim, n_tok, mut v)
@@ -616,7 +616,7 @@ fn forward_granitemoe_batch(
         for t in 0..n_tok {
             bl.kern.quant_q8_k_tok(ao, t * n_embd, t, n_embd, mut qd, mut q16, mut q8b, mut bs16)
         }
-        bl.kern.gemm_q3_k_mt(all, m.tabs[gid(ids, il, ROLE_O)], n_embd, emb_blocks, q16, qd, bs16, n_tok, mut atttmp)
+        bl.kern.gemm_q3_k_mt(all, m.tabs[gid(ids, il, ROLE_O)], n_embd, emb_blocks, q8b, qd, bs16, n_tok, mut atttmp)
         for t in 0..n_tok {
             for i in 0..n_embd {
                 x[t * n_embd + i] = x[t * n_embd + i] + atttmp[i * 8u64 + t] * res_scale
@@ -737,7 +737,7 @@ fn forward_granitemoe_batch(
                     bl.kern.matvec_q2_k_q8(all, u_off, n_ff, emb_blocks, q8s, qds, bss, mut u0)
                     for i in 0..n_ff { h0[i] = silu(g0[i]) * u0[i] }
                     bl.kern.quant_q8_k(h0, n_ff, mut hd, mut h16, mut hq8, mut hbs)
-                    bl.kern.matvec_q3_k(all, d_off, n_embd, ffn_q3_blocks, h16, hd, hbs, mut d0)
+                    bl.kern.matvec_q3_k_q8(all, d_off, n_embd, ffn_q3_blocks, hq8, hd, hbs, mut d0)
                     for i in 0..n_embd { ch[i * 8u64] = d0[i] }
                 } else {
                     let gq8: [i8; 12288] = [0i8; 12288]
@@ -764,7 +764,7 @@ fn forward_granitemoe_batch(
                         }
                         bl.kern.quant_q8_k_tok(ehid, t * n_ff, t, n_ff, mut hd, mut h16, mut hq8, mut hbs)
                     }
-                    bl.kern.gemm_q3_k_seq(all, d_off, n_embd, ffn_q3_blocks, h16, hd, hbs, nt, mut ch)
+                    bl.kern.gemm_q3_k_seq(all, d_off, n_embd, ffn_q3_blocks, hq8, hd, hbs, nt, mut ch)
                 }
             }
         })
@@ -911,7 +911,7 @@ fn forward_granitemoe(
             }
         }
         bl.kern.quant_q8_k(ao, n_embd, mut qd, mut q16, mut q8b, mut bs16)
-        bl.kern.matvec_q3_k_mt(all, m.tabs[gid(ids, il, ROLE_O)], n_embd, n_embd / 256u64, q16, qd, bs16, mut att)
+        bl.kern.matvec_q3_k_q8_mt(all, m.tabs[gid(ids, il, ROLE_O)], n_embd, n_embd / 256u64, q8b, qd, bs16, mut att)
         for i in 0..n_embd {
             x[i] = x[i] + att[i] * res_scale
         }
@@ -982,7 +982,7 @@ fn forward_granitemoe(
                 bl.kern.matvec_q2_k(all, u_arr[kk], n_ff, n_embd / 256u64, q16, qd, bs16, mut eu)
                 for i in 0..n_ff { eg[i] = silu(eg[i]) * eu[i] }
                 bl.kern.quant_q8_k(eg, n_ff, mut hd, mut h16, mut hq8, mut hbs)
-                bl.kern.matvec_q3_k(all, d_arr[kk], n_embd, n_ff / 256u64, h16, hd, hbs, mut ch)
+                bl.kern.matvec_q3_k_q8(all, d_arr[kk], n_embd, n_ff / 256u64, hq8, hd, hbs, mut ch)
             }
         })
         for kk in 0..n_used {
