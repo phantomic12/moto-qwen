@@ -1183,6 +1183,29 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         out.push("gen_ids:")
         for k in 0..gen.len() { out.push(" ${gen[k]}") }
         out.push("\n")
+    } else if mode == "BENCH" {
+        let nbench: u64 = decode_steps
+        if nbench == 0u64 || nbench > ids64.len() {
+            std.sys.Stdio.eprintln("qwen4_stack BENCH: need 1..token_count tokens")
+            return 1u8
+        }
+        let threads: u64 = match std.sys.Env.var("Q4_THREADS") {
+            .Some(v) => std.num.parse_u64(v) ?? 1u64,
+            .None => 1u64,
+        }
+        let ldummy: [f32; 80] = [0.0f32; 80]
+        let adummy: [f32; 40] = [0.0f32; 40]
+        let t0: u64 = std.perf.now_ns()
+        for i in 0..nbench {
+            let tok: u64 = ids64[i]
+            let c1: u64 = if i == 0u64 { eos } else { ids64[i - 1u64] }
+            let c2: u64 = if i < 2u64 { eos } else { ids64[i - 2u64] }
+            run_token(m, all, all2, ple_base, ti, row_bytes, tok, i, c1, c2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, false, prefix, "", 0u64, mut ldummy, mut adummy)
+        }
+        let t1: u64 = std.perf.now_ns()
+        let total_ms: f64 = (t1 - t0).to_f64() / 1000000.0f64
+        let ms_tok: f64 = total_ms / nbench.to_f64()
+        out.push("bench threads: $threads tokens: $nbench total_ms: $total_ms ms_per_token: $ms_tok\n")
     } else {
     out.push("mode: $mode prompt_tokens: $np\n")
     // compare tokenization against llama.cpp reference tokens
