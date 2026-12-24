@@ -352,3 +352,23 @@ next fix. The cheapest next speedup would target matvec compute and thread
 overhead: reduce the number of per-matvec pool barriers (work larger batches
 per wake) or vectorize the Q4_K/Q5_K inner loops that still run scalar on
 NEON. This is not built yet.
+
+## Phone optimization step 1: thread placement
+
+Tried CPU affinity in the C pool with a `Q4_CPUS` hex mask. Masks tested:
+`f8` = 4 big cores (cpu3-6) + prime (cpu7), `78` = 4 big cores only,
+and `off` = no in-process pin (all 8 CPUs via `taskset ff`). 8-token BENCH,
+`Q4_EXPERT_CACHE=0`, median of 3 warm passes:
+
+| Placement | 1 thread ms/token | 4 threads ms/token |
+|---|---:|---:|
+| Unpinned all 8 (`off`) | 752.4 | 489.6 |
+| 4 big + prime (`f8`) | 761.9 | 590.0 |
+| 4 big only (`78`) | 1433.1 | 761.4 |
+
+`f8` beats `78` (prime core matters: 1-thread `78` is almost 2x slower),
+but neither beats unpinned all 8 (`f8` is 20% slower at 4 threads). Pinning
+wins nothing, so the affinity code is reverted. The default thread count on
+aarch64 is 4 so 8 threads stays out of the default; x86 default stays 1.
+The before/after table for 1/4 threads is therefore unchanged: 752.4 ms and
+489.6 ms per token at 1 and 4 threads.

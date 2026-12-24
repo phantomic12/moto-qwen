@@ -88,7 +88,13 @@ static void *q4_worker_main(void *arg) {
 }
 static int q4_thread_count(void) {
     const char *e = getenv("Q4_THREADS");
-    if (!e || !*e) return 1;
+    if (!e || !*e) {
+#if defined(__aarch64__)
+        return 4;
+#else
+        return 1;
+#endif
+    }
     int n = atoi(e);
     if (n < 1) n = 1;
     if (n > Q4_MAX_THREADS) n = Q4_MAX_THREADS;
