@@ -213,6 +213,9 @@ static void q4_parallel_rows(q4_row_fn fn, void *ctx, uint64_t rows) {
 void q4_parallel_rows_force(void (*fn)(void *, uint64_t), void *ctx, uint64_t rows) {
     q4_parallel_rows_min(fn, ctx, rows, 8u);
 }
+void q4_parallel_rows_force_dyn(void (*fn)(void *, uint64_t), void *ctx, uint64_t rows) {
+    q4_parallel_rows_min_mode(fn, ctx, rows, 8u, 1);
+}
 
 // ---------------------------------------------------------------------------
 // Expert pager/cache: copies expert matrices into a bounded LRU heap cache

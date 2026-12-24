@@ -1,0 +1,8 @@
+done bench/full_before_1.log tot_ms=152697 attn_recr_ms=32084 attn_full_ms=17503
+done bench/full_after_1.log tot_ms=149719 attn_recr_ms=32032 attn_full_ms=13020
+done bench/full_before_2.log tot_ms=154226 attn_recr_ms=31789 attn_full_ms=17418
+done bench/full_after_2.log tot_ms=148687 attn_recr_ms=31995 attn_full_ms=12885
+done bench/full_before_3.log tot_ms=154120 attn_recr_ms=31978 attn_full_ms=17514
+done bench/full_after_3.log tot_ms=153872 attn_recr_ms=33416 attn_full_ms=13618
+FULLDONE
+FULLALLDONE

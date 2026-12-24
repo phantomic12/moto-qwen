@@ -48,6 +48,7 @@ Package {
             "q4_kv_cache_store",
             "q4_kv_cache_init",
             "q4_kv_attn_full",
+            "q4_kv_prefill_attn_all",
             "q4_prefill_recr_layer",
             "q4_prefill_hc_norm",
             "q4_prefill_hc_lo",

@@ -1,0 +1,11 @@
+{"prompt_tokens": 1008, "tokens": 1, "prefill_ms": 154345.891, "first_token_ms": 155228.43, "ms": 155229.214}
+prefix: {'cached': 0, 'lcp': 0, 'reuse': False, 'start': 0, 'np': 1008}
+--- fresh words=980 ---
+prefill_phase: start=0 B=1008 tot_ms=154170.232 emb_ms=39 ple_ms=3280 hc_ms=36554 attn_recr_ms=32153 attn_full_ms=17304 ffn_ms=64303 head_ms=455
+prefill_moe_profile: new=1008 experts=6033 bytes=4402323456 bytes_per_tok=4367384.4 (4.367 MB) moe_ms=56254.3 floor_ms_at_7.9GBps=557.3 floor_ms_per_tok=0.553
+prefill_moe_detail: route_quant_ms=3871.2 group_ms=3.2 gather_ms=230.4 hquant_ms=1509.6 gateup_ms=30384.0 down_ms=20251.7 gate_spin_ms=495.1 down_spin_ms=291.7 flags=6033/6033
+prefill_detail: hc_gpu_ms=25530 hc_gpu_mb=264757 hc_norm_ms=1428 hc_gate_ms=1394 hc_comb_ms=263 recr_gpu_ms=24132 recr_gpu_mb=548336 recr_layer_ms=4050 recr_pool_ms=3924 recr_spin_ms=600 recr_barriers=60 full_gpu_ms=8604 full_gpu_mb=180180 full_attn_ms=6468 kv_mb=2793
+prefill_chunk: mode=batch start=0 B=1008 ms=154177 gemm_total=413 gemm_gpu=413 gemm_cpu=0
+prefill_profile: mode=batch start=0 np=1008 new=1008 pbat=1024 batches=1 ms=154177 us_per_new=152953 gemm_total=413 gemm_gpu=413 gemm_cpu=0 pipe_async=0 pipe_sync=0 blocking_readbacks=413 cache_entries=413 cache_mb=1380 cache_hits=0 cache_misses=413 cache_evictions=0
+prefill_phase: start=0 B=1008 tot_ms=154170.232 emb_ms=39 ple_ms=3280 hc_ms=36554 attn_recr_ms=32153 attn_full_ms=17304 ffn_ms=64303 head_ms=455
+prefill_detail: hc_gpu_ms=25530 hc_gpu_mb=264757 hc_norm_ms=1428 hc_gate_ms=1394 hc_comb_ms=263 recr_gpu_ms=24132 recr_gpu_mb=548336 recr_layer_ms=4050 recr_pool_ms=3924 recr_spin_ms=600 recr_barriers=60 full_gpu_ms=8604 full_gpu_mb=180180 full_attn_ms=6468 kv_mb=2793

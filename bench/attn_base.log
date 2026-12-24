@@ -1,0 +1,5 @@
+done bench/attn_base_1.log tot_ms=141396 attn_recr_ms=30127 attn_full_ms=15748
+done bench/attn_base_2.log tot_ms=155245 attn_recr_ms=33991 attn_full_ms=17166
+done bench/attn_base_3.log tot_ms=155533 attn_recr_ms=34065 attn_full_ms=17398
+BASEDONE
+BASEALLDONE

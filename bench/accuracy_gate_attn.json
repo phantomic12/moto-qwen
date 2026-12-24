@@ -1,0 +1,68 @@
+{
+  "tokens": 255,
+  "max_reply_tokens": 64,
+  "runs": {
+    "f32": {
+      "label": "f32",
+      "count": 255,
+      "sum_nll": 722.949044120978,
+      "nll_per_token": 2.835094290670502,
+      "ppl": 17.032006183968164,
+      "gpu_calls": 445,
+      "gpu_syncs": 0
+    },
+    "default": {
+      "label": "default",
+      "count": 255,
+      "sum_nll": 719.7815409205556,
+      "nll_per_token": 2.822672709492375,
+      "ppl": 16.82175029528004,
+      "gpu_calls": 445,
+      "gpu_syncs": 0,
+      "above_f32_pct": -1.2344751781856012,
+      "pass": true
+    },
+    "q4_0": {
+      "label": "q4_0",
+      "count": 255,
+      "sum_nll": 719.7815409205556,
+      "nll_per_token": 2.822672709492375,
+      "ppl": 16.82175029528004,
+      "gpu_calls": 445,
+      "gpu_syncs": 0,
+      "above_f32_pct": -1.2344751781856012,
+      "pass": true
+    }
+  },
+  "replies": {
+    "f32": {
+      "label": "f32",
+      "prompt_tokens": 202,
+      "reply_tokens": 64,
+      "prefill_ms": 51120.555,
+      "total_ms": 124357.058,
+      "reply": "1. **Fix `test_parse_manifest`**: The manifest parser is reading the key as `\"ver\"` instead of `\"version\"`. Check the manifest parsing logic in `src/cache.blood` — likely a truncated key name or a typo in the key extraction.\r\n\r\n2. **Fix `test_evict_l"
+    },
+    "default": {
+      "label": "default",
+      "prompt_tokens": 202,
+      "reply_tokens": 64,
+      "prefill_ms": 43504.662,
+      "total_ms": 79362.841,
+      "reply": "**3 failures — fix in this order:**\r\n\r\n1. **`test_parse_manifest`** — Your edit changed the manifest key from `\"version\"` to `\"ver\"`. Either rename it back to `\"version\"` in `src/cache.blood`, or update the test to expect `\"ver\"`. The test is t",
+      "ratio_vs_f32": 0.03643724696356275,
+      "same_as_f32": false
+    },
+    "q4_0": {
+      "label": "q4_0",
+      "prompt_tokens": 202,
+      "reply_tokens": 64,
+      "prefill_ms": 45145.115,
+      "total_ms": 81974.07,
+      "reply": "**3 failures — fix in this order:**\r\n\r\n1. **`test_parse_manifest`** — Your edit changed the manifest key from `\"version\"` to `\"ver\"`. Either rename it back to `\"version\"` in `src/cache.blood`, or update the test to expect `\"ver\"`. The test is t",
+      "ratio_vs_f32": 0.03643724696356275,
+      "same_as_f32": false
+    }
+  },
+  "pass": true
+}

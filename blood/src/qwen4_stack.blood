@@ -58,6 +58,7 @@ shareable extern service Q4Simd {
     fn q4_kv_cache_axpy_v(slot: u64, kvh: u64, pos: u64, p: f32, mut acc: [f32], off: u64, n: u64) = "q4_kv_cache_axpy_v";
     fn q4_kv_attn_full(slot: u64, npos: u64, qn: [f32], gate: [f32], mut gated: [f32]) = "q4_kv_attn_full";
     fn q4_prefill_recr_layer(B: u64, slot: u64, qa: [f32], baa: [f32], w: [u8], dt_w: u64, a_w: u64, conv_w: u64, norm_w: u64, mut states: [f32], mut conv_hist: [f32], mut final_all: [f32]) = "q4_prefill_recr_layer";
+    fn q4_kv_prefill_attn_all(slot: u64, start: u64, B: u64, qn: [f32], gate: [f32], mut gated: [f32]) = "q4_kv_prefill_attn_all";
     fn q4_prefill_hc_norm(B: u64, hc: [f32], w: [u8], norm_w: u64, mut norm_batch: [f32], mut hcnorm_batch: [f32]) = "q4_prefill_hc_norm";
     fn q4_prefill_hc_lo(B: u64, lo: [f32], mut inject: [f32], mut lo_batch: [f32]) = "q4_prefill_hc_lo";
     fn q4_prefill_hc_gate(B: u64, hnb: [f32], ga: [f32], mut mixed: [f32]) = "q4_prefill_hc_gate";
@@ -1200,6 +1201,9 @@ fn prefill_attn_full(m: bl.model.Model, all: [u8], il: u64, slot: u64, start: u6
     let wqn: u64 = tensor_mt(m, all, "blk.$il.attn_q_norm.weight").0
     let wkn: u64 = tensor_mt(m, all, "blk.$il.attn_k_norm.weight").0
     let gated_all: Vec<f32> = Vec.filled<f32>(B * 4096u64, 0.0f32)
+    let qn_all_vec: Vec<f32> = Vec.filled<f32>(B * 4096u64, 0.0f32)
+    let gate_all_vec: Vec<f32> = Vec.filled<f32>(B * 4096u64, 0.0f32)
+    let q4kv_early: bool = q4_kv_env_on()
     for t in 0..B {
         let pos: u64 = start + t
         let qbase: u64 = t * 8192u64
@@ -1251,7 +1255,10 @@ fn prefill_attn_full(m: bl.model.Model, all: [u8], il: u64, slot: u64, start: u6
         }
         let gated: [f32; 4096] = [0.0f32; 4096]
         if q4kv {
-            Q4Simd.q4_kv_attn_full(slot, pos + 1u64, qn, gate, mut gated)
+            for i in 0..4096u64 {
+                qn_all_vec[t * 4096u64 + i] = qn[i]
+                gate_all_vec[t * 4096u64 + i] = gate[i]
+            }
         } else {
             let scores: [f32; 4096u64] = [0.0f32; 4096u64]
             for h in 0..16u64 {
@@ -1279,7 +1286,12 @@ fn prefill_attn_full(m: bl.model.Model, all: [u8], il: u64, slot: u64, start: u6
                 }
             }
         }
-        for i in 0..4096u64 { gated_all[t * 4096u64 + i] = gated[i] }
+        if !q4kv { for i in 0..4096u64 { gated_all[t * 4096u64 + i] = gated[i] } }
+    }
+    if q4kv_early {
+        let qna: [f32] = qn_all_vec.view_of()
+        let gna: [f32] = gate_all_vec.view_of()
+        Q4Simd.q4_kv_prefill_attn_all(slot, start, B, qna, gna, mut gated_all)
     }
     let ga: [f32] = gated_all.view_of()
     let (ooff, oty) = tensor_mt(m, all, "blk.$il.attn_output.weight")

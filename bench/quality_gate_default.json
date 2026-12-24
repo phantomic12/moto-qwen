@@ -2,8 +2,8 @@
   "label": "default",
   "prompt_tokens": 202,
   "reply_tokens": 64,
-  "prefill_ms": 45295.11,
-  "total_ms": 81877.777,
+  "prefill_ms": 43504.662,
+  "total_ms": 79362.841,
   "reply": "**3 failures — fix in this order:**\r\n\r\n1. **`test_parse_manifest`** — Your edit changed the manifest key from `\"version\"` to `\"ver\"`. Either rename it back to `\"version\"` in `src/cache.blood`, or update the test to expect `\"ver\"`. The test is t",
   "ratio_vs_f32": 0.03643724696356275,
   "same_as_f32": false

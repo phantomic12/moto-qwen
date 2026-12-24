@@ -597,3 +597,51 @@ Rejected: 8-token weight sharing (`q4_dot8_iq1s/iq1m/iq2xxs/iq2xs`, flag `Q4_MOE
 8-turn HTTP session on the final binary (`bench/agent_128k.csv`, `.json`, `bench/agent_128k_dyn2.log`), phone killed and cooled to 35-39 C before start: total **350.25 s** vs 353.22 s baseline; prefill **233.84 s** vs 235.12 s; decode **112.94 s** vs 114.61 s; min MemAvailable 1,978-2,062 MiB vs 1,874-2,314 MiB. No regression.
 
 Accuracy gate on the final binary (`bench/accuracy_gate_moe.json`, `bench/accuracy_gate_moe.log`): PASS. f32 PPL 17.0320; default and q4_0 PPL 16.8218 (-1.23% vs f32, inside 1.5%). Saved 64-token replies are unchanged from the previous gate (sequence ratio 0.036 vs f32) and coherent: same 3 failures with the `test_parse_manifest`/`version` vs `ver` diagnosis.
+
+### Attention-side prefill: recurrent batching and full-attention KV chunking (2026-12-24, step 21)
+
+Profile at 1,008 fresh tokens, current default before these changes (`bench/attn_base_1..3.log`). Phase times drift with phone heat: run 1 cool, runs 2-3 hot. Median values:
+
+| Phase | Wall ms | GPU dot ms | GPU bytes | GPU GB/s | CPU ms | CPU bytes / rate | Pool barriers / spin |
+|---|---:|---:|---:|---:|---:|---|---:|
+| Recurrent | 33,991 | 24,096 | 548.3 GB | 22.76 | layer 5,829 | state ~127 GB in 5.83 s | 30,240 / 1.68 s |
+| Full attn | 17,166 | 8,567 | 180.2 GB | 21.03 | attn 6,363 | 2.79 GB KV read in 6.36 s (0.44 GB/s) | 0 / 0 |
+
+Recurrent details: `q4_prefill_recr_layer` ran one barrier per token per layer (1,008 x 30 = 30,240). Each token did serial conv/silu and q/k norm and then joined the pool for 32 heads. Static row blocks also caused 1.7 s of barrier spin. Full attention details: per token `q4_kv_attn_full` streamed all K and V blocks up to that position, so KV was read for every query row (2.79 GB across 10 layers) and the CPU attention was single-threaded.
+
+**Change 1: recurrent layer two-phase batch (`Q4_RECR_BATCH`, default on).** For one layer, phase 1 runs 32 channel-chunk rows through the dynamic row pool; each chunk loops all B tokens and updates its conv history and `conv_all[t]`. Phase 2 runs 32 head rows through the same pool; each head loops all B tokens, does q/k norm, SSM state update, output norm and writes `final_all`. This needs one temporary buffer of B*8192 floats (about 33 MB at B=1008) and 2 barriers per layer instead of B. Per-channel and per-head arithmetic order is unchanged, so results are bit-identical. Decode does not call this prefill function.
+
+Interleaved fresh-1,008 A/B, 3 rounds (`bench/recr_ab.log`, `bench/recr_before_*.log`, `bench/recr_after_*.log`):
+
+| Round | Recurrent before s | Recurrent after s | recr layer before / after ms | Barriers before / after | Total before s | Total after s |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 30.28 | 32.13 | 5,326 / 3,969 | 30,240 / 60 | 137.04 | 153.72 (after much hotter; all non-recurrent phases +17-20%) |
+| 2 | 33.99 | 32.01 | 5,842 / 3,946 | 30,240 / 60 | 156.05 | 151.96 |
+| 3 | 33.96 | 32.15 | 6,094 / 4,050 | 30,240 / 60 | 155.50 | 154.17 |
+
+Recurrent layer CPU time fell 25-34% (median -1.90 s); pooled barrier spin fell 1.69 -> 0.53 s; barriers 30,240 -> 60. Clean total pairs are -4.10 s and -1.33 s; round 1 total is +16.68 s because the after run started hot. Accepted.
+
+**Change 2: full attention chunked KV streaming (`Q4_FULL_BATCH`, default 4, `1` restores per-token).** `prefill_attn_full` now computes q norm/rope and gate for all B tokens and stores KV first, then calls `q4_kv_prefill_attn_all` once per layer. That function splits query tokens into chunks of 4; each chunk row in the dynamic row pool loads each K block once and computes dots for 4 query rows x 8 heads, does softmax per row, then loads each V block once and updates 4 rows x 8 accumulators. Chunks run in parallel over 4 threads. Arithmetic order per query row is the same as before, so results are bit-identical. KV bytes read drop 4x (2.79 GB -> 0.70 GB). GPU blocking readbacks stay 413 per prefill: full-attention Q/K/V/output gemms were already grouped per layer, and the GPU pipeline/grouping switches remain off because they measured slower.
+
+Interleaved fresh-1,008 A/B, 3 rounds, both with change 1 on (`bench/full_ab.log`, `bench/full_before_*.log`, `bench/full_after_*.log`):
+
+| Round | Full phase before s | Full phase after s | CPU attn before / after ms | KV MB before / after | Total before s | Total after s |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 17.50 | 13.02 | 6,073 / 1,795 | 2,793 / 700 | 152.70 | 149.72 |
+| 2 | 17.42 | 12.89 | 6,053 / 1,780 | 2,793 / 700 | 154.23 | 148.69 |
+| 3 | 17.51 | 13.62 | 6,239 / 1,797 | 2,793 / 700 | 154.12 | 153.87 (after hotter: HC/recr +7-8%) |
+
+CPU attention fell 70% (median -4.28 s); full phase fell 3.90-4.58 s (median -4.48 s); KV reads fell 2.09 GB. Paired total deltas -2.98, -5.54, -0.25 s (round 3 after ran hot). Accepted.
+
+Accuracy gate on the final binary (`bench/accuracy_gate_attn.json`, `bench/accuracy_gate_attn.log`): PASS. f32 PPL 17.0320; default and q4_0 PPL 16.8218 (-1.23% vs f32, inside 1.5%). Saved 64-token replies are unchanged from the previous gate (sequence ratio 0.036 vs f32) and coherent: same 3 failures with the `test_parse_manifest`/`version` vs `ver` diagnosis.
+
+8-turn HTTP session on the final binary (`bench/agent_128k.csv`, `.json`, `bench/agent_128k_attn.log`). Server was killed and the phone cooled to 34-37 C before start:
+
+| Metric | Baseline | After |
+|---|---:|---:|
+| Total | 350.25 s | **315.32 s** |
+| Prefill | 233.84 s | **205.10 s** |
+| Decode | 112.94 s | **107.06 s** |
+| Min MemAvailable | 1,978-2,062 MiB | 1,950-2,260 MiB |
+
+Total is 34.9 s faster (-10.0%), prefill 28.7 s faster (-12.3%). Decode did not get slower. Pool scheduling for these changes is limited to prefill functions; decode stays on the static path. Rejected/unchanged: no GPU pipeline or GPU MoE grouping was enabled; blocking GPU readbacks stay 413 per fresh prefill.
