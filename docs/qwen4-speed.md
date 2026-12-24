@@ -488,3 +488,24 @@ things together: move the 48 ms non-matvec work to parallel/NEON paths, and
 raise effective matvec read bandwidth from about 7 GB/s toward the warm
 phone read rate of 16-18 GB/s (better load balance, placement, cache,
 layout, or prefetch).
+
+## Adreno GPU dense/prefill experiment (2026-12-24, commit dffe757)
+
+`Q4_ACCEL=gpu` now shares the NPU switch and uses OpenCL dense kernels; the
+new layer-major batched prefill path is gated by `Q4_PREFILL_BATCH` (default
+0 keeps the old token path). Measured with `Q4_THREADS=4`:
+
+| Workload | CPU off | GPU on |
+|---|---:|---:|
+| Prefill 128 tokens, `Q4_PREFILL_BATCH=128` | 299.0 ms/token (3.345 tok/s) | 466.3 ms/token (2.145 tok/s) |
+| Prefill 512 tokens, `Q4_PREFILL_BATCH=128` | 345.1 ms/token (2.898 tok/s) | 484.2 ms/token (2.065 tok/s) |
+| Decode 8 tokens `BENCH`, `Q4_EXPERT_CACHE=0` | 530.38 ms/token | 480.41 ms/token (GPU head only) |
+
+GPU prefill lost to the batched CPU fallback (0.64x at 128, 0.71x at 512);
+GPU effective weight bandwidth was 6.5 GB/s. The CPU serial path at 128 tokens
+was 1038.4 ms/token, so the new batched CPU path itself gave 3.5x on prefill.
+Decode gains 50 ms/token from the GPU output head (30.08 ms/token GPU vs CPU
+head); decode dense matvecs stayed CPU. Decode logits parity on the same 8
+tokens: max abs 3.34e-6, RMS rel 1.68e-7, top-5 identical, top-20 20/20.
+Detailed numbers, memory/temperature and missing 1,984-token run are in
+`docs/blood-gpu.md` section 10.

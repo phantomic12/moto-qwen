@@ -286,3 +286,69 @@ switch.
 - The NPU chat already added `blood/src/qwen4_accel.c` and `q4_accel_head`
   symbols in `package.blood`; any GPU wiring must share that switch and avoid
   file conflicts.
+
+## 10. Blood wiring and measured results (2026-12-24, commit dffe757)
+
+Wired in: `blood/src/qwen4_gpu.c` (dlopen `libOpenCL.so`, no link dependency,
+`USE_HOST_PTR` weight cache keyed by `(abs_off, rows, cols, type)`, tuned
+kernels from `tools/gpu-gemv/kernels.cl` embedded in
+`blood/src/qwen4_gpu_kernels.inc`, CPU fallback on init/enqueue failure or
+`Q4_ACCEL` not `gpu`), `blood/src/qwen4_accel.c` (shared `Q4_ACCEL=npu|gpu|off`
+switch; `gpu` routes the head through `q4_gpu_gemm_f32`), and
+`blood/src/qwen4_stack.blood` (new layer-major batched prefill path gated by
+`Q4_PREFILL_BATCH`, default 0 keeps the old token path). Q8_0 at batch >= 256
+falls back to CPU in C. `Q4_ACCEL_VERIFY=1` checks every GPU call against the
+CPU fallback and disables the GPU on mismatch.
+
+Measured on the phone (same build command as before, binary
+`/data/local/tmp/q4android/qwen4_stack_gpu`, tokens
+`/data/local/tmp/q4android/pref{128,512}.bin` = repeated benchmark ids):
+
+Prefill (`GEN` mode with `decode_steps=0`, `Q4_THREADS=4`):
+
+| Prompt tokens | CPU serial path `Q4_PREFILL_BATCH=0` | CPU batched `Q4_PREFILL_BATCH=128 Q4_ACCEL=off` | GPU batched `Q4_PREFILL_BATCH=128 Q4_ACCEL=gpu` | GPU ms/token | GPU effective weight GB/s | GPU RSS / MemAvailable |
+|---:|---:|---:|---:|---:|---:|---:|
+| 128 | 1038.4 ms/token (0.963 tok/s) | **299.0 ms/token (3.345 tok/s)** | 466.3 ms/token (2.145 tok/s) | 176.9 ms | 6.58 | 913,500 kB / 2,068,648 kB |
+| 512 | not run | **345.1 ms/token (2.898 tok/s)** | 484.2 ms/token (2.065 tok/s) | 178.0 ms | 6.54 | 909,416 kB / 2,072,900 kB |
+
+The GPU was slower than the batched CPU fallback at both measured prompt
+sizes (0.64x at 128, 0.71x at 512). The traffic above is summed
+`weight_bytes * tokens` over GPU calls divided by GPU call time; the
+current kernel still reads each weight row once per token, and the GPU
+reaches only 6.5 GB/s effective against the CPU batched path. `Q4_GPU_CACHE_MB=64`
+changed 128-token GPU time only from 466.3 to 459.1 ms/token (RSS 645,328 kB,
+MemAvailable 2,336,912 kB), so cache size was not the main cause. The
+1,984-token prefill on/off run was started but not completed (estimated
+>17 min CPU and >22 min GPU for one pass; estimate, not measured).
+
+Decode (`BENCH`, 8 tokens, `Q4_THREADS=4 Q4_EXPERT_CACHE=0`):
+
+| Path | total_ms | ms/token | RSS / MemAvailable |
+|---|---:|---:|---:|
+| `Q4_ACCEL=off` (all CPU) | 4243.03 | 530.38 | not reported |
+| `Q4_ACCEL=gpu` (GPU output head only) | **3843.30** | **480.41** | 281,268 kB / 2,732,072 kB |
+
+GPU head: 8 calls, 240.6 ms total, 30.08 ms/token, 9.51 GB/s effective.
+Decode dense matvecs (Q4_K/Q5_K/Q8_0/BF16 inside the layers) stayed on CPU;
+only the Q4_K output head used the GPU. Async multi-matvec decode dispatch
+was not implemented.
+
+8-token decode logits parity (`Q4_LOGITS_OUT`, off vs GPU head on): max abs
+3.34e-6, RMS rel 1.68e-7, top-5 ids identical (310, 11, 198, 220, 13) and
+top-20 overlap 20/20. This is better than the NPU W8 head parity (0.879% RMS).
+
+Batched prefill parity: CPU batched vs serial CPU logits were bitwise equal
+(0.0 max abs on 8 tokens). GPU batched vs serial CPU final logits on 8 tokens:
+max abs 2.32, RMS rel 0.1698, top-1 same, 4/5 top-5 ids, top-20 overlap
+15/20. Per-matvec verify passed every call (3304 calls, rms ~1e-7 to 4e-7),
+so the final divergence comes from tiny matvec rounding changing quantized
+MoE/top-k decisions over 40 layers; prefill final-logit parity is not at the
+NPU W8 level yet.
+
+Temperature sample during the 512-token work: `cpu-1-0` 76.4 C, `gpuss-0`
+55.4 C, `nspss-0` 58.4 C, battery 33.0 C. The existing pager (8080), boot
+proxy (8000) and chat server were not changed. What stayed on CPU: routed
+experts (IQ1_S/IQ1_M/IQ2_XXS/IQ2_XS), full-attention and recurrent SSM state
+math, elementwise/PLE work, decode dense matvecs, and Q8_0 at batch >= 256.
+Left: 1,984-token measurement, async decode dense dispatch, and a GPU kernel
+that reuses weights across batch tokens to beat the CPU batched path.
