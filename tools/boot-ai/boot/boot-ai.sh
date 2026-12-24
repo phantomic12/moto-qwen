@@ -233,12 +233,15 @@ start_hotspot() {
     log "hotspot: SKIP, HOTSPOT_SSID/HOTSPOT_PASS not set in config"
     return 0
   fi
-  # Android 16 no longer reads the old Settings.Global soft_ap_timeout_enabled
-  # key for cmd wifi start-softap (the current SoftApConfiguration stays
-  # AutoShutdownEnabled=true, ShutdownTimeoutMillis=600000). Set it anyway in
-  # case an older layer reads it; the hotspot watchdog is the real fix.
-  settings put global soft_ap_timeout_enabled 0 2>/dev/null
-  log "hotspot: settings global soft_ap_timeout_enabled=$(settings get global soft_ap_timeout_enabled 2>/dev/null) (not read by Android 16 softap; watchdog covers idle off)"
+  # Android 16 decides the idle softap shutdown from the stored
+  # SoftApConfiguration (AutoShutdownEnabled in
+  # /data/misc/apexdata/com.android.wifi/WifiConfigStoreSoftAp.xml), not from
+  # Settings.Global soft_ap_timeout_enabled. cmd wifi start-softap has no flag
+  # for it. README section 2.8 has the real fix: set AutoShutdownEnabled=false
+  # in the stored config and reboot. The 60 s hotspot watchdog is the backup.
+  store=/data/misc/apexdata/com.android.wifi/WifiConfigStoreSoftAp.xml
+  auto=$(sed -n 's/.*name="AutoShutdownEnabled" value="\([a-z]*\)".*/\1/p' "$store" 2>/dev/null)
+  log "hotspot: stored softap AutoShutdownEnabled=${auto:-unknown} (timer from SoftApConfiguration; see README 2.8)"
   out=$(cmd wifi start-softap "$HOTSPOT_SSID" "$HOTSPOT_SECURITY" "$HOTSPOT_PASS" 2>&1)
   rc=$?
   log "hotspot: cmd wifi start-softap ssid=$HOTSPOT_SSID security=$HOTSPOT_SECURITY rc=$rc out=$(printf '%s' "$out" | tr '\n' ' ')"

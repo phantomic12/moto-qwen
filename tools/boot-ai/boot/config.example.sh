@@ -42,8 +42,10 @@ HOTSPOT_SSID=
 HOTSPOT_PASS=
 HOTSPOT_SECURITY=wpa2
 # Hotspot watchdog: every HOTSPOT_CHECK_INTERVAL seconds, start the softap
-# again if wlan2 has no IPv4 address (Android 16 shuts the hotspot off after
-# 10 min with no clients; Settings.Global soft_ap_timeout_enabled is ignored).
+# again if wlan2 has no IPv4 address. The idle auto-off timer comes from
+# AutoShutdownEnabled in the stored SoftApConfiguration (see README 2.8:
+# set it false in WifiConfigStoreSoftAp.xml and reboot). The watchdog is the
+# backup if the hotspot is gone.
 HOTSPOT_CHECK_INTERVAL=60
 
 # Keep adb reachable over the hotspot after a blind reboot (adb RSA auth).

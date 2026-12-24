@@ -489,23 +489,31 @@ and ~8 s wall; long prompt (~4.5k tokens) about 5.5-7 minutes to first token
 safe context about 9.1k tokens with ~0.65 GiB free at the end; default
 `LLAMA_CTX=12288`; 16k is out; generation about 6 tok/s.
 
-**Hotspot idle shutdown fixed with a watchdog (2026-12-23):** Android 16 still
-turns the softap off after about 10 minutes with no clients
-(`AutoShutdownEnabled=true`, `ShutdownTimeoutMillis=-1` -> 600000 ms), and the
-old `settings global soft_ap_timeout_enabled 0` does not change that
-(`dumpsys wifi` still showed `AutoShutdownEnabled = true` after setting it).
-`cmd wifi start-softap` has no timeout option. The boot script now sets the old
-key anyway (logged) and runs a hotspot watchdog in the model watchdog loop:
-every 60 s it checks `ip -4 addr show wlan2` for an `inet` address, and if the
-hotspot is gone it logs `watchdog: hotspot wlan2 is down; restarting softap`
-and runs `cmd wifi start-softap` again. Real test with no client joined: boot
-04:25:32, hotspot up 04:26:21, wlan2 DOWN at the 04:36:24 sample (about 10 min
-idle), watchdog log 04:36:26, start rc=0 04:36:27, wlan2 UP at 04:36:39 and
-stayed up. Gap about 4-15 s. So the phone is reachable again within one minute
-without anyone joining first, but it is not permanent across the 10-minute
-timer: it is turned off again each idle period and restarted by the watchdog.
-Keep a client joined for zero gap. Details: `tools/boot-ai/README.md` section
-2.8 and `proof/hotspot-watchdog.txt`.
+**Hotspot idle shutdown fixed in the stored SoftApConfiguration (2026-12-23):**
+the exact logcat line is `SoftApManager[wlan2]: Timeout message received.
+Stopping soft AP.` The timer is the SoftApManager idle timeout: it is set from
+`SoftApConfiguration.AutoShutdownEnabled` and the default timeout resource
+`config_wifiFrameworkSoftApShutDownTimeoutMilliseconds = 600000` (10 min). It
+is not a battery, thermal or data-saver rule: `rescheduleTimeoutMessageIfNeeded
+wlan2, timeoutEnabled=true, isPlugged=false, clientNumber=0`, then `Timeout
+message scheduled, on wlan2, delay = 600000`. The old `settings global
+soft_ap_timeout_enabled 0` is not read for this path. `cmd wifi start-softap`
+builds a config with `AutoShutdownEnabled=true` and has no flag for it. The
+framework's stored config (`/data/misc/apexdata/com.android.wifi/WifiConfigStoreSoftAp.xml`)
+was SSID `FBI Surveillance Van`, dual-band WPA3 (Band 3, SecurityType 2), so
+Tethering's update with the stored config was rejected as restart-only
+(`Ignore the config ... update since it requires restart`). Fix: edit the
+stored config to `rtwo-ai` / `rtwo-qwen4-ai`, WPA2 (SecurityType 1), 2.4 GHz
+(Band 1), `AutoShutdownEnabled=false`, and reload it without a graceful
+shutdown writeback (write the file, then `kill -9 $(pidof system_server)`).
+After that logcat shows `Configuration changed to ... AutoShutdownEnabled =
+false ... rescheduleTimeoutMessageIfNeeded wlan2, timeoutEnabled=false ...
+Timeout message canceled on wlan2` and `SoftApInfo ...
+mIdleShutdownTimeoutMillis=0`. Test with no client joined: wlan2 stayed UP for
+22 minutes (samples every 30 s, 18:40:27-19:02:27), 0 DOWN samples. The 60 s
+hotspot watchdog stays in the boot script as a backup. Details:
+`tools/boot-ai/README.md` section 2.8, `proof/hotspot-fix.txt`, and the
+earlier watchdog test in `proof/hotspot-watchdog.txt`.
 
 **Agent SSH door tested on and off (2026-12-23):** with the same hook
 (md5 e3f99753dece77e1e3cac45bd86aff4a, 52 stub checks pass) and

@@ -19,7 +19,7 @@ with Qwen4-35B-A3B UD-IQ1_S and the expert pager (`docs/qwen4-35b-phone.md`).
 | `build.sh` | Builds the host binary and the static `linux/arm64` phone binary. |
 | `boot/boot-ai.sh` | Magisk `service.d` boot script. Waits for boot, starts model, proxy, hotspot, adb-tcp, agent door. |
 | `boot/config.example.sh` | Config template for `/data/local/tmp/boot-ai/config.sh`. |
-| `tests/test_boot.sh` | PC test for the boot script with command stubs (52 checks). |
+| `tests/test_boot.sh` | PC test for the boot script with command stubs (51 checks). |
 | `tests/browser_chat.mjs` | Headless Chrome test: 390x844 viewport, real prompt, screenshot. |
 | `proof/transcript.txt` | Real command output from the test run. |
 | `proof/chat-390.png` | Screenshot of the page at 390x844 after a real streamed reply. |
@@ -33,7 +33,8 @@ with Qwen4-35B-A3B UD-IQ1_S and the expert pager (`docs/qwen4-35b-phone.md`).
 | `proof/restored-chat.png`, `restored-chat.json` | Reply after restoring the config and rebooting (final config). |
 | `tests/browser_long_chat.mjs` | Two-turn headless Chrome chat test with memory sampling and run-state capture. |
 | `proof/final-reboots.txt` | Final config (12288/2000/hot 16/idx 8) two cold reboots + long page prompt. |
-| `proof/hotspot-watchdog.txt` | Hotspot idle auto-off check, soft_ap_timeout_enabled result, 60 s watchdog real test. |
+| `proof/hotspot-watchdog.txt` | Earlier hotspot idle auto-off check and 60 s watchdog test (before the real fix). |
+| `proof/hotspot-fix.txt` | Real cause from logcat, stored SoftApConfiguration fix, and 22-minute no-client hotspot test. |
 | `proof/agent-door.txt` | Agent SSH door real test: ON with AGENT_SSH=1 (login + one command), OFF with AGENT_SSH=0. |
 | `proof/final-reboot1.png`, `-2.png` (+`.json`) | Final config reboot screenshots, reply text and page run states. |
 | `proof/long-prompt.json`, `.png` | 4.5k-token prompt through the new page (reading progress, first token, reply). |
@@ -337,29 +338,60 @@ Long prompt through the new page (4,559 tokens, final config): turn 1 took
   **16k is out** as a safe default; keep chats under ~9k tokens.
 - **Speed:** about 6 tok/s generation, about 10-12 tok/s prompt reading.
 
-**Hotspot idle auto-off and watchdog:** Android 16 sets
-`AutoShutdownEnabled = true` and `ShutdownTimeoutMillis = 600000` for the
-softap started by `cmd wifi start-softap`, so the hotspot turned off after
-about 10 min with no clients. The old `Settings.Global` key
-`soft_ap_timeout_enabled` exists in AOSP but is deprecated and is not read for
-this path: after `settings put global soft_ap_timeout_enabled 0` and a softap
-restart, `dumpsys wifi` still showed `AutoShutdownEnabled = true`,
-`ShutdownTimeoutMillis = -1` (default 600000). `cmd wifi start-softap` has no
-timeout option either. The fix is the 60 s hotspot watchdog in the boot script
-(section 2.4), tested in section 2.8: the hotspot goes off at ~10 min, then the
-watchdog logs `hotspot wlan2 is down` and starts it again within a minute.
+**Hotspot idle auto-off:** Android 16 turns the softap off after 10 min with
+no clients because `SoftApConfiguration.AutoShutdownEnabled` is true and
+`config_wifiFrameworkSoftApShutDownTimeoutMilliseconds = 600000`. The old
+`Settings.Global` key `soft_ap_timeout_enabled` is not read, and
+`cmd wifi start-softap` has no timeout option. The real fix is to set
+`AutoShutdownEnabled=false` in the stored SoftApConfiguration (section 2.8);
+the 60 s hotspot watchdog in the boot script stays as a backup.
 
-### 2.8 Hotspot idle auto-off: setting check and watchdog test (2026-12-23)
+### 2.8 Hotspot idle auto-off: real cause, fix, and 22-minute test (2026-12-23)
 
-Setting check: `Settings.Global.SOFT_AP_TIMEOUT_ENABLED` (`soft_ap_timeout_enabled`)
-is deprecated and not read by the Android 16 softap path. After
-`settings put global soft_ap_timeout_enabled 0`, stop-softap and start-softap,
-`dumpsys wifi` still showed `AutoShutdownEnabled = true`,
-`ShutdownTimeoutMillis = -1` (default 600000 ms). `cmd wifi start-softap` in
-AOSP `WifiShellCommand.buildSoftApConfiguration` takes only `-b`, `-x`, `-f`,
-`-w`; it has no timeout/auto-off option. So the setting cannot turn auto-off
-off on this phone. The boot script still sets it (harmless, logged), and the
-60 s hotspot watchdog is the real fix.
+**Exact cause (logcat, around one auto-off at 18:30:33):**
+`SoftApManager[wlan2]: Timeout message received. Stopping soft AP.` Before it:
+`SoftApManager[wlan2]: rescheduleTimeoutMessageIfNeeded wlan2,
+timeoutEnabled=true, isPlugged=false, clientNumber=0` and `Timeout message
+scheduled, on wlan2, delay = 600000`. So the reason is the SoftApManager idle
+timer with zero clients, not battery, thermal, data saver, or a Motorola job.
+The timeout is 600000 ms from `config_wifiFrameworkSoftApShutDownTimeoutMilliseconds`
+(`dumpsys wifi` resource list) and is active while
+`SoftApConfiguration.AutoShutdownEnabled=true`.
+
+**Why the earlier fix failed:** `Settings.Global.soft_ap_timeout_enabled` is
+deprecated and is not read by this Android 16 softap path. `cmd wifi
+start-softap` in `WifiShellCommand.buildSoftApConfiguration` builds a
+`SoftApConfiguration` with `AutoShutdownEnabled=true` (default) and has only
+`-b`, `-x`, `-f`, `-w` options. The framework's stored config
+(`/data/misc/apexdata/com.android.wifi/WifiConfigStoreSoftAp.xml`, root 600)
+held SSID `FBI Surveillance Van`, dual-band WPA3 (Band 3, SecurityType 2),
+`AutoShutdownEnabled=true`, `ShutdownTimeoutMillis=600000`. Tethering sent
+that stored config as an update, but `ApConfigUtil.checkConfigurationChangeNeedToRestart`
+rejected it because the SSID, security type and band differ from the shell
+config (`Ignore the config ... update since it requires restart`).
+
+**Fix (done on the phone and must be repeated on a fresh phone):** stop the
+softap, edit `/data/misc/apexdata/com.android.wifi/WifiConfigStoreSoftAp.xml`
+to `rtwo-ai` / `rtwo-qwen4-ai`, SecurityType `1` (WPA2), Band `1` (2.4 GHz),
+`AutoShutdownEnabled` `false`, owner `system:system` mode 600. A graceful
+`adb reboot` writes the old in-memory config back over the file, so reload the
+store with `su -c 'kill -9 $(pidof system_server)'` instead (the framework
+restarts in about 30-45 s; model and proxy keep running). Logcat then shows:
+
+```
+SoftApManager[wlan2]: Configuration changed to ssid = "rtwo-ai"
+SoftApManager[wlan2]:  AutoShutdownEnabled = false 
+SoftApManager[wlan2]: rescheduleTimeoutMessageIfNeeded wlan2, timeoutEnabled=false, isPlugged=false, clientNumber=0
+SoftApManager[wlan2]: Timeout message canceled on wlan2
+SoftApManager[wlan2]: SoftApInfo update ... mIdleShutdownTimeoutMillis= 0 ...
+```
+
+**22-minute no-client test after the fix:** hotspot started 18:39:33 with
+`wlan2` `10.91.163.237/24`; monitor `ip -4 addr show wlan2` every 30 s from
+18:40:27 to 19:02:27 (`44` samples, no client joined): `wlan2=UP` at every
+sample, `0` DOWN samples. No `Timeout message received. Stopping soft AP.`
+line after the fix. Full log: `proof/hotspot-fix.txt`. The 60 s hotspot
+watchdog stays in the boot script as a backup.
 
 Real test with the new hook (md5 e3f99753..., no client joined at any time):
 
@@ -375,12 +407,10 @@ Real test with the new hook (md5 e3f99753..., no client joined at any time):
 | 04:36:27 | `hotspot: cmd wifi start-softap ... rc=0`, wlan2 back up `10.12.141.102/24` |
 | 04:36:39 | monitor: `wlan2=UP`; stayed UP (04:37-04:38 samples and later) |
 
-Result: the watchdog brought the hotspot back about 4 s after the auto-off
-(log 04:36:26; new wlan2 inet by 04:36:39 sample). The phone is reachable again
-within one minute with no client joining first. It is not permanent: Android
-turns it off again after each new 10-minute idle period and the watchdog
-restarts it each time (short gap). Full details:
-`proof/hotspot-watchdog.txt`.
+This was the earlier backup test before the stored-config fix. The watchdog
+brought the hotspot back about 4 s after the auto-off (log 04:36:26; new wlan2
+inet by 04:36:39 sample). Full details: `proof/hotspot-watchdog.txt`. The
+real fix above removes the auto-off, so this restart should no longer happen.
 
 ### 2.9 Agent SSH door: ON and OFF tests (2026-12-23)
 
@@ -411,9 +441,9 @@ Exact commands: section 4. Full facts: `proof/agent-door.txt`.
 
 **Still open / notes:**
 
-- Hotspot: Android 16 still shuts it off after ~10 min with no client; the
-  watchdog restarts it within 60 s, so there can be a short gap. Keep a client
-  joined if you need zero gap.
+- Hotspot: the idle auto-off is now off in the stored SoftApConfiguration
+  (section 2.8); the 60 s watchdog stays as a backup. On a fresh phone, do the
+  stored-config fix in section 2.8 first.
 - 16k context is not proven safe as a default; the safe tested chat is ~9.1k
   tokens with `LLAMA_CTX=12288`.
 - The laptop was joined to `rtwo-ai` only for the tests. The phone keeps
@@ -470,8 +500,8 @@ Order at boot:
    safe default, see section 2.3).
 3. **Proxy:** start `boot-ai-proxy` on `0.0.0.0:8000` with the upstream key and
    optional token from config.
-4. **Hotspot:** set `settings put global soft_ap_timeout_enabled 0` (the old
-   global key; Android 16 softap ignores it, see section 2.8), then
+4. **Hotspot:** log the stored SoftApConfiguration `AutoShutdownEnabled` state
+   (the real idle-off control, section 2.8), then
    `cmd wifi start-softap "$HOTSPOT_SSID" wpa2 "$HOTSPOT_PASS"`
    (works on this phone: `rc=0`, interface `wlan2`), then log `ip -4 addr`
    and `cmd wifi status`.
@@ -506,9 +536,10 @@ The script stops old pids from its pid files before starting (matched by
 at boot and by hand. It uses `wlan2` and keeps the phone's Wi-Fi client
 (`wlan0`) connected. The hotspot subnet changes per start, so read the laptop's
 default gateway instead of hard-coding the phone IP. The script logs the full
-command output. Android 16 still auto-shuts the softap after about 10 min with
-no clients (see section 2.8); the hotspot watchdog in the boot script starts it
-again within a minute when that happens.
+command output. Android 16's idle auto-off is controlled by
+`AutoShutdownEnabled` in the stored `SoftApConfiguration`; it is now `false` on
+this phone (section 2.8), and the hotspot watchdog in the boot script remains
+as a backup.
 
 ## 4. The agent door (off by default)
 
