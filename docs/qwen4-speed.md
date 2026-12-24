@@ -460,3 +460,31 @@ Parity passes all 9 types. Paired 3-pass medians:
 1 thread is unchanged within run spread. Matvec share is about 80% at
 4 threads (193.8 ms of 241.6 ms/token). The join cost is now small; the
 remaining gap is straggler placement and per-row compute.
+
+## Phone optimization step 5: straggler work stealing (reverted)
+
+Tried one placement change: split each matvec into about 64 row chunks and
+let workers steal chunks dynamically instead of taking fixed equal blocks.
+Join count stayed at 4040 over 8 tokens. Paired 3-pass medians:
+
+| Version | 1 thread ms/token | 4 threads ms/token |
+|---|---:|---:|
+| Fixed equal blocks (batched) | 458.3 | 243.9 |
+| Dynamic work stealing | 470.4 | 241.3 |
+
+The 4-thread difference is 1.1% (2.6 ms/token), inside the run spread, and
+one of the three paired runs was slower. It is not a clear paired win, so
+the work-stealing change is reverted. The pool stays as in step 4.
+
+## Blood on the phone now
+
+Blood runs the 8-token decode benchmark in about 242 ms/token with 4
+threads and the expert cache off. That is about 4.1 tokens per second; the
+best runs reach about 226-232 ms/token, or 4.3-4.4 tokens per second. About
+80% of the time is in matvec (about 194 ms/token); the other 48 ms/token is
+single-threaded Blood work. The next 2x (about 121 ms/token) is below the
+roughly 155 ms/token compute floor of the current structure. It needs two
+things together: move the 48 ms non-matvec work to parallel/NEON paths, and
+raise effective matvec read bandwidth from about 7 GB/s toward the warm
+phone read rate of 16-18 GB/s (better load balance, placement, cache,
+layout, or prefetch).
