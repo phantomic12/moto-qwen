@@ -1097,6 +1097,15 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         let c2: u64 = if i < 2u64 { eos } else { ids64[i - 2u64] }
         run_token(m, all, all2, ple_base, ti, row_bytes, tok, i, c1, c2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, false, prefix, "", 0u64, mut ldummy, mut adummy)
     }
+    let hpath: str = match std.sys.Env.var("Q4_PROMPT_HIDDEN") { .Some(v) => v, .None => "" }
+    if hpath.len > 0u64 {
+        let rv: [f32] = res.view_of()
+        dump_f32(hpath, rv, 8192u64)
+    }
+    let lpath: str = match std.sys.Env.var("Q4_LOGITS_OUT") { .Some(v) => v, .None => "" }
+    if lpath.len > 0u64 {
+        dump_f32(lpath, logits.view_of(), nv)
+    }
     let lv: [f32] = logits.view_of()
     let b_ids: [i32; 5] = [0i32; 5]
     let b_vals: [f32; 5] = [0.0f32; 5]

@@ -613,6 +613,346 @@ pub fn matvec_iq2xxs_f32(w: [u8], abs_off: u64, rows: u64, cols: u64, x: [f32], 
     }
 }
 
+pub fn dot_row_bf16_f64(w: [u8], row_off: u64, cols: u64, x: [u16]) -> f32 {
+    let sumf: f64 = 0.0f64
+    for i in 0..cols {
+        let wb: u32 = std.bytes.load_u16_le(w, row_off + 2u64 * i).to_u32()
+        let wf: f32 = std.f32.from_bits(wb << 16u32)
+        let xb: u32 = x[i].to_u32()
+        let xf: f32 = std.f32.from_bits(xb << 16u32)
+        sumf += wf.to_f64() * xf.to_f64()
+    }
+    sumf.to_f32()
+}
+
+pub fn matvec_bf16_f64(w: [u8], abs_off: u64, rows: u64, cols: u64, x: [u16], mut y: [f32]) {
+    let rb: u64 = cols * 2u64
+    for r in 0..rows {
+        y[r] = dot_row_bf16_f64(w, abs_off + r * rb, cols, x)
+    }
+}
+
+pub fn dot_row_f32_f64(w: [u8], row_off: u64, cols: u64, x: [f32], xoff: u64) -> f32 {
+    let sumf: f64 = 0.0f64
+    for i in 0..cols {
+        sumf += f32_at(w, row_off + 4u64 * i).to_f64() * x[xoff + i].to_f64()
+    }
+    sumf.to_f32()
+}
+
+pub fn matvec_f32_f64(w: [u8], abs_off: u64, rows: u64, cols: u64, x: [f32], mut y: [f32]) {
+    let rb: u64 = cols * 4u64
+    for r in 0..rows {
+        y[r] = dot_row_f32_f64(w, abs_off + r * rb, cols, x, 0u64)
+    }
+}
+
+pub fn dot_row_q8_0_q8_0_f64(w: [u8], row_off: u64, blocks: u64, q8: [i8], qd_act: [f32]) -> f32 {
+    let sumf: f64 = 0.0f64
+    for bi in 0..blocks {
+        let off: u64 = row_off + bi * Q80_BLOCK_BYTES
+        let d: f32 = fp16_at(w, off)
+        let sumi: i32 = 0i32
+        for j in 0..32u64 {
+            let wq: i32 = w[off + 2u64 + j].to_i8().to_i32()
+            let aq: i32 = q8[bi * 32u64 + j].to_i32()
+            sumi += wq * aq
+        }
+        sumf += sumi.to_f64() * (d.to_f64() * qd_act[bi].to_f64())
+    }
+    sumf.to_f32()
+}
+
+pub fn matvec_q8_0_q8_f64(w: [u8], abs_off: u64, rows: u64, cols: u64, q8: [i8], qd_act: [f32], mut y: [f32]) {
+    let blocks: u64 = cols / 32u64
+    let rb: u64 = blocks * Q80_BLOCK_BYTES
+    for r in 0..rows {
+        y[r] = dot_row_q8_0_q8_0_f64(w, abs_off + r * rb, blocks, q8, qd_act)
+    }
+}
+
+pub fn dot_row_q4k_q8k_f64(w: [u8], row_off: u64, cols: u64, q8: [i8], qd_act: [f32], bsum16: [i16]) -> f32 {
+    let blocks: u64 = cols / 256u64
+    let acc: [f64; 8] = [0.0f64; 8]
+    let am: [f64; 4] = [0.0f64; 4]
+    for bi in 0..blocks {
+        let off: u64 = row_off + bi * Q4K_BLOCK_BYTES
+        let blk: [u8] = w[off..off + Q4K_BLOCK_BYTES]
+        let d: f64 = qd_act[bi].to_f64() * fp16_at(blk, 0u64).to_f64()
+        let dmin: f64 = -qd_act[bi].to_f64() * fp16_at(blk, 2u64).to_f64()
+        for k in 0..4u64 {
+            let m0: i32 = qk_scale_min(blk, 4u64, 2u64 * k).1
+            let m1: i32 = qk_scale_min(blk, 4u64, 2u64 * k + 1u64).1
+            let b0: i32 = bsum16[bi * 16u64 + 4u64 * k].to_i32() + bsum16[bi * 16u64 + 4u64 * k + 1u64].to_i32()
+            let b1: i32 = bsum16[bi * 16u64 + 4u64 * k + 2u64].to_i32() + bsum16[bi * 16u64 + 4u64 * k + 3u64].to_i32()
+            let prod: i32 = m0 * b0 + m1 * b1
+            am[k] += dmin * prod.to_f64()
+        }
+        let lanes: [i32; 8] = [0i32; 8]
+        for j in 0..4u64 {
+            let qo: u64 = 16u64 + 32u64 * j
+            let (sc0, _m0) = qk_scale_min(blk, 4u64, 2u64 * j)
+            let (sc1, _m1) = qk_scale_min(blk, 4u64, 2u64 * j + 1u64)
+            for k in 0..8u64 {
+                let slo: i32 = 0i32
+                let shi: i32 = 0i32
+                for m in 0..4u64 {
+                    let qb: i32 = blk[qo + 4u64 * k + m].to_i32()
+                    let a0: i32 = q8[bi * 256u64 + 64u64 * j + 4u64 * k + m].to_i32()
+                    let a1: i32 = q8[bi * 256u64 + 64u64 * j + 32u64 + 4u64 * k + m].to_i32()
+                    slo += (qb & 15i32) * a0
+                    shi += (qb >> 4i32) * a1
+                }
+                lanes[k] += sc0 * slo + sc1 * shi
+            }
+        }
+        for k in 0..8u64 {
+            acc[k] += d * lanes[k].to_f64()
+        }
+    }
+    let hs: f64 = ((acc[4] + acc[0]) + (acc[6] + acc[2])) + ((acc[5] + acc[1]) + (acc[7] + acc[3]))
+    let ms: f64 = (am[0] + am[2]) + (am[1] + am[3])
+    (hs + ms).to_f32()
+}
+
+pub fn matvec_q4k_q8_f64(w: [u8], abs_off: u64, rows: u64, cols: u64, q8: [i8], qd_act: [f32], bsum16: [i16], mut y: [f32]) {
+    let blocks: u64 = cols / 256u64
+    let rb: u64 = blocks * Q4K_BLOCK_BYTES
+    for r in 0..rows {
+        y[r] = dot_row_q4k_q8k_f64(w, abs_off + r * rb, cols, q8, qd_act, bsum16)
+    }
+}
+
+pub fn dot_row_q5k_q8k_f64(w: [u8], row_off: u64, cols: u64, q8: [i8], qd_act: [f32], bsum16: [i16]) -> f32 {
+    let blocks: u64 = cols / 256u64
+    let sumf: f64 = 0.0f64
+    for bi in 0..blocks {
+        let off: u64 = row_off + bi * Q5K_BLOCK_BYTES
+        let blk: [u8] = w[off..off + Q5K_BLOCK_BYTES]
+        let d: f64 = fp16_at(blk, 0u64).to_f64()
+        let dmin: f64 = fp16_at(blk, 2u64).to_f64()
+        let sumi: i32 = 0i32
+        let sumi_m: i32 = 0i32
+        for j in 0..4u64 {
+            let qo: u64 = 48u64 + 32u64 * j
+            let hbit0: u8 = (1u32 << (2u32 * j.to_u32())).to_u8()
+            let hbit1: u8 = (1u32 << (2u32 * j.to_u32() + 1u32)).to_u8()
+            let (sc0, m0) = qk_scale_min(blk, 4u64, 2u64 * j)
+            let (sc1, m1) = qk_scale_min(blk, 4u64, 2u64 * j + 1u64)
+            let slo: i32 = 0i32
+            let shi: i32 = 0i32
+            for l in 0..32u64 {
+                let qb: i32 = blk[qo + l].to_i32()
+                let hb: u8 = blk[16u64 + l]
+                let lo: i32 = (qb & 15i32) + (if (hb & hbit0) != 0u8 { 16i32 } else { 0i32 })
+                let hi: i32 = (qb >> 4i32) + (if (hb & hbit1) != 0u8 { 16i32 } else { 0i32 })
+                let a0: i32 = q8[bi * 256u64 + 64u64 * j + l].to_i32()
+                let a1: i32 = q8[bi * 256u64 + 64u64 * j + 32u64 + l].to_i32()
+                slo += lo * a0
+                shi += hi * a1
+            }
+            sumi += sc0 * slo + sc1 * shi
+            let b0: i32 = bsum16[bi * 16u64 + 4u64 * j].to_i32() + bsum16[bi * 16u64 + 4u64 * j + 1u64].to_i32()
+            let b1: i32 = bsum16[bi * 16u64 + 4u64 * j + 2u64].to_i32() + bsum16[bi * 16u64 + 4u64 * j + 3u64].to_i32()
+            sumi_m += m0 * b0 + m1 * b1
+        }
+        sumf += qd_act[bi].to_f64() * (d * sumi.to_f64() - dmin * sumi_m.to_f64())
+    }
+    sumf.to_f32()
+}
+
+pub fn matvec_q5k_q8_f64(w: [u8], abs_off: u64, rows: u64, cols: u64, q8: [i8], qd_act: [f32], bsum16: [i16], mut y: [f32]) {
+    let blocks: u64 = cols / 256u64
+    let rb: u64 = blocks * Q5K_BLOCK_BYTES
+    for r in 0..rows {
+        y[r] = dot_row_q5k_q8k_f64(w, abs_off + r * rb, cols, q8, qd_act, bsum16)
+    }
+}
+
+pub fn dot_row_iq1s_q8k_f64(w: [u8], row_off: u64, cols: u64, q8: [i8], qd_act: [f32], bsum16: [i16]) -> f32 {
+    let blocks: u64 = cols / 256u64
+    let sumf: f64 = 0.0f64
+    for bi in 0..blocks {
+        let off: u64 = row_off + bi * IQ1S_BLOCK_BYTES
+        let blk: [u8] = w[off..off + IQ1S_BLOCK_BYTES]
+        let d: f32 = fp16_at(blk, 0u64)
+        let sumi: i32 = 0i32
+        let sumi1: i32 = 0i32
+        for ib in 0..8u64 {
+            let qh: u32 = std.bytes.load_u16_le(blk, 34u64 + 2u64 * ib).to_u32()
+            let ls: i32 = (2u32 * ((qh >> 12u32) & 7u32) + 1u32).to_i32()
+            let delta: i32 = if (qh & 0x8000u32) != 0u32 { -1i32 } else { 1i32 }
+            let q4: u32 = std.bytes.load_u32_le(blk, 2u64 + 4u64 * ib)
+            let lsum: i32 = 0i32
+            for l in 0..4u64 {
+                let idx: u64 = (((q4 >> (8u32 * l.to_u32())) & 0xFFu32) | (((qh >> (3u32 * l.to_u32())) & 7u32) << 8u32)).to_u64()
+                let g: u64 = bl.iq1s.GRID[idx]
+                for j in 0..8u64 {
+                    let gv: i32 = ((g >> (8u64 * j)) & 0xFFu64).to_i32().to_i8().to_i32()
+                    let aq: i32 = q8[bi * 256u64 + ib * 32u64 + l * 8u64 + j].to_i32()
+                    lsum += aq * gv
+                }
+            }
+            sumi += ls * lsum
+            let bs: i32 = bsum16[bi * 16u64 + 2u64 * ib].to_i32() + bsum16[bi * 16u64 + 2u64 * ib + 1u64].to_i32()
+            sumi1 += ls * delta * bs
+        }
+        sumf += d.to_f64() * qd_act[bi].to_f64() * (sumi.to_f64() + 0.125f64 * sumi1.to_f64())
+    }
+    sumf.to_f32()
+}
+
+pub fn matvec_iq1s_q8_f64(w: [u8], abs_off: u64, rows: u64, cols: u64, q8: [i8], qd_act: [f32], bsum16: [i16], mut y: [f32]) {
+    let blocks: u64 = cols / 256u64
+    let rb: u64 = blocks * IQ1S_BLOCK_BYTES
+    for r in 0..rows {
+        y[r] = dot_row_iq1s_q8k_f64(w, abs_off + r * rb, cols, q8, qd_act, bsum16)
+    }
+}
+
+pub fn dot_row_iq2xxs_q8k_f64(w: [u8], row_off: u64, cols: u64, q8: [i8], qd_act: [f32], bsum16: [i16]) -> f32 {
+    let blocks: u64 = cols / 256u64
+    let sumf: f64 = 0.0f64
+    for bi in 0..blocks {
+        let off: u64 = row_off + bi * IQ2XXS_BLOCK_BYTES
+        let blk: [u8] = w[off..off + IQ2XXS_BLOCK_BYTES]
+        let d: f32 = fp16_at(blk, 0u64)
+        let bsum: i32 = 0i32
+        for ib in 0..8u64 {
+            let qo: u64 = 2u64 + 8u64 * ib
+            let a0: u32 = std.bytes.load_u32_le(blk, qo)
+            let a1: u32 = std.bytes.load_u32_le(blk, qo + 4u64)
+            let ls: i32 = (2u32 * (a1 >> 28u32) + 1u32).to_i32()
+            let sumi: i32 = 0i32
+            for l in 0..4u64 {
+                let idx: u64 = ((a0 >> (8u32 * l.to_u32())) & 0xFFu32).to_u64()
+                let signs: u8 = bl.qwen4iq2.KSIGNS_IQ2XS[((a1 >> (7u32 * l.to_u32())) & 127u32).to_u64()]
+                let g: u64 = bl.qwen4iq2.GRID[idx]
+                for j in 0..8u64 {
+                    let gv: i32 = ((g >> (8u64 * j)) & 0xFFu64).to_i32()
+                    let aq: i32 = q8[bi * 256u64 + ib * 32u64 + l * 8u64 + j].to_i32()
+                    let term: i32 = gv * aq
+                    let neg: bool = (signs.to_u32() & (1u32 << j.to_u32())) != 0u32
+                    if neg { sumi -= term } else { sumi += term }
+                }
+            }
+            bsum += sumi * ls
+        }
+        sumf += d.to_f64() * qd_act[bi].to_f64() * bsum.to_f64()
+    }
+    (0.125f64 * sumf).to_f32()
+}
+
+pub fn matvec_iq2xxs_q8_f64(w: [u8], abs_off: u64, rows: u64, cols: u64, q8: [i8], qd_act: [f32], bsum16: [i16], mut y: [f32]) {
+    let blocks: u64 = cols / 256u64
+    let rb: u64 = blocks * IQ2XXS_BLOCK_BYTES
+    for r in 0..rows {
+        y[r] = dot_row_iq2xxs_q8k_f64(w, abs_off + r * rb, cols, q8, qd_act, bsum16)
+    }
+}
+
+pub fn dot_row_iq1m_q8k_f64(w: [u8], row_off: u64, cols: u64, q8: [i8], qd_act: [f32], bsum16: [i16]) -> f32 {
+    let blocks: u64 = cols / 256u64
+    let sumf: f64 = 0.0f64
+    for bi in 0..blocks {
+        let off: u64 = row_off + bi * IQ1M_BLOCK_BYTES
+        let blk: [u8] = w[off..off + IQ1M_BLOCK_BYTES]
+        let s0: u32 = blk[48].to_u32() | (blk[49].to_u32() << 8u32)
+        let s1: u32 = blk[50].to_u32() | (blk[51].to_u32() << 8u32)
+        let s2: u32 = blk[52].to_u32() | (blk[53].to_u32() << 8u32)
+        let s3: u32 = blk[54].to_u32() | (blk[55].to_u32() << 8u32)
+        let scale_bits: u32 = (s0 >> 12u32) | ((s1 >> 8u32) & 0x00f0u32) | ((s2 >> 4u32) & 0x0f00u32) | (s3 & 0xf000u32)
+        let d64: f64 = std.f16.from_bits(scale_bits.to_u16()).to_f32().to_f64()
+        let sc: [u32; 4] = [s0, s1, s2, s3]
+        let bsum: f64 = 0.0f64
+        for ib in 0..8u64 {
+            let s16: u32 = sc[ib / 2u64]
+            let sh: u32 = 6u32 * (ib % 2u64).to_u32()
+            let dl1: f64 = d64 * (2u32 * ((s16 >> sh) & 7u32) + 1u32).to_f32().to_f64()
+            let dl2: f64 = d64 * (2u32 * ((s16 >> (sh + 3u32)) & 7u32) + 1u32).to_f32().to_f64()
+            let qob: u64 = 4u64 * ib
+            let qhb: u64 = 2u64 * ib
+            let qh0: u32 = blk[32u64 + qhb].to_u32()
+            let qh1: u32 = blk[32u64 + qhb + 1u64].to_u32()
+            let idx0: u64 = (blk[qob].to_u32() | ((qh0 << 8u32) & 0x700u32)).to_u64()
+            let idx1: u64 = (blk[qob + 1u64].to_u32() | ((qh0 << 4u32) & 0x700u32)).to_u64()
+            let idx2: u64 = (blk[qob + 2u64].to_u32() | ((qh1 << 8u32) & 0x700u32)).to_u64()
+            let idx3: u64 = (blk[qob + 3u64].to_u32() | ((qh1 << 4u32) & 0x700u32)).to_u64()
+            let dl: [f64; 4] = [dl1, dl1, dl2, dl2]
+            let delta: [i32; 4] = [
+                if (qh0 & 8u32) != 0u32 { -1i32 } else { 1i32 },
+                if (qh0 & 0x80u32) != 0u32 { -1i32 } else { 1i32 },
+                if (qh1 & 8u32) != 0u32 { -1i32 } else { 1i32 },
+                if (qh1 & 0x80u32) != 0u32 { -1i32 } else { 1i32 }
+            ]
+            let idxs: [u64; 4] = [idx0, idx1, idx2, idx3]
+            for l in 0..4u64 {
+                let g: u64 = bl.iq1s.GRID[idxs[l]]
+                let lsum: i32 = 0i32
+                for j in 0..8u64 {
+                    let gv: i32 = ((g >> (8u64 * j)) & 0xFFu64).to_i32().to_i8().to_i32()
+                    let aq: i32 = q8[bi * 256u64 + ib * 32u64 + l * 8u64 + j].to_i32()
+                    lsum += aq * gv
+                }
+                let bs: i32 = bsum16[bi * 16u64 + 2u64 * ib].to_i32() + bsum16[bi * 16u64 + 2u64 * ib + 1u64].to_i32()
+                bsum += dl[l] * (lsum.to_f64() + delta[l].to_f64() * 0.125f64 * bs.to_f64())
+            }
+        }
+        sumf += bsum * qd_act[bi].to_f64()
+    }
+    sumf.to_f32()
+}
+
+pub fn matvec_iq1m_q8_f64(w: [u8], abs_off: u64, rows: u64, cols: u64, q8: [i8], qd_act: [f32], bsum16: [i16], mut y: [f32]) {
+    let blocks: u64 = cols / 256u64
+    let rb: u64 = blocks * IQ1M_BLOCK_BYTES
+    for r in 0..rows {
+        y[r] = dot_row_iq1m_q8k_f64(w, abs_off + r * rb, cols, q8, qd_act, bsum16)
+    }
+}
+
+pub fn dot_row_iq2xs_q8k_f64(w: [u8], row_off: u64, cols: u64, q8: [i8], qd_act: [f32], bsum16: [i16]) -> f32 {
+    let blocks: u64 = cols / 256u64
+    let sumf: f64 = 0.0f64
+    for bi in 0..blocks {
+        let off: u64 = row_off + bi * IQ2XS_BLOCK_BYTES
+        let blk: [u8] = w[off..off + IQ2XS_BLOCK_BYTES]
+        let d64: f64 = fp16_at(blk, 0u64).to_f64()
+        let bsum: f64 = 0.0f64
+        for ib32 in 0..8u64 {
+            let sc: u32 = blk[66u64 + ib32].to_u32()
+            let db0: f64 = d64 * (0.5f64 + (sc & 0x0fu32).to_f32().to_f64()) * 0.25f64
+            let db1: f64 = d64 * (0.5f64 + (sc >> 4u32).to_f32().to_f64()) * 0.25f64
+            for l in 0..4u64 {
+                let qv: u32 = blk[2u64 + 2u64 * (4u64 * ib32 + l)].to_u32()
+                    | (blk[3u64 + 2u64 * (4u64 * ib32 + l)].to_u32() << 8u32)
+                let idx: u64 = (qv & 511u32).to_u64()
+                let signs: u32 = bl.qwen4iq2.KSIGNS_IQ2XS[(qv >> 9u32).to_u64()].to_u32()
+                let g: u64 = bl.qwen4iq2xs.GRID[idx]
+                let lsum: i32 = 0i32
+                for j in 0..8u64 {
+                    let gv: i32 = ((g >> (8u64 * j)) & 0xFFu64).to_i32()
+                    let aq: i32 = q8[bi * 256u64 + ib32 * 32u64 + l * 8u64 + j].to_i32()
+                    let term: i32 = gv * aq
+                    if (signs & (1u32 << j.to_u32())) != 0u32 { lsum -= term } else { lsum += term }
+                }
+                let dl: f64 = if l < 2u64 { db0 } else { db1 }
+                bsum += dl * lsum.to_f64()
+            }
+        }
+        sumf += bsum * qd_act[bi].to_f64()
+    }
+    sumf.to_f32()
+}
+
+pub fn matvec_iq2xs_q8_f64(w: [u8], abs_off: u64, rows: u64, cols: u64, q8: [i8], qd_act: [f32], bsum16: [i16], mut y: [f32]) {
+    let blocks: u64 = cols / 256u64
+    let rb: u64 = blocks * IQ2XS_BLOCK_BYTES
+    for r in 0..rows {
+        y[r] = dot_row_iq2xs_q8k_f64(w, abs_off + r * rb, cols, q8, qd_act, bsum16)
+    }
+}
+
 fn main_err(msg: str) -> u8 needs { std.sys.Stdio } {
     std.sys.Stdio.eprintln("qwen4_kern: $msg")
     1u8
