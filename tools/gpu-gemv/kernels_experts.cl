@@ -1,17 +1,14 @@
-/* GPU routed-expert kernels for Qwen4 IQ1_S/IQ1_M/IQ2_XXS/IQ2_XS.
- * One NDRange covers all 8 selected experts: dim 1 is the expert slot.
- * Grid codebooks are passed as read-only byte buffers.
+/* Persistent whole-tensor expert kernels for Qwen4 on Adreno OpenCL.
+ * One buffer per layer tensor (gate, up, down); selected experts are byte
+ * offsets into that buffer. Grid dim 1 is the expert slot, dim 0 the row.
  */
 #pragma OPENCL EXTENSION cl_khr_fp16 : enable
+#pragma OPENCL EXTENSION cl_khr_integer_dot_product : enable
 
-static inline float hbits(ushort u)
-{
-    return (float)as_half(u);
-}
+static inline float hbits(ushort u) { return (float)as_half(u); }
 static inline float h2f(const __global uchar *p)
 {
-    ushort u = (ushort)p[0] | ((ushort)p[1] << 8);
-    return hbits(u);
+    return hbits((ushort)p[0] | ((ushort)p[1] << 8));
 }
 static inline uint ld16(const __global uchar *p)
 {
@@ -21,13 +18,15 @@ static inline uint ld32(const __global uchar *p)
 {
     return (uint)p[0] | ((uint)p[1] << 8) | ((uint)p[2] << 16) | ((uint)p[3] << 24);
 }
-static inline int dot8_i8(const __global char *g, const __global char *a)
+static inline uint ld32a(const __global uchar *p) { return *(__global const uint *)p; }
+static inline int dot4_ss(uint w, uint a) { return dot_4x8packed_ss_int(w, a); }
+static inline int dot8_ss_l(const __local char *g, const __global char *a)
 {
-    int s = 0;
-    for (int k = 0; k < 8; ++k) s += ((int)g[k]) * ((int)a[k]);
-    return s;
+    uint g0 = *(__local const uint *)g;
+    uint g1 = *(__local const uint *)(g + 4);
+    return dot4_ss(g0, ld32a(a)) + dot4_ss(g1, ld32a(a + 4));
 }
-static inline int dot8_i8_l(const __local char *g, const __global char *a)
+static inline int dot8_s(const __global char *g, const __global char *a)
 {
     int s = 0;
     for (int k = 0; k < 8; ++k) s += ((int)g[k]) * ((int)a[k]);
@@ -41,10 +40,8 @@ static inline int dot8_sign(const __global char *g, const __global char *a, cons
 }
 
 static inline float dot_iq1s_row(__global const uchar *base, int blocks,
-                                 __global const char *aq,
-                                 __global const float *qd,
-                                 __global const short *bs,
-                                 const __local uchar *grid)
+                                 __global const char *aq, __global const float *qd,
+                                 __global const short *bs, const __local uchar *grid)
 {
     float sumf = 0.0f;
     for (int bi = 0; bi < blocks; ++bi) {
@@ -60,25 +57,21 @@ static inline float dot_iq1s_row(__global const uchar *base, int blocks,
             uint q4 = ld32(blk + 2 + 4 * ib);
             int lsum = 0;
             for (int l = 0; l < 4; ++l) {
-                uint idx = (((q4 >> (8 * l)) & 255u) | (((qh >> (3 * l)) & 7u) << 8));
+                uint idx = ((q4 >> (8 * l)) & 255u) | (((qh >> (3 * l)) & 7u) << 8);
                 __local const char *gg = (__local const char *)(grid + (long)idx * 8);
-                lsum += dot8_i8_l(gg, ab + ib * 32 + l * 8);
+                lsum += dot8_ss_l(gg, ab + ib * 32 + l * 8);
             }
             sumi += ls * lsum;
-            int bsv = (int)bb[2 * ib] + (int)bb[2 * ib + 1];
-            sumi1 += ls * delta * bsv;
+            sumi1 += ls * delta * ((int)bb[2 * ib] + (int)bb[2 * ib + 1]);
         }
-        float bracket = (float)sumi + 0.125f * (float)sumi1;
-        sumf += d * qd[bi] * bracket;
+        sumf += d * qd[bi] * ((float)sumi + 0.125f * (float)sumi1);
     }
     return sumf;
 }
 
 static inline float dot_iq1m_row(__global const uchar *base, int blocks,
-                                 __global const char *aq,
-                                 __global const float *qd,
-                                 __global const short *bs,
-                                 const __local uchar *grid)
+                                 __global const char *aq, __global const float *qd,
+                                 __global const short *bs, const __local uchar *grid)
 {
     float sumf = 0.0f;
     for (int bi = 0; bi < blocks; ++bi) {
@@ -98,24 +91,23 @@ static inline float dot_iq1m_row(__global const uchar *base, int blocks,
             uint sh = 6u * (uint)(ib % 2);
             float dl1 = d * (float)(int)(2u * ((s16 >> sh) & 7u) + 1u);
             float dl2 = d * (float)(int)(2u * ((s16 >> (sh + 3u)) & 7u) + 1u);
-            int qob = 4 * ib;
-            int qhb = 2 * ib;
-            uint qh0 = blk[32 + qhb];
-            uint qh1 = blk[32 + qhb + 1];
-            uint idx0 = (uint)blk[qob] | ((qh0 << 8) & 0x700u);
-            uint idx1 = (uint)blk[qob + 1] | ((qh0 << 4) & 0x700u);
-            uint idx2 = (uint)blk[qob + 2] | ((qh1 << 8) & 0x700u);
-            uint idx3 = (uint)blk[qob + 3] | ((qh1 << 4) & 0x700u);
+            int qob = 4 * ib, qhb = 2 * ib;
+            uint qh0 = blk[32 + qhb], qh1 = blk[32 + qhb + 1];
+            uint idxs[4] = {
+                (uint)blk[qob] | ((qh0 << 8) & 0x700u),
+                (uint)blk[qob + 1] | ((qh0 << 4) & 0x700u),
+                (uint)blk[qob + 2] | ((qh1 << 8) & 0x700u),
+                (uint)blk[qob + 3] | ((qh1 << 4) & 0x700u)
+            };
             float dl[4] = {dl1, dl1, dl2, dl2};
             int delta[4] = {
                 (qh0 & 8u) ? -1 : 1, (qh0 & 0x80u) ? -1 : 1,
                 (qh1 & 8u) ? -1 : 1, (qh1 & 0x80u) ? -1 : 1
             };
-            uint idxs[4] = {idx0, idx1, idx2, idx3};
             int bsv = (int)bb[2 * ib] + (int)bb[2 * ib + 1];
             for (int l = 0; l < 4; ++l) {
                 __local const char *gg = (__local const char *)(grid + (long)idxs[l] * 8);
-                int lsum = dot8_i8_l(gg, ab + ib * 32 + l * 8);
+                int lsum = dot8_ss_l(gg, ab + ib * 32 + l * 8);
                 bsum += dl[l] * ((float)lsum + (float)delta[l] * 0.125f * (float)bsv);
             }
         }
@@ -125,10 +117,8 @@ static inline float dot_iq1m_row(__global const uchar *base, int blocks,
 }
 
 static inline float dot_iq2xxs_row(__global const uchar *base, int blocks,
-                                   __global const char *aq,
-                                   __global const float *qd,
-                                   __global const uchar *grid,
-                                   __global const char *sign8)
+                                   __global const char *aq, __global const float *qd,
+                                   __global const uchar *grid, __global const char *sign8)
 {
     float sumf = 0.0f;
     for (int bi = 0; bi < blocks; ++bi) {
@@ -156,10 +146,8 @@ static inline float dot_iq2xxs_row(__global const uchar *base, int blocks,
 }
 
 static inline float dot_iq2xs_row(__global const uchar *base, int blocks,
-                                  __global const char *aq,
-                                  __global const float *qd,
-                                  __global const uchar *grid,
-                                  __global const char *sign8)
+                                  __global const char *aq, __global const float *qd,
+                                  __global const uchar *grid, __global const char *sign8)
 {
     float sumf = 0.0f;
     for (int bi = 0; bi < blocks; ++bi) {
@@ -174,8 +162,7 @@ static inline float dot_iq2xs_row(__global const uchar *base, int blocks,
             for (int l = 0; l < 4; ++l) {
                 int qo = 2 + 2 * (4 * ib32 + l);
                 uint qv = (uint)blk[qo] | ((uint)blk[qo + 1] << 8);
-                uint idx = qv & 511u;
-                uint sidx = qv >> 9;
+                uint idx = qv & 511u, sidx = qv >> 9;
                 __global const char *gg = (__global const char *)(grid + (long)idx * 8);
                 int lsum = dot8_sign(gg, ab + ib32 * 32 + l * 8, sign8 + (long)sidx * 8);
                 bsum += (l < 2 ? db0 : db1) * (float)lsum;
@@ -190,148 +177,118 @@ static inline float dot_iq2xs_row(__global const uchar *base, int blocks,
     ((e) == 0 ? (p0) : (e) == 1 ? (p1) : (e) == 2 ? (p2) : (e) == 3 ? (p3) : \
      (e) == 4 ? (p4) : (e) == 5 ? (p5) : (e) == 6 ? (p6) : (p7))
 
-__kernel void expert_gate_up_iq1s(
-    __global const uchar *g0, __global const uchar *g1, __global const uchar *g2, __global const uchar *g3,
-    __global const uchar *g4, __global const uchar *g5, __global const uchar *g6, __global const uchar *g7,
-    __global const uchar *u0, __global const uchar *u1, __global const uchar *u2, __global const uchar *u3,
-    __global const uchar *u4, __global const uchar *u5, __global const uchar *u6, __global const uchar *u7,
-    __global const char *aq, __global const float *qd, __global const short *bs,
-    __global float *gy, __global float *uy, __global const uchar *grid,
-    const int rows, const int cols)
+#define GU_ARGS \
+    __global const uchar *wg_base, __global const uchar *wu_base, \
+    const uint go0, const uint go1, const uint go2, const uint go3, \
+    const uint go4, const uint go5, const uint go6, const uint go7, \
+    const uint uo0, const uint uo1, const uint uo2, const uint uo3, \
+    const uint uo4, const uint uo5, const uint uo6, const uint uo7, \
+    __global const char *aq, __global const float *qd, __global const short *bs, \
+    __global float *gy, __global float *uy, __global const uchar *grid
+
+__kernel void expert_gate_up_iq1s(GU_ARGS, const int rows, const int cols)
 {
-    int row = (int)get_global_id(0);
-    int e = (int)get_global_id(1);
+    int row = (int)get_global_id(0), e = (int)get_global_id(1);
     if (row >= rows || e >= 8) return;
     int blocks = cols >> 8;
     __local uchar lgrid[16384];
-    int lt = (int)get_local_id(0);
-    int ls = (int)get_local_size(0);
+    int lt = (int)get_local_id(0), ls = (int)get_local_size(0);
     for (int i = lt; i < 16384; i += ls) lgrid[i] = grid[i];
     barrier(CLK_LOCAL_MEM_FENCE);
-    __global const uchar *wg = PICK8(g0,g1,g2,g3,g4,g5,g6,g7,e);
-    __global const uchar *wu = PICK8(u0,u1,u2,u3,u4,u5,u6,u7,e);
-    gy[(long)e * rows + row] = dot_iq1s_row(wg + (long)row * blocks * 50, blocks, aq, qd, bs, lgrid);
-    uy[(long)e * rows + row] = dot_iq1s_row(wu + (long)row * blocks * 50, blocks, aq, qd, bs, lgrid);
+    uint go = PICK8(go0,go1,go2,go3,go4,go5,go6,go7,e);
+    uint uo = PICK8(uo0,uo1,uo2,uo3,uo4,uo5,uo6,uo7,e);
+    gy[(long)e * rows + row] = dot_iq1s_row(wg_base + (long)go + (long)row * blocks * 50, blocks, aq, qd, bs, lgrid);
+    uy[(long)e * rows + row] = dot_iq1s_row(wu_base + (long)uo + (long)row * blocks * 50, blocks, aq, qd, bs, lgrid);
 }
 
-__kernel void expert_gate_up_iq1m(
-    __global const uchar *g0, __global const uchar *g1, __global const uchar *g2, __global const uchar *g3,
-    __global const uchar *g4, __global const uchar *g5, __global const uchar *g6, __global const uchar *g7,
-    __global const uchar *u0, __global const uchar *u1, __global const uchar *u2, __global const uchar *u3,
-    __global const uchar *u4, __global const uchar *u5, __global const uchar *u6, __global const uchar *u7,
-    __global const char *aq, __global const float *qd, __global const short *bs,
-    __global float *gy, __global float *uy, __global const uchar *grid,
-    const int rows, const int cols)
+__kernel void expert_gate_up_iq1m(GU_ARGS, const int rows, const int cols)
 {
-    int row = (int)get_global_id(0);
-    int e = (int)get_global_id(1);
+    int row = (int)get_global_id(0), e = (int)get_global_id(1);
     if (row >= rows || e >= 8) return;
     int blocks = cols >> 8;
     __local uchar lgrid[16384];
-    int lt = (int)get_local_id(0);
-    int ls = (int)get_local_size(0);
+    int lt = (int)get_local_id(0), ls = (int)get_local_size(0);
     for (int i = lt; i < 16384; i += ls) lgrid[i] = grid[i];
     barrier(CLK_LOCAL_MEM_FENCE);
-    __global const uchar *wg = PICK8(g0,g1,g2,g3,g4,g5,g6,g7,e);
-    __global const uchar *wu = PICK8(u0,u1,u2,u3,u4,u5,u6,u7,e);
-    gy[(long)e * rows + row] = dot_iq1m_row(wg + (long)row * blocks * 56, blocks, aq, qd, bs, lgrid);
-    uy[(long)e * rows + row] = dot_iq1m_row(wu + (long)row * blocks * 56, blocks, aq, qd, bs, lgrid);
+    uint go = PICK8(go0,go1,go2,go3,go4,go5,go6,go7,e);
+    uint uo = PICK8(uo0,uo1,uo2,uo3,uo4,uo5,uo6,uo7,e);
+    gy[(long)e * rows + row] = dot_iq1m_row(wg_base + (long)go + (long)row * blocks * 56, blocks, aq, qd, bs, lgrid);
+    uy[(long)e * rows + row] = dot_iq1m_row(wu_base + (long)uo + (long)row * blocks * 56, blocks, aq, qd, bs, lgrid);
 }
 
-__kernel void expert_gate_up_iq2xxs(
-    __global const uchar *g0, __global const uchar *g1, __global const uchar *g2, __global const uchar *g3,
-    __global const uchar *g4, __global const uchar *g5, __global const uchar *g6, __global const uchar *g7,
-    __global const uchar *u0, __global const uchar *u1, __global const uchar *u2, __global const uchar *u3,
-    __global const uchar *u4, __global const uchar *u5, __global const uchar *u6, __global const uchar *u7,
-    __global const char *aq, __global const float *qd, __global const short *bs,
-    __global float *gy, __global float *uy, __global const uchar *grid,
-    __global const char *sign8, const int rows, const int cols)
+__kernel void expert_gate_up_iq2xxs(GU_ARGS, __global const char *sign8,
+                                    const int rows, const int cols)
 {
-    int row = (int)get_global_id(0);
-    int e = (int)get_global_id(1);
+    int row = (int)get_global_id(0), e = (int)get_global_id(1);
     if (row >= rows || e >= 8) return;
     int blocks = cols >> 8;
-    __global const uchar *wg = PICK8(g0,g1,g2,g3,g4,g5,g6,g7,e);
-    __global const uchar *wu = PICK8(u0,u1,u2,u3,u4,u5,u6,u7,e);
-    gy[(long)e * rows + row] = dot_iq2xxs_row(wg + (long)row * blocks * 66, blocks, aq, qd, grid, sign8);
-    uy[(long)e * rows + row] = dot_iq2xxs_row(wu + (long)row * blocks * 66, blocks, aq, qd, grid, sign8);
+    uint go = PICK8(go0,go1,go2,go3,go4,go5,go6,go7,e);
+    uint uo = PICK8(uo0,uo1,uo2,uo3,uo4,uo5,uo6,uo7,e);
+    gy[(long)e * rows + row] = dot_iq2xxs_row(wg_base + (long)go + (long)row * blocks * 66, blocks, aq, qd, grid, sign8);
+    uy[(long)e * rows + row] = dot_iq2xxs_row(wu_base + (long)uo + (long)row * blocks * 66, blocks, aq, qd, grid, sign8);
 }
 
 __kernel void expert_down_iq2xxs(
-    __global const uchar *w0, __global const uchar *w1, __global const uchar *w2, __global const uchar *w3,
-    __global const uchar *w4, __global const uchar *w5, __global const uchar *w6, __global const uchar *w7,
+    __global const uchar *wd_base,
+    const uint do0, const uint do1, const uint do2, const uint do3,
+    const uint do4, const uint do5, const uint do6, const uint do7,
     __global const char *aq_all, __global const float *qd_all, __global const short *bs_all,
     __global float *y, __global const uchar *grid, __global const char *sign8,
     const int rows, const int cols)
 {
-    int row = (int)get_global_id(0);
-    int e = (int)get_global_id(1);
+    int row = (int)get_global_id(0), e = (int)get_global_id(1);
     if (row >= rows || e >= 8) return;
     int blocks = cols >> 8;
-    __global const uchar *w = PICK8(w0,w1,w2,w3,w4,w5,w6,w7,e);
-    __global const char *aq = aq_all + (long)e * cols;
-    __global const float *qd = qd_all + (long)e * blocks;
-    y[(long)e * rows + row] = dot_iq2xxs_row(w + (long)row * blocks * 66, blocks, aq, qd, grid, sign8);
+    uint dofs = PICK8(do0,do1,do2,do3,do4,do5,do6,do7,e);
+    y[(long)e * rows + row] = dot_iq2xxs_row(wd_base + (long)dofs + (long)row * blocks * 66,
+                                             blocks, aq_all + (long)e * cols, qd_all + (long)e * blocks, grid, sign8);
 }
 
 __kernel void expert_down_iq2xs(
-    __global const uchar *w0, __global const uchar *w1, __global const uchar *w2, __global const uchar *w3,
-    __global const uchar *w4, __global const uchar *w5, __global const uchar *w6, __global const uchar *w7,
+    __global const uchar *wd_base,
+    const uint do0, const uint do1, const uint do2, const uint do3,
+    const uint do4, const uint do5, const uint do6, const uint do7,
     __global const char *aq_all, __global const float *qd_all, __global const short *bs_all,
     __global float *y, __global const uchar *grid, __global const char *sign8,
     const int rows, const int cols)
 {
-    int row = (int)get_global_id(0);
-    int e = (int)get_global_id(1);
+    int row = (int)get_global_id(0), e = (int)get_global_id(1);
     if (row >= rows || e >= 8) return;
     int blocks = cols >> 8;
-    __global const uchar *w = PICK8(w0,w1,w2,w3,w4,w5,w6,w7,e);
-    __global const char *aq = aq_all + (long)e * cols;
-    __global const float *qd = qd_all + (long)e * blocks;
-    y[(long)e * rows + row] = dot_iq2xs_row(w + (long)row * blocks * 74, blocks, aq, qd, grid, sign8);
+    uint dofs = PICK8(do0,do1,do2,do3,do4,do5,do6,do7,e);
+    y[(long)e * rows + row] = dot_iq2xs_row(wd_base + (long)dofs + (long)row * blocks * 74,
+                                            blocks, aq_all + (long)e * cols, qd_all + (long)e * blocks, grid, sign8);
 }
 
-/* SwiGLU + q8_K quant for 8 experts, hidden 512 (2 blocks each).
- * Grid dim 0 = 256 (one workgroup per expert), dim 1 = 8. */
 __kernel void expert_swiglu_q8k(
     __global const float *g, __global const float *u,
     __global char *qh, __global float *qdh, __global short *bsh)
 {
-    int tid = (int)get_global_id(0);
-    int e = (int)get_global_id(1);
+    int tid = (int)get_global_id(0), e = (int)get_global_id(1);
     if (tid >= 256 || e >= 8) return;
-    __local float maxr[256];
-    __local float maxvr[256];
+    __local float maxr[256], maxvr[256];
     __local int qr[256];
     for (int b = 0; b < 2; ++b) {
         long i = (long)e * 512 + b * 256 + tid;
-        float gv = g[i];
-        float uv = u[i];
+        float gv = g[i], uv = u[i];
         float x = gv / (1.0f + exp(-gv)) * uv;
-        float av = fabs(x);
-        maxr[tid] = av;
-        maxvr[tid] = x;
+        maxr[tid] = fabs(x); maxvr[tid] = x;
         barrier(CLK_LOCAL_MEM_FENCE);
         for (int stride = 128; stride > 0; stride >>= 1) {
             if (tid < stride && maxr[tid + stride] > maxr[tid]) {
-                maxr[tid] = maxr[tid + stride];
-                maxvr[tid] = maxvr[tid + stride];
+                maxr[tid] = maxr[tid + stride]; maxvr[tid] = maxvr[tid + stride];
             }
             barrier(CLK_LOCAL_MEM_FENCE);
         }
-        float amax = maxr[0];
-        float maxv = maxvr[0];
-        int q = 0;
-        float qd = 0.0f;
+        float amax = maxr[0], maxv = maxvr[0];
+        int q = 0; float qd = 0.0f;
         if (amax != 0.0f) {
             float iscale = -127.0f / maxv;
             float fval = iscale * x;
-            float val = fval + 12582912.0f;
-            uint bits = as_uint(val);
+            uint bits = as_uint(fval + 12582912.0f);
             int v = (int)(bits & 0x007fffffu) - 0x00400000;
             if (v > 127) v = 127;
-            q = v;
-            qd = 1.0f / iscale;
+            q = v; qd = 1.0f / iscale;
         }
         qr[tid] = q;
         qh[(long)e * 512 + b * 256 + tid] = (char)q;

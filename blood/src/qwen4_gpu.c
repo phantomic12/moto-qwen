@@ -148,6 +148,8 @@ typedef struct {
     int ex_tmp_next, ex_slots;
     uint64_t ex_bytes, ex_max_bytes, ex_use_clock;
     uint64_t ex_hits, ex_misses, ex_evictions, ex_calls, ex_read_bytes;
+    int ex_persist_ready, ex_persist_stop;
+    double ex_init_ns;
     double ex_ns;
     double ex_ns_sel[3][2];
     uint64_t ex_calls_sel[3][2];
@@ -179,6 +181,8 @@ typedef struct {
 } GpuState;
 
 static GpuState g_gpu;
+
+static long gpu_memavail_kb(void);
 
 static double gpu_now_ns(void) {
     struct timespec ts;
@@ -229,9 +233,11 @@ static void gpu_report(void) {
                 g_gpu.disabled, (unsigned long long)gpu_rss_kb(),
                 (unsigned long long)gpu_mem_avail_kb());
         fprintf(stderr, "q4_gpu:   cpu_fallback_ms=%.3f quant_ms=%.3f\n", g_gpu.cpu_ns / 1e6, g_gpu.quant_ns / 1e6);
-        if (g_gpu.ex_calls > 0) {
+        if (g_gpu.ex_calls > 0 || g_gpu.ex_count > 0 || g_gpu.ex_persist_stop) {
             uint64_t ex_tot = g_gpu.ex_hits + g_gpu.ex_misses;
             double ex_rate = ex_tot ? (double)g_gpu.ex_hits * 100.0 / (double)ex_tot : 0.0;
+            if (g_gpu.ex_count > 0 || g_gpu.ex_persist_ready || g_gpu.ex_persist_stop)
+                fprintf(stderr, "q4_gpu: expert persistent bufs=%d bytes_mb=%.1f init_ms=%.1f ready=%d\n", g_gpu.ex_count, (double)g_gpu.ex_bytes / (1024.0 * 1024.0), g_gpu.ex_init_ns / 1e6, g_gpu.ex_persist_ready);
             fprintf(stderr, "q4_gpu: expert cap_mb=%.0f entries=%d bytes_mb=%.1f hits=%llu misses=%llu hit_rate=%.2f%% evictions=%llu layers=%llu read_mb=%.1f gpu_ms=%.3f avg_ms=%.3f\n",
                     (double)g_gpu.ex_max_bytes / (1024.0 * 1024.0), g_gpu.ex_count,
                     (double)g_gpu.ex_bytes / (1024.0 * 1024.0),
@@ -1103,108 +1109,103 @@ void q4_gpu_decode_sync(void) {
  * SwiGLU+q8_K kernel and down kernel are queued back-to-back and finish once.
  * Only the selected expert weight slices are mapped; Q4_GPU_EXPERT_CACHE_MB
  * bounds the resident LRU cache (0 keeps no expert weights resident). */
-static cl_mem gpu_expert_weight(const uint8_t *w, size_t wlen, uint64_t abs_off,
-                                uint32_t bytes, uint64_t protect, int *is_temp) {
-    *is_temp = 0;
-    if (abs_off > (uint64_t)wlen || bytes > (uint64_t)wlen - abs_off) return NULL;
+static cl_mem gpu_expert_lookup(uint64_t base, uint64_t bytes) {
     for (int i = 0; i < Q4_EX_CACHE_MAX; ++i) {
         ExCacheEntry *e = &g_gpu.ex_cache[i];
-        if (e->valid && e->abs_off == abs_off && e->bytes == bytes) {
+        if (e->valid && e->abs_off == base && e->bytes == bytes) {
             g_gpu.ex_hits++;
             e->last_use = ++g_gpu.ex_use_clock;
             return e->mem;
         }
     }
-    g_gpu.ex_misses++;
-    if (g_gpu.ex_max_bytes == 0 || bytes > g_gpu.ex_max_bytes) {
-        int ti = g_gpu.ex_tmp_next++;
-        if (ti < 0 || ti >= 24) return NULL;
-        if (g_gpu.ex_tmp_cap[ti] < bytes) {
-            if (g_gpu.ex_tmp[ti]) g_gpu.cl.ReleaseMemObject(g_gpu.ex_tmp[ti]);
-            cl_int err = 0;
-            g_gpu.ex_tmp[ti] = g_gpu.cl.CreateBuffer(g_gpu.ctx, CL_MEM_READ_WRITE,
-                                                     bytes, NULL, &err);
-            if (err != CL_SUCCESS || !g_gpu.ex_tmp[ti]) { g_gpu.ex_tmp[ti] = NULL; g_gpu.ex_tmp_cap[ti] = 0; return NULL; }
-            g_gpu.ex_tmp_cap[ti] = bytes;
-        }
-        cl_int err = g_gpu.cl.EnqueueWriteBuffer(g_gpu.q, g_gpu.ex_tmp[ti], 0, 0, bytes,
-                                                 w + abs_off, 0, NULL, NULL);
-        if (err != CL_SUCCESS) return NULL;
-        *is_temp = 1;
-        return g_gpu.ex_tmp[ti];
-    }
-    while (g_gpu.ex_bytes + bytes > g_gpu.ex_max_bytes && g_gpu.ex_count > 0) {
-        int old = -1;
-        for (int i = 0; i < Q4_EX_CACHE_MAX; ++i) {
-            ExCacheEntry *e = &g_gpu.ex_cache[i];
-            if (!e->valid || e->last_use > protect) continue;
-            if (old < 0 || e->last_use < g_gpu.ex_cache[old].last_use) old = i;
-        }
-        if (old < 0) break;
-        ExCacheEntry *e = &g_gpu.ex_cache[old];
-        e->valid = 0;
-        g_gpu.ex_bytes -= e->bytes;
-        g_gpu.ex_count--;
-        g_gpu.ex_evictions++;
-    }
-    if (g_gpu.ex_bytes + bytes > g_gpu.ex_max_bytes) {
-        int ti = g_gpu.ex_tmp_next++;
-        if (ti < 0 || ti >= 24) return NULL;
-        if (g_gpu.ex_tmp_cap[ti] < bytes) {
-            if (g_gpu.ex_tmp[ti]) g_gpu.cl.ReleaseMemObject(g_gpu.ex_tmp[ti]);
-            cl_int err = 0;
-            g_gpu.ex_tmp[ti] = g_gpu.cl.CreateBuffer(g_gpu.ctx, CL_MEM_READ_WRITE, bytes, NULL, &err);
-            if (err != CL_SUCCESS || !g_gpu.ex_tmp[ti]) { g_gpu.ex_tmp[ti] = NULL; g_gpu.ex_tmp_cap[ti] = 0; return NULL; }
-            g_gpu.ex_tmp_cap[ti] = bytes;
-        }
-        cl_int err = g_gpu.cl.EnqueueWriteBuffer(g_gpu.q, g_gpu.ex_tmp[ti], 0, 0, bytes,
-                                                 w + abs_off, 0, NULL, NULL);
-        if (err != CL_SUCCESS) return NULL;
-        *is_temp = 1;
-        return g_gpu.ex_tmp[ti];
+    return NULL;
+}
+
+static cl_mem gpu_expert_create(const uint8_t *w, size_t wlen, uint64_t base, uint64_t bytes) {
+    if (g_gpu.ex_persist_stop) return NULL;
+    if (base > (uint64_t)wlen || bytes > (uint64_t)wlen - base) return NULL;
+    long avail = gpu_memavail_kb();
+    if (avail >= 0 && avail < 2300000) {
+        g_gpu.ex_persist_stop = 1;
+        fprintf(stderr, "q4_gpu: persistent expert init stopped before base=%llu bytes=%llu, MemAvailable=%ld kB < 2300000 kB\n",
+                (unsigned long long)base, (unsigned long long)bytes, avail);
+        return NULL;
     }
     int slot = -1;
     for (int i = 0; i < Q4_EX_CACHE_MAX; ++i) {
-        if (!g_gpu.ex_cache[i].valid && g_gpu.ex_cache[i].mem) { slot = i; break; }
+        if (!g_gpu.ex_cache[i].valid) { slot = i; break; }
     }
-    if (slot < 0) {
-        for (int i = 0; i < Q4_EX_CACHE_MAX; ++i) {
-            if (!g_gpu.ex_cache[i].valid && !g_gpu.ex_cache[i].mem) { slot = i; break; }
-        }
+    if (slot < 0) { g_gpu.ex_persist_stop = 1; return NULL; }
+    double t0 = gpu_now_ns();
+    cl_int err = 0;
+    cl_mem mem = g_gpu.cl.CreateBuffer(g_gpu.ctx, CL_MEM_READ_ONLY | CL_MEM_USE_HOST_PTR,
+                                       (size_t)bytes, (void *)(w + base), &err);
+    g_gpu.ex_init_ns += gpu_now_ns() - t0;
+    if (err != CL_SUCCESS || !mem) {
+        g_gpu.ex_persist_stop = 1;
+        fprintf(stderr, "q4_gpu: persistent expert CreateBuffer failed base=%llu bytes=%llu err=%d\n",
+                (unsigned long long)base, (unsigned long long)bytes, (int)err);
+        return NULL;
     }
-    if (slot < 0) {
-        int ti = g_gpu.ex_tmp_next++;
-        if (ti < 0 || ti >= 24) return NULL;
-        if (g_gpu.ex_tmp_cap[ti] < bytes) {
-            if (g_gpu.ex_tmp[ti]) g_gpu.cl.ReleaseMemObject(g_gpu.ex_tmp[ti]);
-            cl_int err = 0;
-            g_gpu.ex_tmp[ti] = g_gpu.cl.CreateBuffer(g_gpu.ctx, CL_MEM_READ_WRITE, bytes, NULL, &err);
-            if (err != CL_SUCCESS || !g_gpu.ex_tmp[ti]) { g_gpu.ex_tmp[ti] = NULL; g_gpu.ex_tmp_cap[ti] = 0; return NULL; }
-            g_gpu.ex_tmp_cap[ti] = bytes;
-        }
-        cl_int err = g_gpu.cl.EnqueueWriteBuffer(g_gpu.q, g_gpu.ex_tmp[ti], 0, 0, bytes,
-                                                 w + abs_off, 0, NULL, NULL);
-        if (err != CL_SUCCESS) return NULL;
-        *is_temp = 1;
-        return g_gpu.ex_tmp[ti];
+    avail = gpu_memavail_kb();
+    if (avail >= 0 && avail < 2000000) {
+        g_gpu.cl.ReleaseMemObject(mem);
+        g_gpu.ex_persist_stop = 1;
+        fprintf(stderr, "q4_gpu: persistent expert init stopped after base=%llu bytes=%llu, MemAvailable=%ld kB < 2000000 kB\n",
+                (unsigned long long)base, (unsigned long long)bytes, avail);
+        return NULL;
     }
     ExCacheEntry *e = &g_gpu.ex_cache[slot];
-    if (!e->mem || e->cap < bytes) {
-        if (e->mem) g_gpu.cl.ReleaseMemObject(e->mem);
-        cl_int err = 0;
-        e->mem = g_gpu.cl.CreateBuffer(g_gpu.ctx, CL_MEM_READ_WRITE, bytes, NULL, &err);
-        if (err != CL_SUCCESS || !e->mem) { e->mem = NULL; e->cap = 0; return NULL; }
-        e->cap = bytes;
-    }
-    cl_int err = g_gpu.cl.EnqueueWriteBuffer(g_gpu.q, e->mem, 0, 0, bytes, w + abs_off, 0, NULL, NULL);
-    if (err != CL_SUCCESS) return NULL;
-    e->abs_off = abs_off;
-    e->bytes = bytes;
+    e->abs_off = base;
+    e->bytes = (uint32_t)bytes;
+    e->cap = (size_t)bytes;
     e->last_use = ++g_gpu.ex_use_clock;
+    e->mem = mem;
     e->valid = 1;
     g_gpu.ex_count++;
     g_gpu.ex_bytes += bytes;
-    return e->mem;
+    g_gpu.ex_misses++;
+    return mem;
+}
+
+void q4_gpu_experts_init(const uint8_t *w, size_t wlen,
+                         const uint64_t *gate_bases, size_t gate_bases_len,
+                         const uint64_t *gate_bytes, size_t gate_bytes_len,
+                         const uint64_t *up_bases, size_t up_bases_len,
+                         const uint64_t *up_bytes, size_t up_bytes_len,
+                         const uint64_t *down_bases, size_t down_bases_len,
+                         const uint64_t *down_bytes, size_t down_bytes_len,
+                         size_t nlayers) {
+    (void)gate_bases_len; (void)gate_bytes_len; (void)up_bases_len;
+    (void)up_bytes_len; (void)down_bases_len; (void)down_bytes_len;
+    if (!gpu_env_is("Q4_ACCEL", "gpu")) return;
+    if (g_gpu.state == 0) (void)gpu_init();
+    if (g_gpu.state != 1) return;
+    if (g_gpu.ex_count > 0) return;
+    double t0 = gpu_now_ns();
+    size_t want = nlayers * 3u;
+    for (size_t i = 0; i < nlayers; ++i) {
+        if (!gpu_expert_create(w, wlen, gate_bases[i], gate_bytes[i])) break;
+        if (!gpu_expert_create(w, wlen, up_bases[i], up_bytes[i])) break;
+        if (!gpu_expert_create(w, wlen, down_bases[i], down_bytes[i])) break;
+    }
+    double dt = gpu_now_ns() - t0;
+    g_gpu.ex_persist_ready = ((size_t)g_gpu.ex_count == want && !g_gpu.ex_persist_stop) ? 1 : (g_gpu.ex_count > 0 && gpu_env_is("Q4_GPU_EXPERT_PARTIAL", "1")) ? 1 : 0;
+    if (!g_gpu.ex_persist_ready) {
+        for (int i = 0; i < Q4_EX_CACHE_MAX; ++i) {
+            ExCacheEntry *e = &g_gpu.ex_cache[i];
+            if (e->valid && e->mem) {
+                g_gpu.cl.ReleaseMemObject(e->mem);
+                e->valid = 0; e->mem = NULL; e->cap = 0;
+            }
+        }
+        g_gpu.ex_count = 0;
+        g_gpu.ex_bytes = 0;
+        fprintf(stderr, "q4_gpu: persistent expert init incomplete; released buffers, CPU experts\n");
+    }
+    fprintf(stderr, "q4_gpu: expert persistent init layers=%zu want_bufs=%zu bufs=%d bytes_mb=%.1f init_ms=%.1f ready=%d memavail_kb=%ld\n",
+            nlayers, want, g_gpu.ex_count, (double)g_gpu.ex_bytes / (1024.0 * 1024.0),
+            dt / 1e6, g_gpu.ex_persist_ready, gpu_memavail_kb());
 }
 
 static void gpu_experts_cpu(int gate_sel, int down_sel, const uint8_t *w, size_t wlen,
@@ -1260,52 +1261,47 @@ static void gpu_expert_verify_buf(const char *what, const float *a, const float 
 
 static void gpu_experts_run(int gate_sel, int down_sel, const uint8_t *w, size_t wlen,
                             const uint64_t *gate_offs, const uint64_t *up_offs,
-                            const uint64_t *down_offs, const int8_t *q8, const float *qd,
+                            const uint64_t *down_offs,
+                            uint64_t gate_base, uint64_t gate_bytes,
+                            uint64_t up_base, uint64_t up_bytes,
+                            uint64_t down_base, uint64_t down_bytes,
+                            const int8_t *q8, const float *qd,
                             const int16_t *bs, float *down_out) {
-    if (!gpu_env_is("Q4_ACCEL", "gpu") || g_gpu.disabled) {
+    if (!gpu_env_is("Q4_ACCEL", "gpu") || g_gpu.disabled || !g_gpu.ex_persist_ready) {
         gpu_experts_cpu(gate_sel, down_sel, w, wlen, gate_offs, up_offs, down_offs, q8, qd, bs, down_out);
         return;
     }
-    if (g_gpu.state == 0) (void)gpu_init();
-    if (g_gpu.state != 1) {
-        gpu_experts_cpu(gate_sel, down_sel, w, wlen, gate_offs, up_offs, down_offs, q8, qd, bs, down_out);
-        return;
-    }
-    const uint32_t gb = gate_sel == 0 ? 204800u : gate_sel == 1 ? 229376u : 270336u;
-    const uint32_t db = down_sel == 0 ? 270336u : 303104u;
-    uint64_t protect = g_gpu.ex_use_clock;
-    g_gpu.ex_tmp_next = 0;
-    cl_mem gm[8], um[8], dm[8];
-    memset(gm, 0, sizeof(gm));
+    uint32_t goff[8], uoff[8], doff[8];
     int ok = 1;
-    for (int k = 0; k < 8 && ok; ++k) {
-        int t = 0;
-        gm[k] = gpu_expert_weight(w, wlen, gate_offs[k], gb, protect, &t);
-        (void)t;
-        if (!gm[k]) { ok = 0; break; }
-        um[k] = gpu_expert_weight(w, wlen, up_offs[k], gb, protect, &t);
-        (void)t;
-        if (!um[k]) { ok = 0; break; }
-        dm[k] = gpu_expert_weight(w, wlen, down_offs[k], db, protect, &t);
-        (void)t;
-        if (!dm[k]) { ok = 0; break; }
+    for (int k = 0; k < 8; ++k) {
+        if (gate_offs[k] < gate_base || gate_offs[k] - gate_base >= gate_bytes ||
+            up_offs[k] < up_base || up_offs[k] - up_base >= up_bytes ||
+            down_offs[k] < down_base || down_offs[k] - down_base >= down_bytes) { ok = 0; break; }
+        goff[k] = (uint32_t)(gate_offs[k] - gate_base);
+        uoff[k] = (uint32_t)(up_offs[k] - up_base);
+        doff[k] = (uint32_t)(down_offs[k] - down_base);
+    }
+    cl_mem gbuf = ok ? gpu_expert_lookup(gate_base, gate_bytes) : NULL;
+    cl_mem ubuf = ok ? gpu_expert_lookup(up_base, up_bytes) : NULL;
+    cl_mem dbuf = ok ? gpu_expert_lookup(down_base, down_bytes) : NULL;
+    if (!gbuf || !ubuf || !dbuf) {
+        gpu_experts_cpu(gate_sel, down_sel, w, wlen, gate_offs, up_offs, down_offs, q8, qd, bs, down_out);
+        return;
     }
     cl_int err = CL_SUCCESS;
     const size_t aq_need = 2048, qd_need = 8 * sizeof(float), bs_need = 8 * 16 * sizeof(int16_t);
     const size_t g_need = 8 * 512 * sizeof(float), qh_need = 8 * 512;
     const size_t qdh_need = 8 * 2 * sizeof(float), bsh_need = 8 * 32 * sizeof(int16_t);
     const size_t down_need = 8 * 2048 * sizeof(float);
-    if (ok) {
-        if (gpu_ensure_buf(&g_gpu.ex_aq, &g_gpu.ex_aq_sz, aq_need, CL_MEM_READ_WRITE, NULL) != 0) ok = 0;
-        if (gpu_ensure_buf(&g_gpu.ex_qd, &g_gpu.ex_qd_sz, qd_need, CL_MEM_READ_WRITE, NULL) != 0) ok = 0;
-        if (gpu_ensure_buf(&g_gpu.ex_bs, &g_gpu.ex_bs_sz, bs_need, CL_MEM_READ_WRITE, NULL) != 0) ok = 0;
-        if (gpu_ensure_buf(&g_gpu.ex_g, &g_gpu.ex_g_sz, g_need, CL_MEM_READ_WRITE, NULL) != 0) ok = 0;
-        if (gpu_ensure_buf(&g_gpu.ex_u, &g_gpu.ex_u_sz, g_need, CL_MEM_READ_WRITE, NULL) != 0) ok = 0;
-        if (gpu_ensure_buf(&g_gpu.ex_qh, &g_gpu.ex_qh_sz, qh_need, CL_MEM_READ_WRITE, NULL) != 0) ok = 0;
-        if (gpu_ensure_buf(&g_gpu.ex_qdh, &g_gpu.ex_qdh_sz, qdh_need, CL_MEM_READ_WRITE, NULL) != 0) ok = 0;
-        if (gpu_ensure_buf(&g_gpu.ex_bsh, &g_gpu.ex_bsh_sz, bsh_need, CL_MEM_READ_WRITE, NULL) != 0) ok = 0;
-        if (gpu_ensure_buf(&g_gpu.ex_down, &g_gpu.ex_down_sz, down_need, CL_MEM_READ_WRITE, NULL) != 0) ok = 0;
-    }
+    if (gpu_ensure_buf(&g_gpu.ex_aq, &g_gpu.ex_aq_sz, aq_need, CL_MEM_READ_WRITE, NULL) != 0) ok = 0;
+    if (gpu_ensure_buf(&g_gpu.ex_qd, &g_gpu.ex_qd_sz, qd_need, CL_MEM_READ_WRITE, NULL) != 0) ok = 0;
+    if (gpu_ensure_buf(&g_gpu.ex_bs, &g_gpu.ex_bs_sz, bs_need, CL_MEM_READ_WRITE, NULL) != 0) ok = 0;
+    if (gpu_ensure_buf(&g_gpu.ex_g, &g_gpu.ex_g_sz, g_need, CL_MEM_READ_WRITE, NULL) != 0) ok = 0;
+    if (gpu_ensure_buf(&g_gpu.ex_u, &g_gpu.ex_u_sz, g_need, CL_MEM_READ_WRITE, NULL) != 0) ok = 0;
+    if (gpu_ensure_buf(&g_gpu.ex_qh, &g_gpu.ex_qh_sz, qh_need, CL_MEM_READ_WRITE, NULL) != 0) ok = 0;
+    if (gpu_ensure_buf(&g_gpu.ex_qdh, &g_gpu.ex_qdh_sz, qdh_need, CL_MEM_READ_WRITE, NULL) != 0) ok = 0;
+    if (gpu_ensure_buf(&g_gpu.ex_bsh, &g_gpu.ex_bsh_sz, bsh_need, CL_MEM_READ_WRITE, NULL) != 0) ok = 0;
+    if (gpu_ensure_buf(&g_gpu.ex_down, &g_gpu.ex_down_sz, down_need, CL_MEM_READ_WRITE, NULL) != 0) ok = 0;
     double t0 = gpu_now_ns();
     if (ok) {
         err = g_gpu.cl.EnqueueWriteBuffer(g_gpu.q, g_gpu.ex_aq, 0, 0, aq_need, q8, 0, NULL, NULL);
@@ -1315,12 +1311,14 @@ static void gpu_experts_run(int gate_sel, int down_sel, const uint8_t *w, size_t
     cl_kernel kgu = gate_sel == 0 ? g_gpu.k_ex_gu_iq1s : gate_sel == 1 ? g_gpu.k_ex_gu_iq1m : g_gpu.k_ex_gu_iq2xxs;
     int rows_i = 512, cols_i = 2048, d_rows_i = 2048, d_cols_i = 512;
     if (ok && err == CL_SUCCESS) {
+        err = g_gpu.cl.SetKernelArg(kgu, 0, sizeof(cl_mem), &gbuf);
+        if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(kgu, 1, sizeof(cl_mem), &ubuf);
         for (int k = 0; k < 8; ++k) {
-            err = g_gpu.cl.SetKernelArg(kgu, (cl_uint)k, sizeof(cl_mem), &gm[k]);
-            if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(kgu, (cl_uint)(8 + k), sizeof(cl_mem), &um[k]);
+            if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(kgu, (cl_uint)(2 + k), sizeof(cl_uint), &goff[k]);
+            if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(kgu, (cl_uint)(10 + k), sizeof(cl_uint), &uoff[k]);
             if (err != CL_SUCCESS) break;
         }
-        int a = 16;
+        int a = 18;
         cl_mem grid = gate_sel == 2 ? g_gpu.grid_iq2xxs : g_gpu.grid_iq1s;
         cl_mem sign8 = g_gpu.sign8;
         if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(kgu, a++, sizeof(cl_mem), &g_gpu.ex_aq);
@@ -1333,8 +1331,14 @@ static void gpu_experts_run(int gate_sel, int down_sel, const uint8_t *w, size_t
         if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(kgu, a++, sizeof(int), &rows_i);
         if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(kgu, a++, sizeof(int), &cols_i);
     }
+    int lws = 64;
+    {
+        const char *lws_e = getenv("Q4_GPU_EXPERT_LWS");
+        if (lws_e && *lws_e) lws = atoi(lws_e);
+        if (lws != 32 && lws != 64 && lws != 128 && lws != 256) lws = 64;
+    }
     if (ok && err == CL_SUCCESS) {
-        size_t gsz[2] = {512, 8}, lsz[2] = {64, 1};
+        size_t gsz[2] = {512, 8}, lsz[2] = {(size_t)lws, 1};
         err = g_gpu.cl.EnqueueNDRangeKernel(g_gpu.q, kgu, 2, NULL, gsz, lsz, 0, NULL, NULL);
     }
     if (ok && err == CL_SUCCESS) {
@@ -1351,13 +1355,14 @@ static void gpu_experts_run(int gate_sel, int down_sel, const uint8_t *w, size_t
     }
     if (ok && err == CL_SUCCESS) {
         cl_kernel kd = down_sel == 0 ? g_gpu.k_ex_down_iq2xxs : g_gpu.k_ex_down_iq2xs;
+        err = g_gpu.cl.SetKernelArg(kd, 0, sizeof(cl_mem), &dbuf);
         for (int k = 0; k < 8; ++k) {
-            err = g_gpu.cl.SetKernelArg(kd, (cl_uint)k, sizeof(cl_mem), &dm[k]);
+            if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(kd, (cl_uint)(1 + k), sizeof(cl_uint), &doff[k]);
             if (err != CL_SUCCESS) break;
         }
         cl_mem dgrid = down_sel == 0 ? g_gpu.grid_iq2xxs : g_gpu.grid_iq2xs;
         cl_mem sign8 = g_gpu.sign8;
-        int a = 8;
+        int a = 9;
         if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(kd, a++, sizeof(cl_mem), &g_gpu.ex_qh);
         if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(kd, a++, sizeof(cl_mem), &g_gpu.ex_qdh);
         if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(kd, a++, sizeof(cl_mem), &g_gpu.ex_bsh);
@@ -1367,7 +1372,7 @@ static void gpu_experts_run(int gate_sel, int down_sel, const uint8_t *w, size_t
         if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(kd, a++, sizeof(int), &d_rows_i);
         if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(kd, a++, sizeof(int), &d_cols_i);
         if (err == CL_SUCCESS) {
-            size_t dsz[2] = {2048, 8}, dlsz[2] = {64, 1};
+            size_t dsz[2] = {2048, 8}, dlsz[2] = {(size_t)lws, 1};
             err = g_gpu.cl.EnqueueNDRangeKernel(g_gpu.q, kd, 2, NULL, dsz, dlsz, 0, NULL, NULL);
         }
     }
@@ -1387,7 +1392,7 @@ static void gpu_experts_run(int gate_sel, int down_sel, const uint8_t *w, size_t
     g_gpu.ex_ns += t1 - t0;
     g_gpu.ex_ns_sel[gate_sel][down_sel] += t1 - t0;
     g_gpu.ex_calls_sel[gate_sel][down_sel]++;
-    uint64_t readb = 8ull * gb * 2ull + 8ull * db;
+    uint64_t readb = 8ull * 204800ull * 2ull + 8ull * 270336ull;
     g_gpu.ex_read_bytes += readb;
     g_gpu.traffic_bytes += readb;
     if (gpu_env_is("Q4_GPU_EXPERT_VERIFY", "1")) {
@@ -1410,32 +1415,6 @@ static void gpu_experts_run(int gate_sel, int down_sel, const uint8_t *w, size_t
                                                 q8, 2048, qd, 8, bs, 128, rg, 4096, ru, 4096);
                 gpu_expert_verify_buf("gate", gg, rg, 4096);
                 gpu_expert_verify_buf("up", gu, ru, 4096);
-                int8_t *hq = (int8_t *)malloc(qh_need);
-                float *hqd = (float *)malloc(qdh_need);
-                int16_t *hbs = (int16_t *)malloc(bsh_need);
-                int8_t *cq = (int8_t *)malloc(qh_need);
-                float *cqd = (float *)malloc(qdh_need);
-                int16_t *cbs = (int16_t *)malloc(bsh_need);
-                if (hq && hqd && hbs && cq && cqd && cbs &&
-                    g_gpu.cl.EnqueueReadBuffer(g_gpu.q, g_gpu.ex_qh, CL_TRUE, 0, qh_need, hq, 0, NULL, NULL) == CL_SUCCESS &&
-                    g_gpu.cl.EnqueueReadBuffer(g_gpu.q, g_gpu.ex_qdh, CL_TRUE, 0, qdh_need, hqd, 0, NULL, NULL) == CL_SUCCESS &&
-                    g_gpu.cl.EnqueueReadBuffer(g_gpu.q, g_gpu.ex_bsh, CL_TRUE, 0, bsh_need, hbs, 0, NULL, NULL) == CL_SUCCESS) {
-                    for (int k = 0; k < 8; ++k) {
-                        float hid[512];
-                        for (int i = 0; i < 512; ++i) {
-                            float gv = rg[k * 512 + i];
-                            hid[i] = gv / (1.0f + expf(-gv)) * ru[k * 512 + i];
-                        }
-                        gpu_quant_q8k(hid, 512, cq + k * 512, cqd + k * 2, cbs + k * 32);
-                    }
-                    int qdiff = 0, bdiff = 0;
-                    float qdmax = 0.0f;
-                    for (size_t i = 0; i < qh_need; ++i) if (hq[i] != cq[i]) qdiff++;
-                    for (int i = 0; i < 16; ++i) { float d = fabsf(hqd[i] - cqd[i]); if (d > qdmax) qdmax = d; }
-                    for (size_t i = 0; i < 256; ++i) if (hbs[i] != cbs[i]) bdiff++;
-                    fprintf(stderr, "[expert verify] hidden_quant qdiff=%d/%zu bdiff=%d qdmax=%.6g\n", qdiff, qh_need, bdiff, qdmax);
-                }
-                free(hq); free(hqd); free(hbs); free(cq); free(cqd); free(cbs);
             }
             free(gg); free(gu); free(rg); free(ru);
             int8_t *hq = (int8_t *)malloc(qh_need);
@@ -1464,16 +1443,20 @@ void name(const uint8_t *w, size_t wlen, \
           const uint64_t *gate_offs, size_t gate_len, \
           const uint64_t *up_offs, size_t up_len, \
           const uint64_t *down_offs, size_t down_len, \
+          uint64_t gate_base, uint64_t gate_bytes, \
+          uint64_t up_base, uint64_t up_bytes, \
+          uint64_t down_base, uint64_t down_bytes, \
           const int8_t *q8, size_t q8len, const float *qd, size_t qdlen, \
           const int16_t *bs, size_t bslen, \
           uint64_t rows, uint64_t cols, uint64_t d_rows, uint64_t d_cols, \
           float *down, size_t downlen) { \
     (void)rows; (void)cols; (void)d_rows; (void)d_cols; \
     (void)gate_len; (void)up_len; (void)down_len; (void)q8len; (void)qdlen; (void)bslen; (void)downlen; \
-    gpu_experts_run(GS, DS, w, wlen, gate_offs, up_offs, down_offs, q8, qd, bs, down); \
+    gpu_experts_run(GS, DS, w, wlen, gate_offs, up_offs, down_offs, \
+                    gate_base, gate_bytes, up_base, up_bytes, down_base, down_bytes, \
+                    q8, qd, bs, down); \
 }
 Q4_EXPERT_WRAPPER(q4_gpu_experts_iq1s_iq2xxs, 0, 0)
 Q4_EXPERT_WRAPPER(q4_gpu_experts_iq1m_iq2xxs, 1, 0)
 Q4_EXPERT_WRAPPER(q4_gpu_experts_iq2xxs_iq2xxs, 2, 0)
 Q4_EXPERT_WRAPPER(q4_gpu_experts_iq2xxs_iq2xs, 2, 1)
-

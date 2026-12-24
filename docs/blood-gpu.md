@@ -610,3 +610,62 @@ top-20 is 13/20 with max abs 3.103 / RMS rel 0.213. The per-expert hidden
 quantization remains separate because each expert has a different hidden
 vector. Only CPU off (and GPU head-only, which is exact enough but slower)
 keeps parity, so default flags stay CPU off.
+
+### 10.7 Final GPU decode attempt: persistent expert buffers (2026-12-24)
+
+The whole-tensor mapping was retried with persistent `USE_HOST_PTR` buffers
+created before the timed BENCH loop, one buffer per gate/up/down expert
+tensor per layer (40 layers x 3 = 120 buffers), addressed by expert byte
+offset. Logged init result from a real run: init stopped at 9-12 buffers
+(498-664 MB) after 420-688 ms when MemAvailable fell to the 2.3 GB guard;
+`want_bufs=120`, `ready=0`. The created buffers were released and the CPU
+expert path ran. The full set would be about 7.4 GB on a phone with only
+about 2.9 GB MemAvailable (7.5 GB total RAM), so all 120 buffers cannot be
+held; the driver pins about 55 MB per 52 MB tensor on creation.
+
+Final interleaved 8-token BENCH, 3 rounds (script now sets
+`Q4_GPU_EXPERTS=1` explicitly; the runs above fell back because init
+failed):
+
+| Config | mean ms/tok | spread | syncs/tok | RSS | MemAvailable after (min) | temp before -> after |
+|---|---:|---:|---:|---:|---:|---|
+| `off` | **481.31** | 66.73 | 0 | not reported | 2885 MiB | 45.1-45.6 -> 54.4-58.8 C |
+| `gpu0` (persistent init fails, CPU fallback) | 568.83 | 70.60 | 0 | 283,335 kB | 2926 MiB | 45.2-48.0 -> 52.4-54.0 C |
+| `gpu128` (persistent init fails, CPU fallback) | 520.53 | 28.84 | 0 | 284,831 kB | 2891 MiB | 44.8-48.4 -> 52.8-55.2 C |
+
+An earlier round before failed-init buffers were released gave off 498.10
+(spread 101.28), gpu0 815.65 (spread 274.98, RSS ~1.0 GB), gpu128 808.42
+(spread 104.10, RSS ~0.9 GB); those two rounds disagree, and the earlier
+off round (457.46 mean / 12.92 spread) also differs from this one. The
+phone stays noisy; the GPU decode configurations lose in every round.
+
+Kernel sweep on the partial path (only the first 3-4 layers had buffers;
+`Q4_GPU_EXPERT_PARTIAL=1` is only a measurement flag): LWS 32 = 7.72 ms/layer
+(3 layers), LWS 64 = 7.73 ms/layer (3 layers), LWS 128 = 7.02 ms/layer
+(4 layers, best), LWS 256 = 7.23 ms/layer (4 layers). At 5.44 MB/layer
+(A/B gate+up+down), 7.02 ms/layer is about 0.77 GB/s, against about 7.9 GB/s
+on CPU for the same experts (about 10x slower). Kernel verify PASS: gate/up
+maxabs 1.19e-7, down maxabs 5.96e-8, rms_rel 5.1e-8 to 7.2e-8. The sweep
+timing includes the enqueue/finish/readback per batch; a full 40-layer GPU
+run never ran.
+
+Parity for the full persistent GPU expert configuration cannot be measured
+because init cannot create all 120 buffers (0 expert layers run on the
+default path). The opt-in `gpu128` fallback run has top-1 310 (same),
+top-5 4/5, top-20 19/20, max abs 1.9649, RMS rel 0.1103; it is not small
+enough to keep as a recommended opt-in, and earlier full per-expert GPU
+runs flipped top-1 from 310 to 198 (max abs 3.103, RMS rel 0.213). Kernels
+match the CPU to about 1e-7 per call; the drift comes from accumulated
+rounding across layers.
+
+Verdict: the GPU decode bar of 457 ms/token was not met, and the persistent
+buffer approach cannot fit in RAM on this phone. Stop GPU decode work.
+Default stays `Q4_ACCEL=off` (CPU, exact parity). `Q4_ACCEL=gpu` now means
+GPU output head only; GPU routed experts require the explicit
+`Q4_GPU_EXPERTS=1` flag and release buffers/fall back to CPU when init is
+incomplete. The GPU prefill flags and its win are unchanged. A decode win
+would need a way to map or stream expert tensors without pinning 7.4 GB
+(or a larger-memory device), a kernel near the CPU's 7.9 GB/s (currently
+0.77 GB/s), and a decode graph that removes the per-layer sync/CPU work;
+per-layer parity would also need to stay exact through quantized MoE
+decisions.

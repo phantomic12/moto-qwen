@@ -52,9 +52,9 @@ cfg_env() {
   case "$1" in
     off) echo "Q4_ACCEL=off" ;;
     head) echo "Q4_ACCEL=gpu Q4_GPU_EXPERTS=0" ;;
-    gpu0) echo "Q4_ACCEL=gpu Q4_GPU_EXPERT_CACHE_MB=0" ;;
-    gpu64) echo "Q4_ACCEL=gpu Q4_GPU_EXPERT_CACHE_MB=64" ;;
-    gpu128) echo "Q4_ACCEL=gpu Q4_GPU_EXPERT_CACHE_MB=128" ;;
+    gpu0) echo "Q4_ACCEL=gpu Q4_GPU_EXPERTS=1 Q4_GPU_EXPERT_CACHE_MB=0" ;;
+    gpu64) echo "Q4_ACCEL=gpu Q4_GPU_EXPERTS=1 Q4_GPU_EXPERT_CACHE_MB=64" ;;
+    gpu128) echo "Q4_ACCEL=gpu Q4_GPU_EXPERTS=1 Q4_GPU_EXPERT_CACHE_MB=128" ;;
     gpudense) echo "Q4_ACCEL=gpu Q4_GPU_EXPERTS=0 Q4_GPU_ASYNC=1 Q4_GPU_CACHE_MB=128" ;;
     *) echo "unknown config $1" >&2; return 1 ;;
   esac

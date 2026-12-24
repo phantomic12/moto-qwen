@@ -21,6 +21,7 @@ Package {
             "q4_expert_gate_up_iq2xxs_q8",
             "q4_expert_down_iq2xxs_q8",
             "q4_expert_down_iq2xs_q8",
+            "q4_gpu_experts_init",
             "q4_gpu_experts_iq1s_iq2xxs",
             "q4_gpu_experts_iq1m_iq2xxs",
             "q4_gpu_experts_iq2xxs_iq2xxs",

@@ -23,10 +23,11 @@ shareable extern service Q4Simd {
     fn q4_expert_gate_up_iq2xxs_q8(w: [u8], gate_offs: [u64], up_offs: [u64], rows: u64, cols: u64, q8: [i8], qd: [f32], bs: [i16], mut g: [f32], mut u: [f32]) = "q4_expert_gate_up_iq2xxs_q8";
     fn q4_expert_down_iq2xxs_q8(w: [u8], offs: [u64], q8: [i8], qd: [f32], bs: [i16], rows: u64, cols: u64, mut down: [f32]) = "q4_expert_down_iq2xxs_q8";
     fn q4_expert_down_iq2xs_q8(w: [u8], offs: [u64], q8: [i8], qd: [f32], bs: [i16], rows: u64, cols: u64, mut down: [f32]) = "q4_expert_down_iq2xs_q8";
-    fn q4_gpu_experts_iq1s_iq2xxs(w: [u8], gate_offs: [u64], up_offs: [u64], down_offs: [u64], q8: [i8], qd: [f32], bs: [i16], rows: u64, cols: u64, d_rows: u64, d_cols: u64, mut down: [f32]) = "q4_gpu_experts_iq1s_iq2xxs";
-    fn q4_gpu_experts_iq1m_iq2xxs(w: [u8], gate_offs: [u64], up_offs: [u64], down_offs: [u64], q8: [i8], qd: [f32], bs: [i16], rows: u64, cols: u64, d_rows: u64, d_cols: u64, mut down: [f32]) = "q4_gpu_experts_iq1m_iq2xxs";
-    fn q4_gpu_experts_iq2xxs_iq2xxs(w: [u8], gate_offs: [u64], up_offs: [u64], down_offs: [u64], q8: [i8], qd: [f32], bs: [i16], rows: u64, cols: u64, d_rows: u64, d_cols: u64, mut down: [f32]) = "q4_gpu_experts_iq2xxs_iq2xxs";
-    fn q4_gpu_experts_iq2xxs_iq2xs(w: [u8], gate_offs: [u64], up_offs: [u64], down_offs: [u64], q8: [i8], qd: [f32], bs: [i16], rows: u64, cols: u64, d_rows: u64, d_cols: u64, mut down: [f32]) = "q4_gpu_experts_iq2xxs_iq2xs";
+    fn q4_gpu_experts_init(w: [u8], gate_bases: [u64], gate_bytes: [u64], up_bases: [u64], up_bytes: [u64], down_bases: [u64], down_bytes: [u64], nlayers: u64) = "q4_gpu_experts_init";
+    fn q4_gpu_experts_iq1s_iq2xxs(w: [u8], gate_offs: [u64], up_offs: [u64], down_offs: [u64], gate_base: u64, gate_bytes: u64, up_base: u64, up_bytes: u64, down_base: u64, down_bytes: u64, q8: [i8], qd: [f32], bs: [i16], rows: u64, cols: u64, d_rows: u64, d_cols: u64, mut down: [f32]) = "q4_gpu_experts_iq1s_iq2xxs";
+    fn q4_gpu_experts_iq1m_iq2xxs(w: [u8], gate_offs: [u64], up_offs: [u64], down_offs: [u64], gate_base: u64, gate_bytes: u64, up_base: u64, up_bytes: u64, down_base: u64, down_bytes: u64, q8: [i8], qd: [f32], bs: [i16], rows: u64, cols: u64, d_rows: u64, d_cols: u64, mut down: [f32]) = "q4_gpu_experts_iq1m_iq2xxs";
+    fn q4_gpu_experts_iq2xxs_iq2xxs(w: [u8], gate_offs: [u64], up_offs: [u64], down_offs: [u64], gate_base: u64, gate_bytes: u64, up_base: u64, up_bytes: u64, down_base: u64, down_bytes: u64, q8: [i8], qd: [f32], bs: [i16], rows: u64, cols: u64, d_rows: u64, d_cols: u64, mut down: [f32]) = "q4_gpu_experts_iq2xxs_iq2xxs";
+    fn q4_gpu_experts_iq2xxs_iq2xs(w: [u8], gate_offs: [u64], up_offs: [u64], down_offs: [u64], gate_base: u64, gate_bytes: u64, up_base: u64, up_bytes: u64, down_base: u64, down_bytes: u64, q8: [i8], qd: [f32], bs: [i16], rows: u64, cols: u64, d_rows: u64, d_cols: u64, mut down: [f32]) = "q4_gpu_experts_iq2xxs_iq2xs";
     fn q4_expert_cache_report() = "q4_expert_cache_report";
     fn q4_prof_reset() = "q4_prof_reset";
     fn q4_prof_add(slot: u64, ns: u64) = "q4_prof_add";
@@ -756,8 +757,8 @@ fn gpu_experts_on() -> bool needs { std.sys.Env } {
     match std.sys.Env.var("Q4_ACCEL") {
         .Some(v) => if v == "gpu" {
             match std.sys.Env.var("Q4_GPU_EXPERTS") {
-                .Some(x) => x != "0",
-                .None => true,
+                .Some(x) => x == "1",
+                .None => false,
             }
         } else { false },
         .None => false,
@@ -819,6 +820,8 @@ fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<
     let w_gate_exps: u64 = tensor_mt(m, all, "blk.$il.ffn_gate_exps.weight").0
     let w_up_exps: u64 = tensor_mt(m, all, "blk.$il.ffn_up_exps.weight").0
     let w_down_exps: u64 = tensor_mt(m, all, "blk.$il.ffn_down_exps.weight").0
+    let w_expert_up_bytes: u64 = if il < 24u64 { 52428800u64 } else if il < 32u64 { 58720256u64 } else { 69206016u64 }
+    let w_expert_down_bytes: u64 = if il < 32u64 { 69206016u64 } else { 77594624u64 }
     let moe_out: [f32; 2048] = [0.0f32; 2048]
     let moe_gate_all: [f32; 4096] = [0.0f32; 4096]
     let moe_up_all: [f32; 4096] = [0.0f32; 4096]
@@ -852,11 +855,11 @@ fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<
     let t_gu0: u64 = std.perf.now_ns()
     if gpu_experts_on() {
         if il < 24u64 {
-            Q4Simd.q4_gpu_experts_iq1s_iq2xxs(all, gate_offs, up_offs, down_offs, q8_r, qd_r, bs_r, 512u64, 2048u64, 2048u64, 512u64, mut moe_down_all)
+            Q4Simd.q4_gpu_experts_iq1s_iq2xxs(all, gate_offs, up_offs, down_offs, w_gate_exps, w_expert_up_bytes, w_up_exps, w_expert_up_bytes, w_down_exps, w_expert_down_bytes, q8_r, qd_r, bs_r, 512u64, 2048u64, 2048u64, 512u64, mut moe_down_all)
         } else if il < 32u64 {
-            Q4Simd.q4_gpu_experts_iq1m_iq2xxs(all, gate_offs, up_offs, down_offs, q8_r, qd_r, bs_r, 512u64, 2048u64, 2048u64, 512u64, mut moe_down_all)
+            Q4Simd.q4_gpu_experts_iq1m_iq2xxs(all, gate_offs, up_offs, down_offs, w_gate_exps, w_expert_up_bytes, w_up_exps, w_expert_up_bytes, w_down_exps, w_expert_down_bytes, q8_r, qd_r, bs_r, 512u64, 2048u64, 2048u64, 512u64, mut moe_down_all)
         } else {
-            Q4Simd.q4_gpu_experts_iq2xxs_iq2xs(all, gate_offs, up_offs, down_offs, q8_r, qd_r, bs_r, 512u64, 2048u64, 2048u64, 512u64, mut moe_down_all)
+            Q4Simd.q4_gpu_experts_iq2xxs_iq2xs(all, gate_offs, up_offs, down_offs, w_gate_exps, w_expert_up_bytes, w_up_exps, w_expert_up_bytes, w_down_exps, w_expert_down_bytes, q8_r, qd_r, bs_r, 512u64, 2048u64, 2048u64, 512u64, mut moe_down_all)
         }
         let t_gu_ns: u64 = std.perf.now_ns() - t_gu0
         ffn_exp_ns = ffn_exp_ns + t_gu_ns
@@ -2264,6 +2267,24 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         let ldummy: [f32; 80] = [0.0f32; 80]
         let adummy: [f32; 40] = [0.0f32; 40]
         Q4Simd.q4_accel_warmup()
+        if gpu_experts_on() {
+            let eb_g: [u64; 40] = [0u64; 40]
+            let eb_gb: [u64; 40] = [0u64; 40]
+            let eb_u: [u64; 40] = [0u64; 40]
+            let eb_ub: [u64; 40] = [0u64; 40]
+            let eb_d: [u64; 40] = [0u64; 40]
+            let eb_db: [u64; 40] = [0u64; 40]
+            for el in 0..40u64 {
+                eb_g[el] = tensor_mt(m, all, "blk.$el.ffn_gate_exps.weight").0
+                eb_u[el] = tensor_mt(m, all, "blk.$el.ffn_up_exps.weight").0
+                eb_d[el] = tensor_mt(m, all, "blk.$el.ffn_down_exps.weight").0
+                let gb: u64 = if el < 24u64 { 52428800u64 } else if el < 32u64 { 58720256u64 } else { 69206016u64 }
+                eb_gb[el] = gb
+                eb_ub[el] = gb
+                eb_db[el] = if el < 32u64 { 69206016u64 } else { 77594624u64 }
+            }
+            Q4Simd.q4_gpu_experts_init(all, eb_g, eb_gb, eb_u, eb_ub, eb_d, eb_db, 40u64)
+        }
         Q4Simd.q4_prof_reset()
         let t0: u64 = std.perf.now_ns()
         for i in 0..nbench {
