@@ -63,3 +63,12 @@ about 391 ms per new token). Turns 3-5 are not finished.
 on the 489-new-token suffix, but it was not run yet because the phone was busy.
 No q4_0 KV, context ceiling or 8k quality measurement was done.
 
+## Long session paused (2026-12-24)
+
+The 2,500-token 5-turn session is paused and its background job was killed to
+free the phone for the prefill sweep and KV work. `bench/agent_2500.log` keeps
+the two finished rows: turn 1 (36 tokens, 16.4 s total) and turn 2 (685
+tokens, 254.9 s total; about 645 new tokens at about 391 ms per new token).
+The long-session track stays paused for now because each turn blocks the phone
+for several minutes. One round was run.
+
