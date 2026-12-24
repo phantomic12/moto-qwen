@@ -23,6 +23,10 @@ shareable extern service Q4Simd {
     fn q4_expert_gate_up_iq2xxs_q8(w: [u8], gate_offs: [u64], up_offs: [u64], rows: u64, cols: u64, q8: [i8], qd: [f32], bs: [i16], mut g: [f32], mut u: [f32]) = "q4_expert_gate_up_iq2xxs_q8";
     fn q4_expert_down_iq2xxs_q8(w: [u8], offs: [u64], q8: [i8], qd: [f32], bs: [i16], rows: u64, cols: u64, mut down: [f32]) = "q4_expert_down_iq2xxs_q8";
     fn q4_expert_down_iq2xs_q8(w: [u8], offs: [u64], q8: [i8], qd: [f32], bs: [i16], rows: u64, cols: u64, mut down: [f32]) = "q4_expert_down_iq2xs_q8";
+    fn q4_gpu_experts_iq1s_iq2xxs(w: [u8], gate_offs: [u64], up_offs: [u64], down_offs: [u64], q8: [i8], qd: [f32], bs: [i16], rows: u64, cols: u64, d_rows: u64, d_cols: u64, mut down: [f32]) = "q4_gpu_experts_iq1s_iq2xxs";
+    fn q4_gpu_experts_iq1m_iq2xxs(w: [u8], gate_offs: [u64], up_offs: [u64], down_offs: [u64], q8: [i8], qd: [f32], bs: [i16], rows: u64, cols: u64, d_rows: u64, d_cols: u64, mut down: [f32]) = "q4_gpu_experts_iq1m_iq2xxs";
+    fn q4_gpu_experts_iq2xxs_iq2xxs(w: [u8], gate_offs: [u64], up_offs: [u64], down_offs: [u64], q8: [i8], qd: [f32], bs: [i16], rows: u64, cols: u64, d_rows: u64, d_cols: u64, mut down: [f32]) = "q4_gpu_experts_iq2xxs_iq2xxs";
+    fn q4_gpu_experts_iq2xxs_iq2xs(w: [u8], gate_offs: [u64], up_offs: [u64], down_offs: [u64], q8: [i8], qd: [f32], bs: [i16], rows: u64, cols: u64, d_rows: u64, d_cols: u64, mut down: [f32]) = "q4_gpu_experts_iq2xxs_iq2xs";
     fn q4_expert_cache_report() = "q4_expert_cache_report";
     fn q4_prof_reset() = "q4_prof_reset";
     fn q4_prof_add(slot: u64, ns: u64) = "q4_prof_add";
@@ -748,7 +752,19 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
 }
 
 /// MoE + shared expert FFN for one layer/token.
-fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<f32>, sdir: str)  needs { std.sys.Fs, Q4Simd } {
+fn gpu_experts_on() -> bool needs { std.sys.Env } {
+    match std.sys.Env.var("Q4_ACCEL") {
+        .Some(v) => if v == "gpu" {
+            match std.sys.Env.var("Q4_GPU_EXPERTS") {
+                .Some(x) => x != "0",
+                .None => true,
+            }
+        } else { false },
+        .None => false,
+    }
+}
+
+fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<f32>, sdir: str)  needs { std.sys.Fs, std.sys.Env, Q4Simd } {
     let t_ffn0: u64 = std.perf.now_ns()
     let ffn_mv_ns: u64 = 0u64
     let ffn_exp_ns: u64 = 0u64
@@ -834,44 +850,57 @@ fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<
         }
     }
     let t_gu0: u64 = std.perf.now_ns()
-    if il < 24u64 {
-        Q4Simd.q4_expert_gate_up_iq1s_q8(all, gate_offs, up_offs, 512u64, 2048u64, q8_r, qd_r, bs_r, mut moe_gate_all, mut moe_up_all)
-    } else if il < 32u64 {
-        Q4Simd.q4_expert_gate_up_iq1m_q8(all, gate_offs, up_offs, 512u64, 2048u64, q8_r, qd_r, bs_r, mut moe_gate_all, mut moe_up_all)
-    } else {
-        Q4Simd.q4_expert_gate_up_iq2xxs_q8(all, gate_offs, up_offs, 512u64, 2048u64, q8_r, qd_r, bs_r, mut moe_gate_all, mut moe_up_all)
-    }
-    let t_gu_ns: u64 = std.perf.now_ns() - t_gu0
-    ffn_exp_ns = ffn_exp_ns + t_gu_ns
-    Q4Simd.q4_prof_add(4u64, t_gu_ns)
-    let qd_h_all: [f32; 16] = [0.0f32; 16]
-    let q8_h_all: [i8; 4096] = [0i8; 4096]
-    let bsh_all: [i16; 256] = [0i16; 256]
-    for k in 0..8u64 {
-        let hid: [f32; 512] = [0.0f32; 512]
-        for i in 0..512u64 {
-            let gv: f32 = moe_gate_all[k * 512u64 + i]
-            let uv: f32 = moe_up_all[k * 512u64 + i]
-            hid[i] = bl.qwen4kern.silu(gv) * uv
-            moe_hid_all[k * 512u64 + i] = hid[i]
+    if gpu_experts_on() {
+        if il < 24u64 {
+            Q4Simd.q4_gpu_experts_iq1s_iq2xxs(all, gate_offs, up_offs, down_offs, q8_r, qd_r, bs_r, 512u64, 2048u64, 2048u64, 512u64, mut moe_down_all)
+        } else if il < 32u64 {
+            Q4Simd.q4_gpu_experts_iq1m_iq2xxs(all, gate_offs, up_offs, down_offs, q8_r, qd_r, bs_r, 512u64, 2048u64, 2048u64, 512u64, mut moe_down_all)
+        } else {
+            Q4Simd.q4_gpu_experts_iq2xxs_iq2xs(all, gate_offs, up_offs, down_offs, q8_r, qd_r, bs_r, 512u64, 2048u64, 2048u64, 512u64, mut moe_down_all)
         }
-        let qd_h: [f32; 2] = [0.0f32; 2]
-        let q8_h: [i8; 512] = [0i8; 512]
-        let bsh: [i16; 32] = [0i16; 32]
-        bl.qwen4kern.quant_q8_k(hid, 0u64, 512u64, mut qd_h, mut q8_h, mut bsh)
-        for i in 0..2u64 { qd_h_all[k * 2u64 + i] = qd_h[i] }
-        for i in 0..512u64 { q8_h_all[k * 512u64 + i] = q8_h[i] }
-        for i in 0..32u64 { bsh_all[k * 32u64 + i] = bsh[i] }
-    }
-    let t_dn0: u64 = std.perf.now_ns()
-    if il < 32u64 {
-        Q4Simd.q4_expert_down_iq2xxs_q8(all, down_offs, q8_h_all, qd_h_all, bsh_all, 2048u64, 512u64, mut moe_down_all)
+        let t_gu_ns: u64 = std.perf.now_ns() - t_gu0
+        ffn_exp_ns = ffn_exp_ns + t_gu_ns
+        Q4Simd.q4_prof_add(4u64, t_gu_ns)
     } else {
-        Q4Simd.q4_expert_down_iq2xs_q8(all, down_offs, q8_h_all, qd_h_all, bsh_all, 2048u64, 512u64, mut moe_down_all)
+        if il < 24u64 {
+            Q4Simd.q4_expert_gate_up_iq1s_q8(all, gate_offs, up_offs, 512u64, 2048u64, q8_r, qd_r, bs_r, mut moe_gate_all, mut moe_up_all)
+        } else if il < 32u64 {
+            Q4Simd.q4_expert_gate_up_iq1m_q8(all, gate_offs, up_offs, 512u64, 2048u64, q8_r, qd_r, bs_r, mut moe_gate_all, mut moe_up_all)
+        } else {
+            Q4Simd.q4_expert_gate_up_iq2xxs_q8(all, gate_offs, up_offs, 512u64, 2048u64, q8_r, qd_r, bs_r, mut moe_gate_all, mut moe_up_all)
+        }
+        let t_gu_ns: u64 = std.perf.now_ns() - t_gu0
+        ffn_exp_ns = ffn_exp_ns + t_gu_ns
+        Q4Simd.q4_prof_add(4u64, t_gu_ns)
+        let qd_h_all: [f32; 16] = [0.0f32; 16]
+        let q8_h_all: [i8; 4096] = [0i8; 4096]
+        let bsh_all: [i16; 256] = [0i16; 256]
+        for k in 0..8u64 {
+            let hid: [f32; 512] = [0.0f32; 512]
+            for i in 0..512u64 {
+                let gv: f32 = moe_gate_all[k * 512u64 + i]
+                let uv: f32 = moe_up_all[k * 512u64 + i]
+                hid[i] = bl.qwen4kern.silu(gv) * uv
+                moe_hid_all[k * 512u64 + i] = hid[i]
+            }
+            let qd_h: [f32; 2] = [0.0f32; 2]
+            let q8_h: [i8; 512] = [0i8; 512]
+            let bsh: [i16; 32] = [0i16; 32]
+            bl.qwen4kern.quant_q8_k(hid, 0u64, 512u64, mut qd_h, mut q8_h, mut bsh)
+            for i in 0..2u64 { qd_h_all[k * 2u64 + i] = qd_h[i] }
+            for i in 0..512u64 { q8_h_all[k * 512u64 + i] = q8_h[i] }
+            for i in 0..32u64 { bsh_all[k * 32u64 + i] = bsh[i] }
+        }
+        let t_dn0: u64 = std.perf.now_ns()
+        if il < 32u64 {
+            Q4Simd.q4_expert_down_iq2xxs_q8(all, down_offs, q8_h_all, qd_h_all, bsh_all, 2048u64, 512u64, mut moe_down_all)
+        } else {
+            Q4Simd.q4_expert_down_iq2xs_q8(all, down_offs, q8_h_all, qd_h_all, bsh_all, 2048u64, 512u64, mut moe_down_all)
+        }
+        let t_dn_ns: u64 = std.perf.now_ns() - t_dn0
+        ffn_exp_ns = ffn_exp_ns + t_dn_ns
+        Q4Simd.q4_prof_add(4u64, t_dn_ns)
     }
-    let t_dn_ns: u64 = std.perf.now_ns() - t_dn0
-    ffn_exp_ns = ffn_exp_ns + t_dn_ns
-    Q4Simd.q4_prof_add(4u64, t_dn_ns)
     for k in 0..8u64 {
         for i in 0..2048u64 {
             let dv: f32 = moe_down_all[k * 2048u64 + i]
@@ -1527,7 +1556,7 @@ fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u6
     }
 }
 
-fn process_layer(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, il: u64, pos: u64, curtok: u64, ctx1: u64, ctx2: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, dump: bool, dumpdir: str, sdir: str, tokstep: u64, mut ad: [f32; 40]) -> f32 needs { std.sys.Fs, Q4Simd } {
+fn process_layer(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, il: u64, pos: u64, curtok: u64, ctx1: u64, ctx2: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, dump: bool, dumpdir: str, sdir: str, tokstep: u64, mut ad: [f32; 40]) -> f32 needs { std.sys.Fs, std.sys.Env, Q4Simd } {
     if il == 1u64 {
         apply_ple(m, all, all2, ple_base, curtok, ctx1, ctx2, mut ple_hist, mut res, sdir)
     }
@@ -1564,7 +1593,7 @@ fn process_layer(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, il: u6
     0.0f32
 }
 
-fn run_token(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, row_bytes: u64, tok: u64, pos: u64, ctx1: u64, ctx2: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut logits: Vec<f32>, dump: bool, dumpdir: str, sdir: str, tokstep: u64, mut layer_diffs: [f32; 80], mut ad: [f32; 40]) needs { std.sys.Fs, Q4Simd } {
+fn run_token(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, row_bytes: u64, tok: u64, pos: u64, ctx1: u64, ctx2: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut logits: Vec<f32>, dump: bool, dumpdir: str, sdir: str, tokstep: u64, mut layer_diffs: [f32; 80], mut ad: [f32; 40]) needs { std.sys.Fs, std.sys.Env, Q4Simd } {
     let t_emb0: u64 = std.perf.now_ns()
     let emb: [f32; 2048] = [0.0f32; 2048]
     dequant_row_iq4nl(all, m.tabs[ti] + tok * row_bytes, 64u64, mut emb)
