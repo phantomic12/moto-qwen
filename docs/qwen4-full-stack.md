@@ -95,3 +95,58 @@ in both prompts.
   as touched expert pages stay resident.
 - Phone serving integration (server/pager, state persistence, multi-turn
   prompt handling, batching).
+
+## Phone chat end to end (Blood, no external tokenizer)
+
+Blood now serves a plain-text chat request on the phone. `qwen4_chat` runs a
+`SERVE` mode as a persistent child of a small static arm64 Go server
+(`qwen4-chat-server`); the Blood child reads the user turn from stdin, renders
+the model's own chat template, tokenizes it with the in-BM Blood tokenizer,
+runs prefill and greedy decode, and returns detokenized text plus timings over
+a length-prefixed stdout frame.
+
+- Template: read from GGUF metadata `tokenizer.chat_template` (11,373 bytes on
+the phone); the renderer extracts the system/user/assistant markers, reasoning
+off text, think tags, and end-of-turn stop text from that template. If the
+template is absent or not the expected Qwen form, Blood logs
+`chat_template: model template unreadable or not the expected Qwen form;
+falling back to Qwen text form` and uses the Qwen text form. The loaded log on
+the phone was `chat_template: loaded 11373 bytes from model`.
+- Tokenizer: the same phone path returns `prompt_tokens` 31 for `What is
+  2+2?` and 88 for the `tools/qwen4_prompt_long.txt` user turn, matching the
+  existing 31/31 and 88/88 tokenizer evidence (exact token-id checks are in
+  `docs/qwen4-in-blood.md` and `docs/qwen4-full-stack.md`). No external
+  tokenizer step is used.
+- Context: Blood `MAXSEQ` expanded from 256 to 4096; K is stored
+  position-major so the attention dot product over `d` is contiguous. Long
+  prompts use the same full-attention path; no QSA indexer path is present.
+- Server: `tools/qwen4-chat/` (`main.go`, `go.mod`, `start.sh`, `stop.sh`),
+  built with `GOOS=linux GOARCH=arm64 CGO_ENABLED=0`. One `POST /chat` with
+  `{"prompt": "...", "max_tokens": N}` returns JSON with `reply`, `tokens`,
+  `ms`, `first_token_ms`, `prompt_tokens`, `prefill_ms`, `encode_ms`,
+  `tokens_per_s`, and `prefill_tokens_per_s`; `GET /healthz` returns `ok`.
+- Phone install: binaries and scripts under `/data/local/tmp/qwen4chat/`;
+  start/stop with `/data/local/tmp/qwen4chat/start.sh` and `stop.sh` using
+  `/data/local/tmp/qwen4chat/qwen4-chat.pid` and port **8090** (verified free;
+  the existing llama-server-pager on 8080 and boot-ai-proxy on 8000 were left
+  running, PID 6777/6799). The server binds `0.0.0.0:8090`.
+
+Three real curl requests after the build was pushed and started (greedy,
+max_tokens as noted):
+
+| # | From | Prompt (tokens) | Reply | Tokens | ms | First token ms | Prefill ms | Curl wall s |
+|---|---|---|---|---:|---:|---:|---:|---:|
+| 1 | Phone `127.0.0.1:8090` | `What is 2+2?` (31) | `2+2 = 4` | 6 | 23910.871 | 19974.337 | 19899.308 | 23.978 |
+| 2 | Phone `127.0.0.1:8090` | `Say hello in one short sentence.` (31) | `Hello!` | 2 | 20210.777 | 19306.201 | 19276.107 | 20.250 |
+| 3 | PC `192.168.1.147:8090` (phone wlan0 LAN; hotspot path not reachable from PC) | 88-token sky prompt from `tools/qwen4_prompt_long.txt` (88) | `Sunlight is made of many colors. Air molecules scatter short blue wavelengths more than long red ones. That is why the` | 24 | 71562.633 | 57688.929 | 57615.571 | 71.681 |
+
+First-token latency includes template render, tokenize, buffer clear, and
+prompt prefill. Request 3's `encode_ms` was 73.357 and prefill throughput was
+1.527 prompt tokens/s; requests 1 and 2 had `encode_ms` 75.029 and 30.094 and
+prefill throughput 1.558 and 1.608 prompt tokens/s. `tokens_per_s` in the JSON
+is generated tokens over total Blood time (0.251, 0.099, 0.335). At the time
+of these runs the phone's current 8-token `qwen4_stack_batch2` BENCH (4T,
+expert cache off) measured 457.6 ms/token (earlier in the day the same binary
+measured 241.6 ms/token), so the chat runs track the phone's slower current
+state rather than the earlier 242 ms/token number; the existing pager was not
+stopped or changed.
