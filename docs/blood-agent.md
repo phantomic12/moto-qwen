@@ -371,3 +371,56 @@ per turn). Turn 8 at the end costs 85.87 s: prefill 69.58 s for 185 new tokens
 generated token). The slowest part of a turn at the end of this session is
 prompt prefill of the new tool tokens, not decode.
 
+## Prefill speedup (2026-12-24)
+
+Server measurements used `Q4_PROFILE=1` and `bench/prefill_bench.py --mode seq
+--words 461 --suffix-words 170,985`. The prompt had 489 fresh tokens, then a
+193-token suffix (prefix reuse at 489), then a 1,008-token suffix (prefix reuse
+at 682). All prefill calls took one batched GPU chunk (`mode=batch`,
+`gemm_total=413 gemm_gpu=413 gemm_cpu=0`). Each GPU call does three blocking
+writes, one kernel launch and one blocking readback, so a batch pays 413 GPU
+readbacks; GPU pipelining was not implemented. Weight-cache stats on the final
+build: 413 entries, 1,380 MB, 413 misses on the first batch, hits on later
+batches, 0 evictions.
+
+Changes in this commit:
+- Removed the `Q8_0 && B>=256` CPU fallback in `q4_gpu_gemm_f32`; all dense
+  prefill matrices now use the GPU path, and the weight cache default is 1,408
+  MB / 1,024 entries (fits the 413-matrix, 1,380 MB prefill set).
+- `prefill_attn_full` uses the streaming NEON `q4_kv_attn_full` for packed
+  q4_0 KV; `q4_kv_attn_full` now dequantises 16 values into registers and
+  applies all 8 shared query heads directly (K dot and V axpy) without the
+  float scratch buffers.
+- Prefill HC norm/gate/combine and recurrent attention state run in C NEON
+  helpers (`q4_prefill_hc_*`, `q4_prefill_recr_layer`).
+- Routed MoE prefill is grouped by expert in `q4_prefill_moe_layer`: tokens
+  are routed, q8_K-quantised once, grouped per expert, and each expert row
+  shares weight unpack and grid decode across up to 4 tokens. NEON dot loops
+  keep 32-bit lane accumulators (int16 overflows on the IQ2 grids, whose
+  values reach 43). Small tails use single-token dot rows.
+- `Q4_PREFILL_BATCH` default is 1,024, so a 1,000-token suffix fits in one
+  chunk (peak MemAvailable stayed above 1.8 GB).
+
+Prefill table (seconds, seconds per new token):
+
+| Case | Before | After | Speedup |
+|---|---:|---:|---:|
+| Fresh 489 tokens | 98.844 s (0.2021) | 72.075 s (0.1474) | 1.37x |
+| 193-token suffix | 63.828 s (0.3307) | 37.268 s (0.1931) | 1.71x |
+| 1,008-token suffix | 322.075 s (0.3195) | 137.854 s (0.1368) | 2.34x |
+
+The 0.15 s/new target is met for fresh 489 and 1,008 suffix tokens. The
+193-token suffix is 0.193 s/new and does not meet target; routed MoE CPU work
+is 20.0 s of its 37.3 s, and small expert groups give less weight reuse than
+large batches. Earlier 26.3 s / 15.7 s ffn readings came from an int16
+accumulation bug that overflowed IQ2 grids and produced bad text; those
+readings are discarded. Fixed 8-thread and 6-thread runs were slower than 4
+threads (fresh 93.2 s and 85.7 s), so the default stays at 4.
+
+Final phase breakdown, ms: fresh 489: emb 23, ple 1,722, hc 14,228,
+attn_recr 16,183, attn_full 6,631, ffn 32,869, head 349. Suffix 193: hc 6,007,
+attn_recr 6,815, attn_full 3,398, ffn 20,032. Suffix 1,008: hc 28,349,
+attn_recr 25,498, attn_full 19,497, ffn 61,509. Packed KV attention improved
+from 21.4 s to 19.5 s at the 1,008-token suffix. The next largest cost is
+routed MoE CPU prefill, followed by GPU dense gemms in HC and recurrent
+attention.

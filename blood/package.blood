@@ -36,6 +36,9 @@ Package {
             "q4_gpu_decode_f32",
             "q4_gpu_decode_sync",
             "q4_gpu_warmup",
+            "q4_gpu_gemm_total",
+            "q4_gpu_gemm_gpu_count",
+            "q4_gpu_gemm_cpu_count",
             "q4_kv_pack_q4_0",
             "q4_kv_unpack_q4_0",
             "q4_kv_dot_q4_0",
@@ -45,6 +48,17 @@ Package {
             "q4_kv_cache_store",
             "q4_kv_cache_init",
             "q4_kv_attn_full",
+            "q4_prefill_recr_layer",
+            "q4_prefill_hc_norm",
+            "q4_prefill_hc_gate",
+            "q4_prefill_hc_combine",
+            "q4_gpu_cache_entries",
+            "q4_gpu_cache_bytes",
+            "q4_gpu_cache_hits",
+            "q4_gpu_cache_misses",
+            "q4_gpu_cache_evictions",
+            "q4_parallel_rows_force",
+            "q4_prefill_moe_layer",
         ]
         common: Link {
             c_sources: ["src/qwen4_simd.c", "src/qwen4_accel.c", "src/qwen4_gpu.c", "src/q4_kv.c"]

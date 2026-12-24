@@ -1,0 +1,10 @@
+{
+  "kv": "q4_0",
+  "maxseq": 131072,
+  "binary": "/data/local/tmp/qwen4chat/bin/qwen4_stack_128k",
+  "prompt_tokens": 202,
+  "reply_tokens": 218,
+  "prefill_ms": 40288.265,
+  "total_ms": 252740.538,
+  "reply": "1. **Fix `test_parse_manifest`**: The manifest parser is reading the key as `\"ver\"` instead of `\"version\"`. Check the key-matching logic in `src/cache.blood` — likely a truncated string or typo in the key comparison.\n\n2. **Fix `test_evict_lru`**: Only 2 entries survive after insert when 3 are expected. The eviction logic is likely evicting too aggressively — check the capacity threshold or off-by-one in the eviction loop.\n\n3. **Fix `test_prefix_reuse`**: Reuse is returning `false` when it should be `true`. The LCP (longest common prefix) calculation or the reuse threshold check is likely wrong — verify the comparison logic that decides whether cached data can be reused.\n\n**Next step**: Start with step 1 (the manifest key). It's the simplest fix and may unblock other tests. Once you've corrected `\"ver\"` → `\"version\"`, re-run the tests to see if the other failures persist or if they share a root cause."
+}

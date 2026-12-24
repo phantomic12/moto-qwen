@@ -27,13 +27,13 @@ if [ -f "$PIDFILE" ]; then
 fi
 if [ ! -x "$BIN" ]; then echo "missing $BIN"; exit 1; fi
 if [ ! -x "$BLOOD" ]; then echo "missing $BLOOD"; exit 1; fi
-# Prefill default from the phone sweep (bench/prefill_sweep.csv): GPU TB=4, batch 512.
+# Prefill default: GPU TB=4, batch 1024 (one chunk for 1,000-token suffixes).
 # Context is set by the MAXSEQ build (qwen4_stack_128k = 131072); LLAMA_CTX is
 # exported for compatibility and matches it.
 export Q4_ACCEL="${Q4_ACCEL:-gpu}"
 export Q4_GPU_TB="${Q4_GPU_TB:-4}"
 export Q4_GPU_LWS="${Q4_GPU_LWS:-64}"
-export Q4_PREFILL_BATCH="${Q4_PREFILL_BATCH:-512}"
+export Q4_PREFILL_BATCH="${Q4_PREFILL_BATCH:-1024}"
 export Q4_KV="${Q4_KV-q4_0}"
 export LLAMA_CTX="${LLAMA_CTX:-131072}"
 cd "$DIR"

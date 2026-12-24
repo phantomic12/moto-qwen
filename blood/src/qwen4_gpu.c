@@ -169,6 +169,7 @@ typedef struct {
     uint64_t cache_bytes, cache_max_bytes;
     uint64_t use_clock;
     uint64_t calls, sync_calls;
+    uint64_t wcache_hits, wcache_misses, wcache_evictions;
     uint64_t traffic_bytes;
     double gpu_ns;
     uint64_t type_calls[4], type_bytes[4];
@@ -181,6 +182,15 @@ typedef struct {
 } GpuState;
 
 static GpuState g_gpu;
+static uint64_t g_gemm_total = 0, g_gemm_gpu = 0, g_gemm_cpu = 0;
+uint64_t q4_gpu_cache_entries(void) { return (uint64_t)g_gpu.cache_count; }
+uint64_t q4_gpu_cache_bytes(void) { return g_gpu.cache_bytes; }
+uint64_t q4_gpu_cache_hits(void) { return g_gpu.wcache_hits; }
+uint64_t q4_gpu_cache_misses(void) { return g_gpu.wcache_misses; }
+uint64_t q4_gpu_cache_evictions(void) { return g_gpu.wcache_evictions; }
+uint64_t q4_gpu_gemm_total(void) { return g_gemm_total; }
+uint64_t q4_gpu_gemm_gpu_count(void) { return g_gemm_gpu; }
+uint64_t q4_gpu_gemm_cpu_count(void) { return g_gemm_cpu; }
 
 static long gpu_memavail_kb(void);
 
@@ -320,9 +330,14 @@ static int gpu_init(void) {
     if (g_gpu.state != 0) return g_gpu.state == 1 ? 0 : -1;
     g_gpu.verify = gpu_env_is("Q4_ACCEL_VERIFY", "1");
     const char *cm = getenv("Q4_GPU_CACHE_MB");
-    long mb = cm && *cm ? atol(cm) : 1024;
+    long mb = cm && *cm ? atol(cm) : 1408;
     if (mb < 8) mb = 8;
     g_gpu.cache_max_bytes = (uint64_t)mb * 1024u * 1024u;
+    const char *ce = getenv("Q4_GPU_CACHE_ENTRIES");
+    int cap = ce && *ce ? atoi(ce) : 1024;
+    if (cap < 8) cap = 8;
+    if (cap > 4096) cap = 4096;
+    g_gpu.cache_cap = cap;
     if (gpu_load_cl() != 0) { g_gpu.state = -1; return -1; }
     cl_uint np = 0;
     if (g_gpu.cl.GetPlatformIDs(0, NULL, &np) != CL_SUCCESS || np == 0) {
@@ -453,7 +468,6 @@ static int gpu_init(void) {
         e = getenv("Q4_GPU_SKIP_MASK");
         g_gpu.skip_mask = e && *e ? (uint32_t)strtoul(e, NULL, 0) : 0u;
     }
-    g_gpu.cache_cap = 128;
     g_gpu.cache = (WCacheEntry *)calloc((size_t)g_gpu.cache_cap, sizeof(WCacheEntry));
     if (!g_gpu.cache) { g_gpu.state = -1; return -1; }
     if (!g_gpu.exit_installed) {
@@ -654,9 +668,11 @@ static cl_mem gpu_weight_buffer(const uint8_t *w, size_t wlen, uint64_t abs_off,
         WCacheEntry *e = &g_gpu.cache[i];
         if (e->abs_off == abs_off && e->type == type && e->rows == rows && e->cols == (uint32_t)cols) {
             e->last_use = ++g_gpu.use_clock;
+            g_gpu.wcache_hits++;
             return e->mem;
         }
     }
+    g_gpu.wcache_misses++;
     if (abs_off > (uint64_t)wlen || bytes > (uint64_t)wlen - abs_off) { *err_out = -1; return NULL; }
     if (bytes > g_gpu.cache_max_bytes) {
         // Do not cache a single oversized tensor; create a temporary buffer.
@@ -673,6 +689,7 @@ static cl_mem gpu_weight_buffer(const uint8_t *w, size_t wlen, uint64_t abs_off,
         WCacheEntry *e = &g_gpu.cache[old];
         g_gpu.cl.ReleaseMemObject(e->mem);
         g_gpu.cache_bytes -= e->bytes;
+        g_gpu.wcache_evictions++;
         g_gpu.cache[old] = g_gpu.cache[g_gpu.cache_count - 1];
         g_gpu.cache_count--;
     }
@@ -683,6 +700,7 @@ static cl_mem gpu_weight_buffer(const uint8_t *w, size_t wlen, uint64_t abs_off,
         WCacheEntry *e = &g_gpu.cache[old];
         g_gpu.cl.ReleaseMemObject(e->mem);
         g_gpu.cache_bytes -= e->bytes;
+        g_gpu.wcache_evictions++;
         g_gpu.cache[old] = g_gpu.cache[g_gpu.cache_count - 1];
         g_gpu.cache_count--;
     }
@@ -728,21 +746,25 @@ void q4_gpu_gemm_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
                      const float *x, size_t xlen, uint64_t B,
                      float *y, size_t ylen) {
     if (B == 0 || rows == 0 || cols == 0 || ylen < rows * B || xlen < cols * B) return;
+    g_gemm_total++;
     {
         uint32_t bit = type == T_Q4_K ? 1u : type == T_Q5_K ? 2u : type == T_Q8_0 ? 4u : 8u;
         if (!gpu_env_is("Q4_ACCEL", "gpu") || g_gpu.disabled || !gpu_supported(type) ||
-            (type == T_Q8_0 && B >= 256u) || (g_gpu.skip_mask & bit)) {
+            (g_gpu.skip_mask & bit)) {
+            g_gemm_cpu++;
             if (gpu_cpu_fallback(type, w, wlen, abs_off, rows, cols, x, B, y) != 0)
                 for (size_t i = 0; i < ylen; ++i) y[i] = 0.0f;
             return;
         }
     }
     if (g_gpu.state == 0 && gpu_init() != 0) {
+        g_gemm_cpu++;
         if (gpu_cpu_fallback(type, w, wlen, abs_off, rows, cols, x, B, y) != 0)
             for (size_t i = 0; i < ylen; ++i) y[i] = 0.0f;
         return;
     }
     if (g_gpu.state != 1) {
+        g_gemm_cpu++;
         if (gpu_cpu_fallback(type, w, wlen, abs_off, rows, cols, x, B, y) != 0)
             for (size_t i = 0; i < ylen; ++i) y[i] = 0.0f;
         return;
@@ -752,6 +774,7 @@ void q4_gpu_gemm_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
     int werr = 0;
     cl_mem wb = gpu_weight_buffer(w, wlen, abs_off, type, (uint32_t)rows, cols, bytes, &werr);
     if (!wb) {
+        g_gemm_cpu++;
         if (gpu_cpu_fallback(type, w, wlen, abs_off, rows, cols, x, B, y) != 0)
             for (size_t i = 0; i < ylen; ++i) y[i] = 0.0f;
         return;
@@ -878,6 +901,7 @@ void q4_gpu_gemm_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
                 (int)err, type, (unsigned long long)rows, (unsigned long long)cols, (unsigned long long)B);
         goto cpu_fallback;
     }
+    g_gemm_gpu++;
     g_gpu.calls++;
     g_gpu.traffic_bytes += bytes * B;
     g_gpu.gpu_ns += (t1 - t0);
@@ -905,6 +929,7 @@ void q4_gpu_gemm_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
     }
     return;
 cpu_fallback:
+    g_gemm_cpu++;
     if (gpu_cpu_fallback(type, w, wlen, abs_off, rows, cols, x, B, y) != 0)
         for (size_t i = 0; i < ylen; ++i) y[i] = 0.0f;
 }
