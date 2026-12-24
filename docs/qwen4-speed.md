@@ -206,10 +206,41 @@ podman run --rm --security-opt label=disable --userns=keep-id \
   sh -c "BLOOD_STD_STORE=/home/yoav/blood/dev-std-store /home/yoav/blood/blood-stage1 build bl.qwen4stack.main --target android-arm64 --release -o bin/qwen4_stack_android"
 ```
 
-Result: `bin/qwen4_stack_android`, 431,048 bytes, ELF64 AArch64 PIE,
-Android 28, NDK r27c. Disassembly contains NEON instructions (`smull`,
+Result: `bin/qwen4_stack_android`, 431,048 bytes initially and 431,176
+bytes after the parity fixes below, ELF64 AArch64 PIE, Android 28, NDK r27c. Disassembly contains NEON instructions (`smull`,
 `saddlv`, `fmla`). The parity and bandwidth harnesses were also built with
 NDK r27c (`aarch64-linux-android28-clang -O3 -pthread`):
 `q4_simd_check_neon_android` 48,704 bytes, `q4_simd_check_scalar_android`
 49,152 bytes, `q4_bw_check_android` 7,248 bytes. All binaries were pushed to
 `/data/local/tmp/q4android/` on the phone.
+
+## Phone step 2: kernel parity (NEON vs scalar C)
+
+Built `tools/q4_simd_check.c` for Android arm64 with NDK r27c, once with
+`-DQ4_SIMD_NEON` and once with `-DQ4_FORCE_SCALAR`, and ran both on the
+phone. Tolerances are the same as the PC run: quantized kernels exact,
+BF16/Q5_K within 1e-6, f32 within 2e-4 absolute.
+
+The first phone run failed Q8_0 (max abs diff 9.482). The NEON
+`q4_dot32_i8` added two int16 products before widening, so `-128 * -128`
+overflowed. Fixed by widening each product with `vpadalq_s16` into int32
+before adding. A stricter check then showed `nan` in the NEON f32/BF16 paths:
+they stored only one 4-lane vector into `tmp[8]` and read uninitialized
+`tmp[4..7]`; f32 also used a `+32u` byte offset where 4 floats need `+16u`,
+skipping half of each row. Fixed f32 to use `tmp[4]` and `+16u`, and BF16 to
+compute products with NEON and accumulate in double. Rebuilt and reran:
+
+| Kernel | Max abs diff (2048-column dots) | Tolerance | Result |
+|---|---:|---:|---|
+| f32 | 1.55e-5 | 2e-4 | PASS |
+| BF16 | 0 | 1e-6 | PASS |
+| Q8_0 | 0 | exact | PASS |
+| Q4_K | 0 | exact | PASS |
+| Q5_K | 0 | 1e-6 | PASS |
+| IQ1_S | 0 | exact | PASS |
+| IQ1_M | 0 | exact | PASS |
+| IQ2_XXS | 0 | exact | PASS |
+| IQ2_XS | 0 | exact | PASS |
+
+All nine kernel types PASS on the phone. Final `qwen4_stack_android` after
+these fixes is 431,176 bytes.

@@ -454,11 +454,11 @@ Q4_TARGET static float q4_dot_f32_row(const uint8_t *w, uint64_t row_off, uint64
     uint64_t i = 0;
     for (; i + 8u <= cols; i += 8u) {
         acc0 = vfmaq_f32(acc0, vld1q_f32((const float *)(w + row_off + 4u * i)), vld1q_f32(x + i));
-        acc1 = vfmaq_f32(acc1, vld1q_f32((const float *)(w + row_off + 4u * i + 32u)), vld1q_f32(x + i + 4u));
+        acc1 = vfmaq_f32(acc1, vld1q_f32((const float *)(w + row_off + 4u * i + 16u)), vld1q_f32(x + i + 4u));
     }
-    float tmp[8];
+    float tmp[4];
     vst1q_f32(tmp, vaddq_f32(acc0, acc1));
-    float sum = ((tmp[0] + tmp[4]) + (tmp[1] + tmp[5])) + ((tmp[2] + tmp[6]) + (tmp[3] + tmp[7]));
+    float sum = (tmp[0] + tmp[2]) + (tmp[1] + tmp[3]);
     for (; i < cols; ++i) sum += q4_f32_bits(q4_ld32(w + row_off + 4u * i)) * x[i];
     return sum;
 #else
@@ -514,7 +514,7 @@ Q4_TARGET static float q4_dot_bf16_row(const uint8_t *w, uint64_t row_off, uint6
     }
     return sum;
 #elif defined(Q4_USE_NEON)
-    float32x4_t acc0 = vdupq_n_f32(0.0f), acc1 = vdupq_n_f32(0.0f);
+    float64x2_t acc0 = vdupq_n_f64(0.0), acc1 = vdupq_n_f64(0.0);
     uint64_t i = 0;
     for (; i + 8u <= cols; i += 8u) {
         uint16x8_t wb = vld1q_u16((const uint16_t *)(w + row_off + 2u * i));
@@ -523,18 +523,22 @@ Q4_TARGET static float q4_dot_bf16_row(const uint8_t *w, uint64_t row_off, uint6
         uint32x4_t xlo = vshlq_n_u32(vmovl_u16(vget_low_u16(xb)), 16);
         uint32x4_t whi = vshlq_n_u32(vmovl_u16(vget_high_u16(wb)), 16);
         uint32x4_t xhi = vshlq_n_u32(vmovl_u16(vget_high_u16(xb)), 16);
-        acc0 = vfmaq_f32(acc0, vreinterpretq_f32_u32(wlo), vreinterpretq_f32_u32(xlo));
-        acc1 = vfmaq_f32(acc1, vreinterpretq_f32_u32(whi), vreinterpretq_f32_u32(xhi));
+        float32x4_t p0 = vmulq_f32(vreinterpretq_f32_u32(wlo), vreinterpretq_f32_u32(xlo));
+        float32x4_t p1 = vmulq_f32(vreinterpretq_f32_u32(whi), vreinterpretq_f32_u32(xhi));
+        acc0 = vaddq_f64(acc0, vcvt_f64_f32(vget_low_f32(p0)));
+        acc1 = vaddq_f64(acc1, vcvt_f64_f32(vget_high_f32(p0)));
+        acc0 = vaddq_f64(acc0, vcvt_f64_f32(vget_low_f32(p1)));
+        acc1 = vaddq_f64(acc1, vcvt_f64_f32(vget_high_f32(p1)));
     }
-    float tmp[8];
-    vst1q_f32(tmp, vaddq_f32(acc0, acc1));
-    float sum = (tmp[0] + tmp[4]) + (tmp[1] + tmp[5]) + (tmp[2] + tmp[6]) + (tmp[3] + tmp[7]);
+    double tmpd[2];
+    vst1q_f64(tmpd, vaddq_f64(acc0, acc1));
+    double sumd = tmpd[0] + tmpd[1];
     for (; i < cols; ++i) {
         float wf = q4_f32_bits((uint32_t)q4_ld16(w + row_off + 2u * i) << 16);
         float xf = q4_f32_bits((uint32_t)x[i] << 16);
-        sum += wf * xf;
+        sumd += (double)(wf * xf);
     }
-    return sum;
+    return (float)sumd;
 #else
     return q4_dot_bf16_scalar(w, row_off, cols, x);
 #endif
