@@ -657,6 +657,40 @@ Largest context on this phone: **q4_0 KV 131072 tokens** (largest tested, above
 1 GB free; 720 MiB KV), **f32 KV 32768 tokens** (largest f32 measured; 1280 MiB
 KV).
 
+## Starting the 128k server (2026-12-24)
+
+`tools/qwen4-chat/start.sh` now starts `qwen4_stack_128k` (MAXSEQ=131072) as
+the real chat path with:
+
+```
+Q4_ACCEL=gpu Q4_GPU_TB=4 Q4_GPU_LWS=64 Q4_PREFILL_BATCH=512
+Q4_KV=q4_0 LLAMA_CTX=131072
+```
+
+The script points `-blood` at `/data/local/tmp/qwen4chat/bin/qwen4_stack_128k`
+(context comes from the MAXSEQ build; `LLAMA_CTX` is exported to match). On the
+phone:
+
+```
+sh /data/local/tmp/qwen4chat/stop.sh
+sh /data/local/tmp/qwen4chat/start.sh
+```
+
+Confirm the log `/data/local/tmp/qwen4chat/qwen4-chat.log` shows
+`qwen4_stack SERVE ready maxseq=131072`. For HTTP from the PC use
+`adb forward tcp:18090 tcp:8090` and `http://127.0.0.1:18090/chat`.
+
+Fallback to the previous f32 16k path (MAXSEQ=16384, CPU exact):
+
+```
+QWEN4_CHAT_BLOOD=/data/local/tmp/qwen4chat/bin/qwen4_stack_16k \
+  Q4_KV= Q4_ACCEL=off Q4_PREFILL_BATCH=128 \
+  sh /data/local/tmp/qwen4chat/start.sh
+```
+
+The 8-turn HTTP agent session on the 128k path (`bench/agent_http.py`) is in
+`docs/blood-agent.md`.
+
 Fixes found during these measurements: Blood passes a slice (`[f32]`) to C as
 pointer plus length, so the q4_kv cache C functions take that length argument
 (same as the GPU functions); without it `Q4_KV=q4_0` crashed with SIGSEGV.

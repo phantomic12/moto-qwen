@@ -177,6 +177,44 @@ MAXSEQ binaries no longer overrun.
 The older notes in this file that say q4_0 KV is not implemented or that the
 ceilings/8k quality are unknown are superseded by this section.
 
+## 128k HTTP agent session (2026-12-24)
+
+The real chat path (`tools/qwen4-chat/start.sh`) now runs `qwen4_stack_128k`
+(MAXSEQ=131072) with `Q4_KV=q4_0`, `LLAMA_CTX=131072` and the sweep GPU
+defaults (`Q4_ACCEL=gpu Q4_GPU_TB=4 Q4_GPU_LWS=64 Q4_PREFILL_BATCH=512`).
+The 16k f32 start is kept as a documented fallback in the script and in
+`docs/qwen4-speed.md`.
+
+One growing session was run over HTTP `/chat` (port 8090, one child process)
+with `bench/agent_http.py`, 8 turns, max 24 reply tokens; each turn added a
+user or tool message `role=tool` to the same raw conversation, and every reply
+was a real tool call (`<tool_call> <function=add> ...`). Prefix reuse held on
+turns 2-8 with no crash, OOM kill or break; min MemAvailable stayed 2340-2459
+MiB.
+
+| Turn | Added | Prompt tok | Reused | New | Prefill s | Decode s | Total s | Min free MiB |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | user | 108 | 0 | 108 | 47.47 | 29.16 | 76.73 | 2459 |
+| 2 | tool | 316 | 131 | 185 | 59.39 | 29.65 | 89.24 | 2368 |
+| 3 | user | 376 | 339 | 37 | 25.86 | 30.72 | 56.83 | 2402 |
+| 4 | tool | 584 | 399 | 185 | 62.47 | 31.96 | 94.80 | 2350 |
+| 5 | user | 644 | 607 | 37 | 25.38 | 32.03 | 57.79 | 2406 |
+| 6 | tool | 852 | 667 | 185 | 65.13 | 32.56 | 98.19 | 2340 |
+| 7 | user | 912 | 875 | 37 | 26.67 | 32.76 | 59.95 | 2404 |
+| 8 | tool | 1120 | 935 | 185 | 71.14 | 33.54 | 105.32 | 2350 |
+
+Running total: 638.85 s for 8 turns (about 79.9 s per turn); sum of prefill
+383.5 s and decode 252.4 s. Turn 8 at the end costs 105.3 s (prefill 71.1 s for
+185 new tokens = 0.384 s per new prompt token, decode 33.5 s for 24 tokens =
+1.40 s per generated token). Tool turns cost 89.2 s early and 105.3 s at the
+end; user turns 56.8-60.0 s. New-token prefill rate fell only slightly with
+context (turn 2 0.321 s/token, turn 8 0.384 s/token). Decode per token rose
+from 1.21 s (turn 1) to 1.40 s (turn 8) as the q4_0 attention loop scans more
+cached positions; with a 300-token reply that decode cost would dominate a
+turn at the end (about 7 min vs about 1.2 min prefill for 185 new tokens).
+The slowest part of a turn at the end of this session is generated-token
+decode, not prompt prefill.
+
 ## Turn cost (measured, 2026-12-24)
 
 - Generated token: 457.46 ms per token (CPU off, interleaved mean, earlier
