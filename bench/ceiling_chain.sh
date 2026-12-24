@@ -9,6 +9,8 @@
 # BLOOD_BIN_16384 override them.
 # Usage: bench/ceiling_chain.sh [SWEEP_PID] [OUT_CSV]
 set -u
+# Keep /data/... phone paths intact through Windows timeout.exe.
+export MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL='*'
 cd "$(dirname "$0")/.."
 SWEEP_PID="${1:-42900}"
 OUT="${2:-bench/ceiling.csv}"

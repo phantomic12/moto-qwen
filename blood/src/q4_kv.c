@@ -108,6 +108,6 @@ void q4_kv_axpy_q4_0(float p, const uint8_t *src, float *acc, size_t n) {
 static uint8_t *g_kq=NULL,*g_vq=NULL; static uint64_t g_maxseq=0;
 void q4_kv_cache_init(uint64_t nslots,uint64_t maxseq){size_t nb=(size_t)nslots*2u*256u/32u;g_maxseq=maxseq;g_kq=(uint8_t*)calloc(nb*(size_t)maxseq*18u,1);g_vq=(uint8_t*)calloc(nb*(size_t)maxseq*18u,1);}
 static size_t po(uint64_t slot,uint64_t kvh,uint64_t pos,uint64_t nb){return (((size_t)(slot*2u+kvh)*(size_t)g_maxseq+(size_t)pos)*(size_t)nb)*18u;}
-void q4_kv_cache_store(int is_v,uint64_t slot,uint64_t kvh,uint64_t pos,const float *src,uint64_t off,uint64_t n){uint8_t *b=(is_v?g_vq:g_kq);if(b)q4_kv_pack_q4_0(src+off,b+po(slot,kvh,pos,n/32u),n);}
-float q4_kv_cache_dot_k(uint64_t slot,uint64_t kvh,uint64_t pos,const float *q,uint64_t off,uint64_t n){if(!g_kq)return 0.0f;return q4_kv_dot_q4_0(q+off,g_kq+po(slot,kvh,pos,n/32u),n);}
-void q4_kv_cache_axpy_v(uint64_t slot,uint64_t kvh,uint64_t pos,float p,float *acc,uint64_t off,uint64_t n){if(!g_vq)return;q4_kv_axpy_q4_0(p,g_vq+po(slot,kvh,pos,n/32u),acc+off,n);}
+void q4_kv_cache_store(int is_v,uint64_t slot,uint64_t kvh,uint64_t pos,const float *src,size_t srclen,uint64_t off,uint64_t n){(void)srclen;uint8_t *b=(is_v?g_vq:g_kq);if(b)q4_kv_pack_q4_0(src+off,b+po(slot,kvh,pos,n/32u),n);}
+float q4_kv_cache_dot_k(uint64_t slot,uint64_t kvh,uint64_t pos,const float *q,size_t qlen,uint64_t off,uint64_t n){(void)qlen;if(!g_kq)return 0.0f;return q4_kv_dot_q4_0(q+off,g_kq+po(slot,kvh,pos,n/32u),n);}
+void q4_kv_cache_axpy_v(uint64_t slot,uint64_t kvh,uint64_t pos,float p,float *acc,size_t acclen,uint64_t off,uint64_t n){(void)acclen;if(!g_vq)return;q4_kv_axpy_q4_0(p,g_vq+po(slot,kvh,pos,n/32u),acc+off,n);}

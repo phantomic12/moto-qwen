@@ -11,7 +11,7 @@ run_one() {
   while [ "$i" -le "$rounds" ]; do
     echo "$(ts) START $name round $i"
     Q4_EXTRA="$extra" python bench/agent_session.py --rounds 1 --targets 300,600 2>&1 | \
-      awk -F, -v n="$name" -v r="$i" 'NR==3 {gsub(/\r/,"",$5); print n","r","$2","$3","$4","$5}'
+      awk -F, -v n="$name" -v r="$i" 'NR==3 {gsub(/\r/,"",$5); print n","r","$2","$3","$4","$5}' >> "$out"
     rc=$?
     if [ "$rc" -ne 0 ]; then
       echo "$(ts) ERROR $name round $i rc=$rc"

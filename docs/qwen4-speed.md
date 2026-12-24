@@ -590,6 +590,57 @@ The background 2,500-token 5-turn session is started with
 No q4_0 KV is implemented, so no q4_0 context ceiling or 8k quality test was
 measured. f32 MAXSEQ remains 4096, and its 1.5 GB ceiling was not measured.
 
+## Context ceiling and q4_0 KV on the phone (2026-12-24)
+
+Method (`bench/ceiling_probe.sh`): start the binary built for MAXSEQ with
+direct `SERVE` (this allocates the whole KV cache), send a ~228-token prompt,
+sample MemAvailable and RSS during and after the run. Flags: server default
+`Q4_THREADS=4 Q4_EXPERT_CACHE=0 Q4_ACCEL=gpu Q4_GPU_TB=4 Q4_GPU_LWS=64
+Q4_PREFILL_BATCH=512`, plus `Q4_KV=q4_0` for the q4_0 rows. KV allocation is
+K+V: f32 `2*10*2*256*seq*4` bytes, q4_0 `2*10*2*seq*8*18` bytes. Phone has
+7.13 GiB RAM (~7,480 MB total).
+
+| MAXSEQ | KV format | Allocated KV (MiB) | Min MemAvailable (MiB) | Above 1.5 GB | Completed |
+|---:|---|---:|---:|:---:|:---:|
+| 4096 | f32 | 160.0 | 2219 | yes | yes |
+| 4096 | q4_0 | 22.5 | 2274 | yes | yes |
+| 8192 | f32 | 320.0 | 2224 | yes | yes |
+| 8192 | q4_0 | 45.0 | 2242 | yes | yes |
+| 16384 | f32 | 640.0 | 2252 | yes | yes |
+| 16384 | q4_0 | 90.0 | 2261 | yes | yes |
+
+All six settings finished with the binary reporting the requested MAXSEQ.
+The ~1,500-token fill test (warm ~1,100-token prefix, then one more prompt
+with prefix reuse) on the largest tested size:
+
+| MAXSEQ | KV format | Prefix prompt tokens | Total prompt tokens | Prefill ms | Total ms | Prefix reuse | Min MemAvailable (MiB) | Completed |
+|---:|---|---:|---:|---:|---:|:---:|---:|:---:|
+| 16384 | f32 | 1133 | 1540 | 140211.7 | 156961.8 | yes | 1928 | yes |
+| 16384 | q4_0 | 1133 | 1540 | 134441.1 | 146944.5 | yes | 2061 | yes |
+
+The second prompt adds 407 new tokens (1540 - 1133) and reuses the warm
+prefix. Both fills completed at 16384. q4_0 prefill was 5.8 s faster and
+peak free memory 133 MiB higher than f32 on the fill.
+
+Largest context on this phone: **16384 tokens for f32 KV and 16384 tokens for
+q4_0 KV** (the largest size tested; both left about 2.2 GB MemAvailable after
+the full KV allocation). q4_0 KV uses 90 MiB at 16384 vs 640 MiB for f32.
+
+Fixes found during these measurements: Blood passes a slice (`[f32]`) to C as
+pointer plus length, so the q4_kv cache C functions take that length argument
+(same as the GPU functions); without it `Q4_KV=q4_0` crashed with SIGSEGV.
+The attention scratch arrays `raw_kq`, `prob_all` and `scores` were fixed at
+4096/65536 and overran for MAXSEQ 8192/16384; they are now sized for 16384.
+The 8k and 16k binaries were rebuilt and the probes rerun.
+
+8k quality check (`bench/quality_8k.py`, `qwen4_stack_8k`, prompt
+`tools/qwen4_agent_quality_prompt.txt`, max 300 tokens): f32 control gave 237
+reply tokens (prefill 51.0 s, total 207.4 s); `Q4_KV=q4_0` gave 226 reply
+tokens (prefill 62.5 s, total 234.0 s). Both replies were sane and gave the
+same three fixes and the same next step; q4_0 changed wording only. The answer
+text is in `bench/quality_8k_f32.json` and `bench/quality_8k_q4_0.json`.
+q4_0 KV stays opt-in and the default stays f32.
+
 ## Partial follow-up (2026-12-24 03:24)
 
 The 2,500-token session is still running (`bench/agent_2500.log`, one round,

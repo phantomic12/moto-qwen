@@ -23,6 +23,8 @@ if [ -f "$PIDFILE" ]; then
 fi
 if [ ! -x "$BIN" ]; then echo "missing $BIN"; exit 1; fi
 if [ ! -x "$BLOOD" ]; then echo "missing $BLOOD"; exit 1; fi
+# Prefill default from the phone sweep (bench/prefill_sweep.csv): GPU TB=4, batch 512.
+export Q4_ACCEL=gpu Q4_GPU_TB=4 Q4_GPU_LWS=64 Q4_PREFILL_BATCH=512
 cd "$DIR"
 nohup "$BIN" -listen "$LISTEN" -blood "$BLOOD" -shard1 "$M1" -shard2 "$M2" >"$LOG" 2>&1 </dev/null &
 pid=$!

@@ -671,10 +671,10 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
     }
     let gated: [f32; 4096] = [0.0f32; 4096]
     let attn_pre: [f32; 4096] = [0.0f32; 4096]
-    let raw_kq: [f32; 65536u64] = [0.0f32; 65536u64]
-    let prob_all: [f32; 65536u64] = [0.0f32; 65536u64]
+    let raw_kq: [f32; 262144u64] = [0.0f32; 262144u64]
+    let prob_all: [f32; 262144u64] = [0.0f32; 262144u64]
     let denom: [f32; 16] = [0.0f32; 16]
-    let scores: [f32; 4096u64] = [0.0f32; 4096u64]
+    let scores: [f32; 16384u64] = [0.0f32; 16384u64]
     for h in 0..16u64 {
         let kvh: u64 = h / 8u64
         let mx: f32 = -1e30f32
@@ -1335,7 +1335,7 @@ fn prefill_attn_full(m: bl.model.Model, all: [u8], il: u64, slot: u64, start: u6
             }
         }
         let gated: [f32; 4096] = [0.0f32; 4096]
-        let scores: [f32; 4096u64] = [0.0f32; 4096u64]
+        let scores: [f32; 16384u64] = [0.0f32; 16384u64]
         for h in 0..16u64 {
             let kvh: u64 = h / 8u64
             let mx: f32 = -1e30f32

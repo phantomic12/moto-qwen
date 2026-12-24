@@ -99,6 +99,67 @@ The android-arm64 Blood build passed. A Fedora f32-vs-q4_0 end-to-end compare
 on a 100-token prompt was not run in this turn. `bench/prefill_sweep.csv` had
 1 line at the end of this turn.
 
+## Prefix prefill sweep and default (2026-12-24)
+
+`bench/prefill_sweep.sh` ran six settings, three rounds each, on the same
+2-turn prompt (turn 2 = 489 new suffix tokens, 525-token prompt). Prefill ms and
+new-token rate (489 tokens, rounds 2 and 3 only):
+
+| Setting | Round 2 prefill ms | Round 3 prefill ms | Tokens/s (rounds 2-3) | Spread |
+|---|---:|---:|---:|---:|
+| CPU batch 128 | 184826.3 | 186337.6 | 2.635 | 0.021 |
+| CPU batch 256 | 177242.3 | 176712.6 | 2.763 | 0.008 |
+| CPU batch 512 | 161185.3 | 160541.8 | 3.040 | 0.012 |
+| GPU TB=4 batch 128 | 180695.3 | 177540.5 | 2.730 | 0.048 |
+| GPU TB=4 batch 256 | 149999.1 | 150027.0 | 3.260 | 0.001 |
+| GPU TB=4 batch 512 | 128488.8 | 127992.6 | **3.813** | 0.015 |
+
+Round 1 is left out (cold page cache; e.g. GPU batch 512 round 1 was
+127110.7 ms). Best setting: **GPU TB=4, batch 512** (3.8 tokens/s, about
+262 ms per new prompt token, 1.45x the CPU batch 128 rate). It is now the
+default in `tools/qwen4-chat/start.sh` with the flag
+`Q4_ACCEL=gpu Q4_GPU_TB=4 Q4_GPU_LWS=64 Q4_PREFILL_BATCH=512`. The KV format
+default stays f32 (`Q4_KV` unset).
+
+Bug fix in the q4_0 KV path: Blood passes a slice (`[f32]`) to C as pointer plus
+length, so the q4_kv cache C functions now take that length argument (same
+pattern as the GPU C functions). Before the fix, `Q4_KV=q4_0` crashed with
+SIGSEGV on the first request. The three MAXSEQ binaries were rebuilt with the
+fix.
+
+## Context ceiling, fill test and 8k quality check (2026-12-24)
+
+Ceiling rows (`bench/ceiling.csv`, full table and method in
+`docs/qwen4-speed.md`): 4096, 8192 and 16384 all completed for f32 and q4_0
+with the binary reporting the requested MAXSEQ. Min MemAvailable was
+2219-2274 MiB (f32) and 2242-2274 MiB (q4_0), all above 1.5 GB. Allocated KV
+at 16384: 640.0 MiB f32, 90.0 MiB q4_0. Largest context on this phone:
+**16384 tokens for both formats** (largest size tested).
+
+The ~1,500-token fill test at 16384 (`bench/ceiling_fill.csv`) passed for both
+formats with prefix reuse: f32 1133 -> 1540 prompt tokens, prefill 140,211.7 ms,
+total 156,961.8 ms, 1928 MiB free; q4_0 1133 -> 1540 tokens, prefill
+134,441.1 ms, total 146,944.5 ms, 2061 MiB free.
+
+8k quality check (`bench/quality_8k.py`, `qwen4_stack_8k`, prompt
+`tools/qwen4_agent_quality_prompt.txt`, max 300 tokens, 202 prompt tokens,
+f32 control vs `Q4_KV=q4_0`): f32 gave 237 tokens (prefill 51.0 s, total
+207.4 s); q4_0 gave 226 tokens (prefill 62.5 s, total 234.0 s). Both replies
+were sane and named the same three fixes (`test_parse_manifest` key `ver` vs
+`version`, `test_evict_lru` evicting too early, `test_prefix_reuse` LCP
+120 < cached 128) and the same next step (fix the manifest key first). q4_0
+changed wording only, not the answers. q4_0 KV stays opt-in (`Q4_KV=q4_0`);
+the default stays f32.
+
+Fixes: the q4_kv cache C functions now take the slice length argument that
+Blood passes after a slice pointer; before this `Q4_KV=q4_0` crashed with
+SIGSEGV. Attention scratch arrays (`raw_kq`, `prob_all`, `scores`) are now
+sized for 16384 instead of 4096/65536, so the MAXSEQ 8192/16384 binaries no
+longer crash. All three binaries were rebuilt and the probes rerun.
+
+The older notes in this file that say q4_0 KV is not implemented or that the
+ceilings/8k quality are unknown are superseded by this section.
+
 ## Turn cost (measured, 2026-12-24)
 
 - Generated token: 457.46 ms per token (CPU off, interleaved mean, earlier
