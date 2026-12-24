@@ -2071,6 +2071,80 @@ fn parse_tool_call_json(reply: [u8]) -> Vec<u8> {
     out
 }
 
+
+fn render_messages(m: bl.model.Model, all: [u8], tools: [u8], roles: [u8], lens: [u64], contents: [u8]) -> (Vec<u8>, Vec<u8>, bool) {
+    let off: u64 = bl.model.num(m, bl.model.N_CHAT_OFF)
+    let len: u64 = bl.model.num(m, bl.model.N_CHAT_LEN)
+    if len > 0u64 && off + len <= all.len() {
+        let tmpl: [u8] = all[off..off + len]
+        let l_sys: Vec<u8> = tmpl_get(tmpl, "<|im_start|>system", true)
+        let l_asst: Vec<u8> = tmpl_get(tmpl, "<|im_start|>assistant", true)
+        let l_start: Vec<u8> = tmpl_get(tmpl, "<|im_start|>", false)
+        let l_end: Vec<u8> = tmpl_get(tmpl, "<|im_end|>", true)
+        let l_etok: Vec<u8> = tmpl_get(tmpl, "<|im_end|>", false)
+        let l_user: Vec<u8> = tmpl_get(tmpl, "user", false)
+        let l_tool: Vec<u8> = tmpl_get(tmpl, "tool", false)
+        let l_nl: Vec<u8> = tmpl_get(tmpl, "", true)
+        let l_reason: Vec<u8> = tmpl_get(tmpl, "Reasoning effort is set to ", false)
+        let l_off: Vec<u8> = tmpl_get(tmpl, "off", false)
+        let l_dot: Vec<u8> = tmpl_get(tmpl, ".", false)
+        let l_to: Vec<u8> = tmpl_tag(tmpl, false)
+        let l_tc: Vec<u8> = tmpl_tag(tmpl, true)
+        let ok: bool = l_sys.len() > 0u64 && l_asst.len() > 0u64 && l_start.len() > 0u64
+            && l_end.len() > 0u64 && l_etok.len() > 0u64 && l_user.len() > 0u64
+            && l_tool.len() > 0u64 && l_nl.len() > 0u64 && l_reason.len() > 0u64
+            && l_off.len() > 0u64 && l_dot.len() > 0u64 && l_to.len() > 0u64 && l_tc.len() > 0u64
+        if ok {
+            let out: Vec<u8> = Vec.with_capacity<u8>(contents.len + 2048u64)
+            push_bytes(mut out, l_sys.view_of())
+            push_bytes(mut out, l_reason.view_of())
+            push_bytes(mut out, l_off.view_of())
+            push_bytes(mut out, l_dot.view_of())
+            if tools.len() > 0u64 {
+                push_str_bytes(mut out, "\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n")
+                push_bytes(mut out, tools)
+                push_str_bytes(mut out, "\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call>")
+            }
+            push_bytes(mut out, l_end.view_of())
+            let coff: u64 = 0u64
+            for mi in 0..roles.len() {
+                let clen: u64 = lens[mi]
+                let cv: [u8] = contents[coff..coff + clen]
+                let role: u8 = roles[mi]
+                if role == 115u8 {
+                } else if role == 117u8 {
+                    push_bytes(mut out, l_start.view_of())
+                    push_bytes(mut out, l_user.view_of())
+                    push_bytes(mut out, l_nl.view_of())
+                    push_bytes(mut out, cv)
+                    push_bytes(mut out, l_end.view_of())
+                } else if role == 97u8 {
+                    push_bytes(mut out, l_asst.view_of())
+                    push_bytes(mut out, l_to.view_of())
+                    push_bytes(mut out, l_tc.view_of())
+                    push_bytes(mut out, l_nl.view_of())
+                    push_bytes(mut out, cv)
+                    push_bytes(mut out, l_end.view_of())
+                } else if role == 116u8 {
+                    push_bytes(mut out, l_start.view_of())
+                    push_bytes(mut out, l_tool.view_of())
+                    push_bytes(mut out, l_nl.view_of())
+                    push_bytes(mut out, cv)
+                    push_bytes(mut out, l_nl.view_of())
+                    push_bytes(mut out, l_end.view_of())
+                }
+                coff += clen
+            }
+            push_bytes(mut out, l_asst.view_of())
+            push_bytes(mut out, l_to.view_of())
+            push_bytes(mut out, l_tc.view_of())
+            push_bytes(mut out, l_nl.view_of())
+            return (out, l_etok, true)
+        }
+    }
+    return render_chat(m, all, contents, tools)
+}
+
 fn serve_loop(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, row_bytes: u64, t: bl.qwen4read.Tok, nv: u64, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut res: Vec<f32>, mut logits: Vec<f32>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, Q4Simd } {
     let eos: u64 = 248044u64
     let ldummy: [f32; 80] = [0.0f32; 80]
@@ -2085,6 +2159,7 @@ fn serve_loop(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, 
         let max_tokens: u64 = if nums.len() > 0u64 { nums[0] } else { 0u64 }
         let prompt_len: u64 = if nums.len() > 1u64 { nums[1] } else { 0u64 }
         let tools_len: u64 = if nums.len() > 2u64 { nums[2] } else { 0u64 }
+        let nmsgs: u64 = if nums.len() > 3u64 { nums[3] } else { 0u64 }
         let prompt: Vec<u8> = Vec.with_capacity<u8>(prompt_len)
         let chunk: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
         while prompt.len() < prompt_len {
@@ -2112,8 +2187,32 @@ fn serve_loop(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, 
             send_stdout(out.view_of())
             return 1u8
         }
+        let mroles: Vec<u8> = Vec.with_capacity<u8>(nmsgs)
+        let mlens: Vec<u64> = Vec.with_capacity<u64>(nmsgs)
+        let mcontents: Vec<u8> = Vec.with_capacity<u8>(4096u64)
+        for mi in 0..nmsgs {
+            let ml: Vec<u8> = read_stdin_line()
+            if ml.len() == 0u64 { return 1u8 }
+            let mn: Vec<u64> = parse_ints(ml.view_of())
+            let clen: u64 = if mn.len() > 0u64 { mn[0] } else { 0u64 }
+            let role: u8 = ml[0]
+            let got: u64 = 0u64
+            while got < clen {
+                chunk.clear()
+                let rem: u64 = clen - got
+                let want: u64 = if rem > 4096u64 { 4096u64 } else { rem }
+                let n: u64 = try { std.sys.Stdio.read_in_max(mut chunk, want)? } catch { std.sys.IoError { .. } => 0u64 }
+                if n == 0u64 { break }
+                let cv2: [u8] = chunk.view_of()
+                for i in 0..n { mcontents.push(cv2[i]) }
+                got += n
+            }
+            if got != clen { return 1u8 }
+            mroles.push(role)
+            mlens.push(clen)
+        }
         let t0: u64 = std.perf.now_ns()
-        let (full, stop_text, used_tmpl) = render_chat(m, all, prompt.view_of(), tools.view_of())
+        let (full, stop_text, used_tmpl) = if nmsgs > 0u64 { render_messages(m, all, tools.view_of(), mroles.view_of(), mlens.view_of(), mcontents.view_of()) } else { render_chat(m, all, prompt.view_of(), tools.view_of()) }
         if !used_tmpl {
             std.sys.Stdio.eprintln("chat_template: model template unreadable or not the expected Qwen form; falling back to Qwen text form")
         }

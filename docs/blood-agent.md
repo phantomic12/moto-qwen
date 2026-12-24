@@ -34,3 +34,21 @@ session not measured; 3-round spread not measured). Prefix prefill dropped from
 - Tool-call format: model emitted JSON array instead of template XML; parser
   accepts both. Tool history reuse needs matching rendered prefixes.
 - CPU off remains default; pager 8080, proxy 8000, chat 8090, boot untouched.
+
+## Update: server-rendered messages and tools (2026-12-24)
+
+Request protocol: `max_tokens prompt_len tools_len nmsgs`; if `nmsgs > 0`, read
+`nmsgs` records `<role> <len>
+<bytes>` and let `render_messages` apply the
+model chat template and tool section. Client history then has the same token
+stream as the server's first prompt, so prefix reuse works for tool loops.
+
+Tool loop after the change: call 98.2 s, answer 19.6 s, loop 117.8 s (before:
+199.7 s). Second request prefill 17.7 s (before 107.7 s).
+
+Suffix prefill stays on the batched path; 489 new tokens measured at 382 ms
+per token, above the <300 ms target. GPU suffix was not tested. q4_0 KV, the
+f32/q4_0 context ceilings and the 8k quality test were not implemented or
+measured. The 2,500-token session was started as a background job with log
+`bench/agent_2500.log`; the result is not in this report. One round only.
+

@@ -28,9 +28,15 @@ class Serve:
             c = self.p.stderr.read(1)
             if not c: break
             self.err.append(c)
-    def request(self, prompt, max_tokens=4, tools=b""):
+    def request(self, prompt="", max_tokens=4, tools=b"", msgs=None):
         b = prompt.encode()
-        self.p.stdin.write(f"{max_tokens} {len(b)} {len(tools)}\n".encode() + b + tools)
+        hdr = f"{max_tokens} {len(b)} {len(tools)} {0 if msgs is None else len(msgs)}\n".encode()
+        payload = b + tools
+        if msgs:
+            for role, text in msgs:
+                tb = text.encode()
+                payload += f"{role[0]} {len(tb)}\n".encode() + tb
+        self.p.stdin.write(hdr + payload)
         self.p.stdin.flush()
         hdr = b""
         while not hdr.endswith(b"\n"):
@@ -59,28 +65,32 @@ def build_turn(history, turn, target_tokens, prev_tokens):
     # grow history with a tool result sized from the previous measured token count
     if turn > 1:
         add = max(10, int((target_tokens - prev_tokens) * 4 / 5))
-        history.append(msg("tool", "Tool result: " + " ".join(filler(add))))
-    history.append(msg("user", f"Agent turn {turn}: continue the task and answer briefly."))
-    return SYS + "".join(history) + GEN
+        history.append(("tool", "Tool result: " + " ".join(filler(add))))
+    history.append(("user", f"Agent turn {turn}: continue the task and answer briefly."))
+    return history
 
 def run_session(rounds, targets, no_prefix, reps_tokens=4):
     out = {}
+    print("turn,prompt_tokens,prefill_ms,decode_ms,total_ms", flush=True)
     for r in range(rounds):
         sv = Serve("Q4_NO_PREFIX=1" if no_prefix else "")
         history = []
         prev = 0
         for t, target in enumerate(targets, 1):
-            prompt = build_turn(history, t, target, prev)
-            parts, reply = sv.request(prompt, reps_tokens)
+            msgs = build_turn(history, t, target, prev)
+            parts, reply = sv.request(msgs=msgs, max_tokens=reps_tokens)
             kind = parts[0]
             np, rtok = int(parts[1]), int(parts[2])
             enc_us, pre_us, first_us, tot_us = map(int, parts[3:7])
             row = out.setdefault(t, {"prompt": [], "prefill": [], "decode": [], "total": []})
             row["prompt"].append(np); row["prefill"].append(pre_us / 1e6); row["decode"].append((tot_us - first_us) / 1e6); row["total"].append(tot_us / 1e6)
-            history.append(msg("assistant", reply))
+            if rounds == 1:
+                print(f"{t},{np},{pre_us/1000:.1f},{(tot_us-first_us)/1000:.1f},{tot_us/1000:.1f}", flush=True)
+            history.append(("assistant", reply))
             prev = np
         sv.close()
-    print("turn,prompt_tokens,prefill_ms,decode_ms,total_ms")
+    if rounds > 1:
+        print("turn,prompt_tokens,prefill_ms,decode_ms,total_ms")
     for t in sorted(out):
         row = out[t]; n = len(row["prompt"])
         def st(k):
@@ -98,16 +108,16 @@ if __name__ == "__main__":
     if a.tools:
         tools = json.dumps([{"type": "function", "function": {"name": "add", "description": "Add two integers", "parameters": {"type": "object", "properties": {"a": {"type": "integer"}, "b": {"type": "integer"}}, "required": ["a", "b"]}}}]).encode()
         sv = Serve("")
-        parts, body = sv.request("Use the add tool to add 2 and 3. Respond with only the tool call.", 48, tools)
-        print(json.dumps({"kind": parts[0], "tokens": parts[1:3], "prefill_ms": int(parts[4]) / 1000, "total_ms": int(parts[6]) / 1000, "body": body}))
+        first = [("user", "Use the add tool to add 2 and 3. Respond with only the tool call.")]
+        parts, body = sv.request(max_tokens=48, tools=tools, msgs=first)
+        print(json.dumps({"kind": parts[0], "tokens": parts[1:3], "prefill_ms": int(parts[4]) / 1000, "total_ms": int(parts[6]) / 1000, "body": body}), flush=True)
         call = json.loads(body)
         name = call[0]["name"] if isinstance(call, list) else call["name"]
         args = call[0]["arguments"] if isinstance(call, list) else call["arguments"]
         result = str(args.get("a", 0) + args.get("b", 0))
-        sysmsg = "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n"
-        prompt = sysmsg + msg("user", "Use the add tool to add 2 and 3. Respond with only the tool call.") + msg("assistant", body) + msg("tool", result) + msg("user", "Use the tool result to answer: what is 2+3? Reply with just the number.") + GEN
-        parts2, body2 = sv.request(prompt, 4)
-        print(json.dumps({"kind2": parts2[0], "tokens2": parts2[1:3], "prefill_ms2": int(parts2[4]) / 1000, "total_ms2": int(parts2[6]) / 1000, "body2": body2}))
+        second = first + [("assistant", body), ("tool", result), ("user", "Use the tool result to answer: what is 2+3? Reply with just the number.")]
+        parts2, body2 = sv.request(max_tokens=4, tools=tools, msgs=second)
+        print(json.dumps({"kind2": parts2[0], "tokens2": parts2[1:3], "prefill_ms2": int(parts2[4]) / 1000, "total_ms2": int(parts2[6]) / 1000, "body2": body2}), flush=True)
         sv.close()
     else:
         run_session(a.rounds, [int(x) for x in a.targets.split(",")], a.baseline)

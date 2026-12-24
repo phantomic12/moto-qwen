@@ -561,3 +561,32 @@ measurements above are one round each; three-round spread is not measured.
 The 4096 MAXSEQ ceiling and q4_0 KV ceiling were not measured; q4_0 KV is not
 implemented in Blood. Defaults stay safe and CPU exact. Ports 8080/8000/8090
 and the boot path were not touched.
+
+## Messages-array protocol, tool loop and suffix prefill (2026-12-24)
+
+`SERVE` now accepts `max_tokens prompt_len tools_len nmsgs`; when `nmsgs > 0`
+it reads `nmsgs` records (`<role> <len>
+<bytes>`) and renders the Qwen chat
+template itself (system, tool section, user/assistant/tool roles, generation
+prompt). The token stream is identical between turns, so prefix reuse applies.
+
+Tool loop, same add-tool request, one round each:
+- Before (client-sent raw history): request 1 prefill 77.7 s total 98.2 s;
+  request 2 prefill 107.7 s total 109.6 s; loop 199.7 s; request 2 did not
+  reuse (`lcp 194 < cached 236`).
+- After (messages array): request 1 prefill 77.7 s total 98.2 s; request 2
+  prefill 17.7 s total 19.6 s; loop 117.8 s. Request 2 prompt 276 tokens;
+  only the new suffix is prefilled.
+
+Suffix prefill is already on the batched path (`Q4_PREFILL_BATCH=128` is passed
+to `prefill_prompt_from`). Measured 489 new tokens at 525-token prompt:
+prefill 186,927 ms = 382 ms per new prompt token. This does not meet the
+<300 ms target; no GPU suffix run was made. Note: in this run turn 1 prompt was
+36 tokens because the benchmark only adds filler on turns after the first.
+
+The background 2,500-token 5-turn session is started with
+`bench/agent_session.py --rounds 1 --targets 300,800,1400,2000,2500`, log
+`bench/agent_2500.log`; it was not finished by the reporting time. One round.
+No q4_0 KV is implemented, so no q4_0 context ceiling or 8k quality test was
+measured. f32 MAXSEQ remains 4096, and its 1.5 GB ceiling was not measured.
+
