@@ -397,3 +397,47 @@ all others 0. 8-token BENCH, `Q4_EXPERT_CACHE=0`, median of 3 runs:
 1 thread improves 1.68x (759.5 -> 451.4 ms/token); 4 threads improves 1.20x
 (488.9 -> 406.4 ms/token; best 393.3). Matvec share is 90% at 1 thread and
 78% at 4 threads (down from 94% and 88%).
+
+## Phone optimization step 3: pool barrier
+
+The old pool already split each matvec into one contiguous row block per
+thread with one join, so the logical join count was already minimal for a
+single matvec call: 11080 joins for 11320 matvec calls over 8 tokens (1385
+joins/token; 240 calls with rows < 128 run single-threaded with no join).
+The cost was the pthread mutex + condvar broadcast on every join. Replaced
+it with an atomic generation counter, a short per-worker spin (200000 yield
+iterations), a futex sleep/wake fallback, and an atomic done counter. The
+main thread spins on done instead of taking a mutex. No arithmetic changes.
+
+Parity after the change: all 9 types PASS (f32 1.55e-5, others 0). 8-token
+BENCH, `Q4_EXPERT_CACHE=0`, paired 3-pass medians:
+
+| Version | 1 thread ms/token | 4 threads ms/token |
+|---|---:|---:|
+| Before (step 2 pool) | 476.2 | 408.0 |
+| After spin/futex pool | 478.1 | 243.9 |
+
+1 thread is unchanged (no pool path; 446-490 run-to-run spread on the
+phone). 4 threads improves 1.67x (408.0 -> 243.9 ms/token; all new-pool
+4-thread runs 225-249, median ~238). The logical join count stays 11080/8
+tokens, but OS-blocking barrier wakeups fall from one condvar broadcast per
+join (11080) to about 1050 futex wakes and 3000 futex sleeps in an 8-token
+run, a ~10x fall in blocking wakes. Matvec share after the change is ~81%
+at 4 threads (196.5 ms of 243.9 ms/token) and ~90% at 1 thread. With this
+structure the rough floor is parallel matvec compute ~107 ms (430 ms at
+1 thread / 4) plus ~48 ms non-matvec single-thread work, about 155 ms/token,
+with the tensor-read bandwidth floor around 100 ms/token; the remaining gap
+is stragglers/placement and pool join overhead.
+
+## Phone optimization summary
+
+| Stage | 1 thread ms/token | 4 threads ms/token |
+|---|---:|---:|
+| Phone proof baseline | 764.4 | 576.5 (best 490.3) |
+| Step 1 placement (reverted) | 752.4 | 489.6 |
+| Step 2 NEON Q4_K/Q5_K | 451.4 | 406.4 |
+| Step 3 spin/futex pool | 478.1* | 243.9 |
+
+*1-thread does not enter the pool; same-session paired control was 476.2.
+Phone page-cache and thermal state move 1-thread points by ~20-40 ms/token;
+4-thread paired runs are compared within the same run set.

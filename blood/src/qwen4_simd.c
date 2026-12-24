@@ -11,6 +11,11 @@
 #include <pthread.h>
 #include <math.h>
 #include <stdio.h>
+#if defined(__linux__)
+#include <linux/futex.h>
+#include <sys/syscall.h>
+#include <unistd.h>
+#endif
 
 #if defined(Q4_FORCE_SCALAR)
 #define Q4_USE_SCALAR 1
@@ -44,45 +49,60 @@
 static uint64_t g_q4_matvec_ns = 0;
 static uint64_t g_q4_matvec_calls = 0;
 static uint64_t g_q4_matvec_bytes = 0;
+static uint64_t g_q4_barriers = 0;
+static uint64_t g_q4_futex_sleeps = 0;
+static uint64_t g_q4_futex_wakes = 0;
 static inline uint64_t q4_now_ns(void);
 typedef void (*q4_row_fn)(void *ctx, uint64_t r);
+#define Q4_SPIN_ITERS 200000
+static inline void q4_cpu_relax(void) {
+#if defined(__aarch64__)
+    __asm__ __volatile__("yield" ::: "memory");
+#elif defined(__x86_64__) || defined(__i386__)
+    __asm__ __volatile__("pause" ::: "memory");
+#else
+    __asm__ __volatile__("" ::: "memory");
+#endif
+}
 typedef struct {
-    pthread_mutex_t mu;
-    pthread_cond_t cv_work;
-    pthread_cond_t cv_done;
     pthread_t workers[Q4_MAX_THREADS];
     int initialized;
     int nthreads;
     unsigned long gen;
     int done;
+    int sleepers;
     q4_row_fn fn;
     void *ctx;
     uint64_t rows;
 } Q4Pool;
-static Q4Pool g_q4_pool = {
-    .mu = PTHREAD_MUTEX_INITIALIZER,
-    .cv_work = PTHREAD_COND_INITIALIZER,
-    .cv_done = PTHREAD_COND_INITIALIZER
-};
+static Q4Pool g_q4_pool;
+static pthread_mutex_t g_q4_init_mu = PTHREAD_MUTEX_INITIALIZER;
 static void *q4_worker_main(void *arg) {
     int id = (int)(intptr_t)arg;
     unsigned long seen = 0;
     for (;;) {
-        pthread_mutex_lock(&g_q4_pool.mu);
-        while (g_q4_pool.gen == seen) pthread_cond_wait(&g_q4_pool.cv_work, &g_q4_pool.mu);
-        seen = g_q4_pool.gen;
+        int spins = 0;
+        while (__atomic_load_n(&g_q4_pool.gen, __ATOMIC_ACQUIRE) == seen) {
+            if (++spins < Q4_SPIN_ITERS) { q4_cpu_relax(); continue; }
+#if defined(__linux__)
+            __atomic_add_fetch(&g_q4_pool.sleepers, 1, __ATOMIC_ACQ_REL);
+            if (__atomic_load_n(&g_q4_pool.gen, __ATOMIC_ACQUIRE) == seen) {
+                __atomic_add_fetch(&g_q4_futex_sleeps, 1, __ATOMIC_RELAXED);
+                (void)syscall(SYS_futex, &g_q4_pool.gen, FUTEX_WAIT_PRIVATE, seen, NULL, NULL, 0);
+            }
+            __atomic_sub_fetch(&g_q4_pool.sleepers, 1, __ATOMIC_ACQ_REL);
+#endif
+            spins = 0;
+        }
+        seen = __atomic_load_n(&g_q4_pool.gen, __ATOMIC_ACQUIRE);
         q4_row_fn fn = g_q4_pool.fn;
         void *ctx = g_q4_pool.ctx;
         uint64_t rows = g_q4_pool.rows;
         int nt = g_q4_pool.nthreads;
-        pthread_mutex_unlock(&g_q4_pool.mu);
         uint64_t a = (rows * (uint64_t)id) / (uint64_t)nt;
         uint64_t b = (rows * (uint64_t)(id + 1)) / (uint64_t)nt;
         for (uint64_t r = a; r < b; ++r) fn(ctx, r);
-        pthread_mutex_lock(&g_q4_pool.mu);
-        g_q4_pool.done++;
-        if (g_q4_pool.done == g_q4_pool.nthreads - 1) pthread_cond_signal(&g_q4_pool.cv_done);
-        pthread_mutex_unlock(&g_q4_pool.mu);
+        __atomic_add_fetch(&g_q4_pool.done, 1, __ATOMIC_ACQ_REL);
     }
     return NULL;
 }
@@ -104,33 +124,39 @@ static void q4_parallel_rows(q4_row_fn fn, void *ctx, uint64_t rows) {
     uint64_t t_start = q4_now_ns();
     int nt = q4_thread_count();
     if (nt > 1 && rows >= 128u) {
-        if (!g_q4_pool.initialized) {
-            pthread_mutex_lock(&g_q4_pool.mu);
+        if (!__atomic_load_n(&g_q4_pool.initialized, __ATOMIC_ACQUIRE)) {
+            pthread_mutex_lock(&g_q4_init_mu);
             if (!g_q4_pool.initialized) {
                 g_q4_pool.nthreads = nt;
+                __atomic_store_n(&g_q4_pool.gen, 0, __ATOMIC_RELAXED);
+                __atomic_store_n(&g_q4_pool.done, 0, __ATOMIC_RELAXED);
+                __atomic_store_n(&g_q4_pool.sleepers, 0, __ATOMIC_RELAXED);
                 for (int i = 1; i < nt; ++i) {
                     pthread_create(&g_q4_pool.workers[i], NULL, q4_worker_main, (void *)(intptr_t)i);
                 }
-                g_q4_pool.initialized = 1;
+                __atomic_store_n(&g_q4_pool.initialized, 1, __ATOMIC_RELEASE);
             }
-            pthread_mutex_unlock(&g_q4_pool.mu);
+            pthread_mutex_unlock(&g_q4_init_mu);
         } else if (g_q4_pool.nthreads != nt) {
             nt = g_q4_pool.nthreads;
         }
         if (nt > 1) {
-            pthread_mutex_lock(&g_q4_pool.mu);
             g_q4_pool.fn = fn;
             g_q4_pool.ctx = ctx;
             g_q4_pool.rows = rows;
-            g_q4_pool.done = 0;
-            g_q4_pool.gen++;
-            pthread_cond_broadcast(&g_q4_pool.cv_work);
-            pthread_mutex_unlock(&g_q4_pool.mu);
+            __atomic_store_n(&g_q4_pool.done, 0, __ATOMIC_RELAXED);
+            unsigned long g = __atomic_load_n(&g_q4_pool.gen, __ATOMIC_RELAXED);
+            __atomic_store_n(&g_q4_pool.gen, g + 1, __ATOMIC_RELEASE);
+            if (__atomic_load_n(&g_q4_pool.sleepers, __ATOMIC_ACQUIRE) > 0) {
+#if defined(__linux__)
+                __atomic_add_fetch(&g_q4_futex_wakes, 1, __ATOMIC_RELAXED);
+                (void)syscall(SYS_futex, &g_q4_pool.gen, FUTEX_WAKE_PRIVATE, Q4_MAX_THREADS, NULL, NULL, 0);
+#endif
+            }
             uint64_t b = rows / (uint64_t)nt;
             for (uint64_t r = 0; r < b; ++r) fn(ctx, r);
-            pthread_mutex_lock(&g_q4_pool.mu);
-            while (g_q4_pool.done < nt - 1) pthread_cond_wait(&g_q4_pool.cv_done, &g_q4_pool.mu);
-            pthread_mutex_unlock(&g_q4_pool.mu);
+            while (__atomic_load_n(&g_q4_pool.done, __ATOMIC_ACQUIRE) < nt - 1) q4_cpu_relax();
+            g_q4_barriers++;
             g_q4_matvec_ns += q4_now_ns() - t_start;
             g_q4_matvec_calls++;
             return;
@@ -1092,15 +1118,18 @@ Q4_TARGET void q4_expert_iq2xs_q8(const uint8_t *w, size_t wlen, uint64_t abs_of
 void q4_expert_cache_report(void) {
     q4_cache_init();
     if (!g_q4_cache.enabled) {
-        fprintf(stderr, "expert_cache: disabled matvec_ms %.1f matvec_calls %llu bytes_mb %.1f\n",
+        fprintf(stderr, "expert_cache: disabled matvec_ms %.1f matvec_calls %llu barriers %llu futex_sleeps %llu futex_wakes %llu bytes_mb %.1f\n",
                 (double)g_q4_matvec_ns / 1000000.0,
                 (unsigned long long)g_q4_matvec_calls,
+                (unsigned long long)g_q4_barriers,
+                (unsigned long long)g_q4_futex_sleeps,
+                (unsigned long long)g_q4_futex_wakes,
                 (double)g_q4_matvec_bytes / (1024.0 * 1024.0));
         return;
     }
     uint64_t total = g_q4_cache.hits + g_q4_cache.misses;
     double rate = total ? (double)g_q4_cache.hits * 100.0 / (double)total : 0.0;
-    fprintf(stderr, "expert_cache: capacity %d entries hits %llu misses %llu hit_rate %.2f%% evictions %llu copied_mb %.1f copy_ms %.1f matvec_ms %.1f matvec_calls %llu bytes_mb %.1f\n",
+    fprintf(stderr, "expert_cache: capacity %d entries hits %llu misses %llu hit_rate %.2f%% evictions %llu copied_mb %.1f copy_ms %.1f matvec_ms %.1f matvec_calls %llu barriers %llu futex_sleeps %llu futex_wakes %llu bytes_mb %.1f\n",
             g_q4_cache.cap,
             (unsigned long long)g_q4_cache.hits,
             (unsigned long long)g_q4_cache.misses,
@@ -1110,5 +1139,8 @@ void q4_expert_cache_report(void) {
             (double)g_q4_cache.copy_ns / 1000000.0,
             (double)g_q4_matvec_ns / 1000000.0,
             (unsigned long long)g_q4_matvec_calls,
+            (unsigned long long)g_q4_barriers,
+            (unsigned long long)g_q4_futex_sleeps,
+            (unsigned long long)g_q4_futex_wakes,
             (double)g_q4_matvec_bytes / (1024.0 * 1024.0));
 }
