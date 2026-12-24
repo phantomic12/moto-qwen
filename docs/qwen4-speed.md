@@ -328,3 +328,27 @@ Rough split at 8 threads, using the same memcpy-traffic ceiling as the PC run
 
 The warm read-only test ceiling (17.4 GB/s at 8 threads) would put load at
 ~100 ms/token (~15%); either way load is a minor part.
+
+## Phone step 5: verdict and cheapest next fix
+
+The phone is **not load-bound** in the warm steady state. Its matvec effective
+read bandwidth (2.4-3.3 GB/s) is far below the measured warm page-cache read
+ceiling (16.9-18.4 GB/s) and below the 8-thread memcpy traffic ceiling
+(~14.1 GB/s). At 1 thread the warm run is about 99% CPU busy with almost no
+I/O wait; at 4 and 8 threads only about 3 cores are active on average, user
+CPU time grows sharply (5.9 s to 13-15 s for 8 tokens), and wall time stops
+improving at 4 threads and regresses at 8. The limit is matvec compute plus
+thread-pool scaling/barrier overhead on heterogeneous cores, not weight load.
+The PC was load-bound at 8 threads (9.6 GB/s matvec read against a 14 GB/s
+ceiling); the phone is not.
+
+Page-cache eviction is a secondary effect: 7.13 GiB RAM is tight for the
+working set, and two 1-thread runs took 931-934 ms/token with about 1 s of I/O
+wait, versus 753-764 ms/token when cached.
+
+Because the phone is not load-bound, none of the conditional load fixes
+(larger reads, mmap advice, prefetching, bigger expert batch) is the cheapest
+next fix. The cheapest next speedup would target matvec compute and thread
+overhead: reduce the number of per-matvec pool barriers (work larger batches
+per wake) or vectorize the Q4_K/Q5_K inner loops that still run scalar on
+NEON. This is not built yet.
