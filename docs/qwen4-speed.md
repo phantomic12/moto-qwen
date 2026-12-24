@@ -622,9 +622,40 @@ The second prompt adds 407 new tokens (1540 - 1133) and reuses the warm
 prefix. Both fills completed at 16384. q4_0 prefill was 5.8 s faster and
 peak free memory 133 MiB higher than f32 on the fill.
 
-Largest context on this phone: **16384 tokens for f32 KV and 16384 tokens for
-q4_0 KV** (the largest size tested; both left about 2.2 GB MemAvailable after
-the full KV allocation). q4_0 KV uses 90 MiB at 16384 vs 640 MiB for f32.
+Largest context on this phone at that time: 16384 tokens for both formats.
+
+### Larger MAXSEQ builds (2026-12-24, 32k/64k/128k)
+
+`blood/src/qwen4_stack.blood` now has no fixed 16384 scratch arrays: the two
+attention `scores` arrays and `MAXSEQ` are set together per build (Blood array
+sizes must be literals; `bench/build_maxseq.sh` sets both). The debug-only
+`raw_kq`/`prob_all` arrays were removed; dump rows 8-9 now report 0. Built and
+pushed `/data/local/tmp/qwen4chat/bin/qwen4_stack_32k`, `_64k`, `_128k`.
+Same probe as above, one run at a time:
+
+| MAXSEQ | KV format | Allocated KV (MiB) | Min MemAvailable (MiB) | Completed |
+|---:|---|---:|---:|:---:|
+| 32768 | f32 | 1280.0 | 2151 | yes |
+| 32768 | q4_0 | 180.0 | 2200 | yes |
+| 65536 | q4_0 | 360.0 | 2262 | yes |
+| 131072 | q4_0 | 720.0 | 2264 | yes |
+
+f32 at 131072 was skipped: its KV allocation is 5120 MiB (about 5 GB). f32 at
+65536 (2560 MiB) was not requested and not measured. The q4_0 KV allocation is
+`calloc`, so these MemAvailable numbers reflect a short prompt only; the full
+page footprint grows as positions are written.
+
+Usability test at the largest size above 1 GB free, 131072 q4_0
+(`bench/ceiling_probe.sh fill`): warm 1133-token prefix, then a prompt of 1540
+tokens total (407 new suffix tokens) with prefix reuse yes. Prefill 134,624.3 ms,
+total 146,350.4 ms, min MemAvailable 2057 MiB, reply sane, completed yes.
+Warm-prefix read rate: 407 new tokens / 134.6 s = **3.02 tokens/s**, the same
+as q4_0 at 16384 (407 / 134.4 s = 3.03 tokens/s; total 146.9 s); there was no
+fall to find. Full prompt total rate 1540 / 146.35 s = 10.5 tokens/s.
+
+Largest context on this phone: **q4_0 KV 131072 tokens** (largest tested, above
+1 GB free; 720 MiB KV), **f32 KV 32768 tokens** (largest f32 measured; 1280 MiB
+KV).
 
 Fixes found during these measurements: Blood passes a slice (`[f32]`) to C as
 pointer plus length, so the q4_kv cache C functions take that length argument

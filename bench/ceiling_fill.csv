@@ -1,3 +1,4 @@
 seq,kv_format,prefix_prompt_tokens,prompt_tokens,prefill_ms,total_ms,prefix_reuse,min_memavailable_mib,completed
 16384,f32,1133,1540,140211.7,156961.8,yes,1928,yes
 16384,q4_0,1133,1540,134441.1,146944.5,yes,2061,yes
+131072,q4_0,1133,1540,134624.3,146350.4,yes,2057,yes

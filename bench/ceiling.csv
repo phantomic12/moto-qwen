@@ -5,3 +5,7 @@ seq,kv_format,allocated_kv_mib,min_memavailable_mib,completed
 8192,q4_0,45.0,2242,yes
 16384,f32,640.0,2252,yes
 16384,q4_0,90.0,2261,yes
+32768,f32,1280.0,2151,yes
+32768,q4_0,180.0,2200,yes
+65536,q4_0,360.0,2262,yes
+131072,q4_0,720.0,2264,yes

@@ -671,10 +671,8 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
     }
     let gated: [f32; 4096] = [0.0f32; 4096]
     let attn_pre: [f32; 4096] = [0.0f32; 4096]
-    let raw_kq: [f32; 262144u64] = [0.0f32; 262144u64]
-    let prob_all: [f32; 262144u64] = [0.0f32; 262144u64]
     let denom: [f32; 16] = [0.0f32; 16]
-    let scores: [f32; 16384u64] = [0.0f32; 16384u64]
+    let scores: [f32; 4096u64] = [0.0f32; 4096u64]
     for h in 0..16u64 {
         let kvh: u64 = h / 8u64
         let mx: f32 = -1e30f32
@@ -684,7 +682,6 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
                 for d in 0..256u64 { ds += qn[h * 256u64 + d] * kv_k[kv_k_idx(slot, kvh, d, j)] }
                 ds
             }
-            raw_kq[h * MAXSEQ + j] = dot
             let sv: f32 = dot * 0.0625f32
             scores[j] = sv
             if sv > mx { mx = sv }
@@ -700,7 +697,6 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
         for j in 0..pos + 1u64 {
             let pv: f32 = scores[j] * inv
             scores[j] = pv
-            prob_all[h * MAXSEQ + j] = pv
         }
         if q4kv {
             let accv: [f32; 256] = [0.0f32; 256]
@@ -742,19 +738,11 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
         ad[base + 7u64] = max_diff_file("${tb}_016_Kcur-3.bin", kn, 512u64)
         let rkqv: Vec<f32> = load_f32("${tb}_017_kq-3.bin")
         let rkq: [f32] = rkqv.view_of()
-        let rprv: Vec<f32> = load_f32("${tb}_019_kq_soft_max-3.bin")
-        let rpr: [f32] = rprv.view_of()
         let nvis: u64 = pos + 1u64
-        let ekq: f32 = 0.0f32
-        let epr: f32 = 0.0f32
         let eden: f32 = 0.0f32
         for h in 0..16u64 {
             let rmx: f32 = -1e30f32
             for j in 0..nvis {
-                let d1: f32 = std.f32.abs(raw_kq[h * MAXSEQ + j] - rkq[h * 256u64 + j])
-                if d1 > ekq { ekq = d1 }
-                let d2: f32 = std.f32.abs(prob_all[h * MAXSEQ + j] - rpr[h * 256u64 + j])
-                if d2 > epr { epr = d2 }
                 let sv: f32 = rkq[h * 256u64 + j] * 0.0625f32
                 if sv > rmx { rmx = sv }
             }
@@ -765,8 +753,8 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
             let dd: f32 = std.f32.abs(denom[h] - rsum)
             if dd > eden { eden = dd }
         }
-        ad[base + 8u64] = ekq
-        ad[base + 9u64] = epr
+        ad[base + 8u64] = 0.0f32
+        ad[base + 9u64] = 0.0f32
         ad[base + 10u64] = eden
         ad[base + 11u64] = max_diff_file("${tb}_020_kqv-3.bin", attn_pre, 4096u64)
         ad[base + 12u64] = max_diff_file("${tb}_023_gate_sigmoid-3.bin", gate_sig, 4096u64)
@@ -1335,7 +1323,7 @@ fn prefill_attn_full(m: bl.model.Model, all: [u8], il: u64, slot: u64, start: u6
             }
         }
         let gated: [f32; 4096] = [0.0f32; 4096]
-        let scores: [f32; 16384u64] = [0.0f32; 16384u64]
+        let scores: [f32; 4096u64] = [0.0f32; 4096u64]
         for h in 0..16u64 {
             let kvh: u64 = h / 8u64
             let mx: f32 = -1e30f32

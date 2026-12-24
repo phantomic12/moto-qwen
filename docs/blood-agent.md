@@ -151,11 +151,28 @@ were sane and named the same three fixes (`test_parse_manifest` key `ver` vs
 changed wording only, not the answers. q4_0 KV stays opt-in (`Q4_KV=q4_0`);
 the default stays f32.
 
+### 128k builds and usability (2026-12-24)
+
+MAXSEQ is per build again: `bench/build_maxseq.sh` sets `MAXSEQ` and both
+attention `scores` arrays together, and the debug-only `raw_kq`/`prob_all`
+arrays were removed so no fixed 16384 buffer remains. Built and pushed
+`qwen4_stack_32k`, `_64k`, `_128k` under `/data/local/tmp/qwen4chat/bin/`.
+
+Ceiling rows (`bench/ceiling.csv`): 32768 f32 1280.0 MiB KV / 2151 MiB free,
+32768 q4_0 180.0 / 2200, 65536 q4_0 360.0 / 2262, 131072 q4_0 720.0 / 2264;
+all completed yes. f32 at 131072 was skipped (about 5 GB KV). Largest usable
+size above 1 GB free: 131072 q4_0. Fill test there
+(`bench/ceiling_fill.csv`): 1133-token warm prefix, 1540-token prompt (407 new
+suffix tokens), prefix reuse yes, prefill 134,624.3 ms, total 146,350.4 ms,
+min MemAvailable 2057 MiB, completed yes. Warm-prefix read rate 3.02 tokens/s
+vs 3.03 tokens/s for q4_0 at 16384, so no drop. Largest context: q4_0 131072,
+f32 32768 (largest measured).
+
 Fixes: the q4_kv cache C functions now take the slice length argument that
 Blood passes after a slice pointer; before this `Q4_KV=q4_0` crashed with
-SIGSEGV. Attention scratch arrays (`raw_kq`, `prob_all`, `scores`) are now
-sized for 16384 instead of 4096/65536, so the MAXSEQ 8192/16384 binaries no
-longer crash. All three binaries were rebuilt and the probes rerun.
+SIGSEGV. Attention `scores` arrays are now per-build with MAXSEQ, and the
+fixed-size debug-only `raw_kq`/`prob_all` arrays are removed, so the large
+MAXSEQ binaries no longer overrun.
 
 The older notes in this file that say q4_0 KV is not implemented or that the
 ceilings/8k quality are unknown are superseded by this section.
