@@ -24,9 +24,11 @@ Package {
             "q4_expert_cache_report",
             "q4_accel_head",
             "q4_accel_warmup",
+            "q4_gpu_gemm_f32",
+            "q4_gpu_warmup",
         ]
         common: Link {
-            c_sources: ["src/qwen4_simd.c", "src/qwen4_accel.c"]
+            c_sources: ["src/qwen4_simd.c", "src/qwen4_accel.c", "src/qwen4_gpu.c"]
             c_flags: ["-O3", "-DQ4_SIMD_AVX2", "-pthread"]
         }
     }

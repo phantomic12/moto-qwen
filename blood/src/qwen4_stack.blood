@@ -26,6 +26,8 @@ shareable extern service Q4Simd {
     fn q4_expert_cache_report() = "q4_expert_cache_report";
     fn q4_accel_head(x: [f32], mut y: [f32], w: [u8], abs_off: u64, rows: u64, cols: u64, q8: [i8], qd: [f32], bs: [i16]) = "q4_accel_head";
     fn q4_accel_warmup() = "q4_accel_warmup";
+    fn q4_gpu_gemm_f32(w: [u8], abs_off: u64, rows: u64, cols: u64, ty: u32, x: [f32], batch: u64, mut y: [f32]) = "q4_gpu_gemm_f32";
+    fn q4_gpu_warmup() = "q4_gpu_warmup";
 }
 
 const EPS: f32 = 0.000001f32
@@ -888,6 +890,580 @@ fn max_diff_file(path: str, a: [f32], n: u64) -> f32 needs { std.sys.Fs } {
     mx
 }
 
+fn prefill_hc_mix(m: bl.model.Model, all: [u8], il: u64, is_ffn: bool, hc_batch: [f32], B: u64, mut mixed_batch: Vec<f32>, mut inject_batch: Vec<f32>) needs { Q4Simd } {
+    let stag: str = if is_ffn { "ffn" } else { "attn" }
+    let wname: str = if is_ffn { "blk.$il.hc_ffn_norm.weight" } else { "blk.$il.hc_attn_norm.weight" }
+    let dname: str = if is_ffn { "blk.$il.hc_ffn_down_inject.weight" } else { "blk.$il.hc_attn_down_inject.weight" }
+    let uname: str = if is_ffn { "blk.$il.hc_ffn_up.weight" } else { "blk.$il.hc_attn_up.weight" }
+    let (wn, _twn) = tensor_mt(m, all, wname)
+    let norm_batch: Vec<f32> = Vec.filled<f32>(B * 8192u64, 0.0f32)
+    let hcnorm_batch: Vec<f32> = Vec.filled<f32>(B * 8192u64, 0.0f32)
+    for t in 0..B {
+        let hoff: u64 = t * 8192u64
+        for s in 0..4u64 {
+            rms_norm_plain(hc_batch, hoff + s * 2048u64, 2048u64, EPS, mut norm_batch, hoff + s * 2048u64)
+        }
+    }
+    let nb: [f32] = norm_batch.view_of()
+    for t in 0..B {
+        let hoff: u64 = t * 8192u64
+        for i in 0..8192u64 {
+            hcnorm_batch[hoff + i] = nb[hoff + i] * f32_at(all, wn + 4u64 * i)
+        }
+    }
+    let (doff, dty) = tensor_mt(m, all, dname)
+    let hnb: [f32] = hcnorm_batch.view_of()
+    let lo_all: Vec<f32> = Vec.filled<f32>(B * 260u64, 0.0f32)
+    Q4Simd.q4_gpu_gemm_f32(all, doff, 260u64, 8192u64, dty, hnb, B, mut lo_all)
+    let lo: [f32] = lo_all.view_of()
+    let lo_batch: Vec<f32> = Vec.filled<f32>(B * 256u64, 0.0f32)
+    for t in 0..B {
+        for h in 0..4u64 { inject_batch[t * 4u64 + h] = lo[t * 260u64 + 256u64 + h] * 0.25f32 }
+        for i in 0..256u64 { lo_batch[t * 256u64 + i] = bl.qwen4kern.silu(lo[t * 260u64 + i] * 0.25f32) }
+    }
+    let (uoff, uty) = tensor_mt(m, all, uname)
+    let lob: [f32] = lo_batch.view_of()
+    let gate_all: Vec<f32> = Vec.filled<f32>(B * 8192u64, 0.0f32)
+    Q4Simd.q4_gpu_gemm_f32(all, uoff, 8192u64, 256u64, uty, lob, B, mut gate_all)
+    let ga: [f32] = gate_all.view_of()
+    for t in 0..B {
+        let hoff: u64 = t * 8192u64
+        for i in 0..2048u64 {
+            let acc: f32 = 0.0f32
+            for s in 0..4u64 {
+                acc += hnb[hoff + s * 2048u64 + i] * bl.qwen4kern.sigmoid(ga[hoff + s * 2048u64 + i])
+            }
+            mixed_batch[t * 2048u64 + i] = acc * 0.25f32
+        }
+    }
+}
+
+fn prefill_ple_batch(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ids: [u64], start: u64, B: u64, mut ple_hist: Vec<f32>, mut hc_batch: Vec<f32>) needs { Q4Simd } {
+    let eos: u64 = 248044u64
+    let ple_ml0: u64 = 23703573157769u64
+    let ple_ml1: u64 = 20109073645365u64
+    let ple_ml2: u64 = 8052911324071u64
+    let emb_all: Vec<f32> = Vec.filled<f32>(B * 2048u64, 0.0f32)
+    for t in 0..B {
+        let gpos: u64 = start + t
+        let curtok: u64 = ids[gpos]
+        let ctx1: u64 = if gpos == 0u64 { eos } else { ids[gpos - 1u64] }
+        let ctx2: u64 = if gpos < 2u64 { eos } else { ids[gpos - 2u64] }
+        let mixed2: u64 = (curtok * ple_ml0) ^ (ctx1 * ple_ml1)
+        let mixed3: u64 = mixed2 ^ (ctx2 * ple_ml2)
+        for h in 0..16u64 {
+            let mixed: u64 = if h < 8u64 { mixed2 } else { mixed3 }
+            let row: u64 = (mixed % ple_vocab(h)) + ple_offset(h)
+            let tmp_row: [f32; 128] = [0.0f32; 128]
+            dequant_row_iq4nl(all2, ple_base + row * 72u64, 4u64, mut tmp_row)
+            for j in 0..128u64 { emb_all[t * 2048u64 + h * 128u64 + j] = tmp_row[j] }
+        }
+    }
+    let embv: [f32] = emb_all.view_of()
+    let w_ple_key: u64 = tensor_mt(m, all, "blk.1.ple_key.weight").0
+    let w_ple_val: u64 = tensor_mt(m, all, "blk.1.ple_value.weight").0
+    let ple_key_all: Vec<f32> = Vec.filled<f32>(B * 8192u64, 0.0f32)
+    let ple_val_all: Vec<f32> = Vec.filled<f32>(B * 2048u64, 0.0f32)
+    Q4Simd.q4_gpu_gemm_f32(all, w_ple_key, 8192u64, 2048u64, bl.model.T_BF16, embv, B, mut ple_key_all)
+    Q4Simd.q4_gpu_gemm_f32(all, w_ple_val, 2048u64, 2048u64, bl.model.T_BF16, embv, B, mut ple_val_all)
+    let pka: [f32] = ple_key_all.view_of()
+    let pva: [f32] = ple_val_all.view_of()
+    let w_nk: u64 = tensor_mt(m, all, "blk.1.ple_norm_key.weight").0
+    let w_nq: u64 = tensor_mt(m, all, "blk.1.ple_norm_query.weight").0
+    let w_nc: u64 = tensor_mt(m, all, "blk.1.ple_norm_conv.weight").0
+    let w_pc: u64 = tensor_mt(m, all, "blk.1.ple_conv1d.weight").0
+    let ple_inv_sqrt: f32 = 1.0f32 / std.f32.sqrt(2048.0f32)
+    for t in 0..B {
+        let hoff: u64 = t * 8192u64
+        let koff: u64 = t * 8192u64
+        let voff: u64 = t * 2048u64
+        let ple_key_norm: [f32; 8192] = [0.0f32; 8192]
+        let ple_query_norm: [f32; 8192] = [0.0f32; 8192]
+        for st in 0..4u64 {
+            rms_norm_plain(pka, koff + st * 2048u64, 2048u64, EPS, mut ple_key_norm, st * 2048u64)
+            for j in 0..2048u64 {
+                ple_key_norm[st * 2048u64 + j] = ple_key_norm[st * 2048u64 + j] * f32_at(all, w_nk + 4u64 * (st * 2048u64 + j))
+            }
+            rms_norm_plain(hc_batch.view_of(), hoff + st * 2048u64, 2048u64, EPS, mut ple_query_norm, st * 2048u64)
+            for j in 0..2048u64 {
+                ple_query_norm[st * 2048u64 + j] = ple_query_norm[st * 2048u64 + j] * f32_at(all, w_nq + 4u64 * (st * 2048u64 + j))
+            }
+        }
+        let ple_gate: [f32; 4] = [0.0f32; 4]
+        for st in 0..4u64 {
+            let dot: f32 = 0.0f32
+            for j in 0..2048u64 { dot += ple_key_norm[st * 2048u64 + j] * ple_query_norm[st * 2048u64 + j] }
+            let sv: f32 = dot * ple_inv_sqrt
+            let av: f32 = std.f32.abs(sv)
+            let clamped: f32 = if av < 1e-6f32 { 1e-6f32 } else { av }
+            let mag: f32 = std.f32.sqrt(clamped)
+            let sign: f32 = if sv > 0.0f32 { 1.0f32 } else if sv < 0.0f32 { -1.0f32 } else { 0.0f32 }
+            ple_gate[st] = bl.qwen4kern.sigmoid(sign * mag)
+        }
+        let ple_gated: [f32; 8192] = [0.0f32; 8192]
+        for st in 0..4u64 {
+            for j in 0..2048u64 { ple_gated[st * 2048u64 + j] = pva[voff + j] * ple_gate[st] }
+        }
+        let ple_norm_conv: [f32; 8192] = [0.0f32; 8192]
+        for st in 0..4u64 {
+            rms_norm_plain(ple_gated, st * 2048u64, 2048u64, EPS, mut ple_norm_conv, st * 2048u64)
+            for j in 0..2048u64 {
+                ple_norm_conv[st * 2048u64 + j] = ple_norm_conv[st * 2048u64 + j] * f32_at(all, w_nc + 4u64 * (st * 2048u64 + j))
+            }
+        }
+        let ple_conv: [f32; 8192] = [0.0f32; 8192]
+        for c in 0..8192u64 {
+            let w0: f32 = fp16_at(all, w_pc + 2u64 * (c * 4u64))
+            let w1: f32 = fp16_at(all, w_pc + 2u64 * (c * 4u64 + 1u64))
+            let w2: f32 = fp16_at(all, w_pc + 2u64 * (c * 4u64 + 2u64))
+            let w3: f32 = fp16_at(all, w_pc + 2u64 * (c * 4u64 + 3u64))
+            let v: f32 = w0 * ple_hist[c] + w1 * ple_hist[3u64 * 8192u64 + c]
+                + w2 * ple_hist[6u64 * 8192u64 + c] + w3 * ple_norm_conv[c]
+            ple_conv[c] = bl.qwen4kern.silu(v)
+        }
+        for sh in 0..8u64 {
+            for c in 0..8192u64 { ple_hist[sh * 8192u64 + c] = ple_hist[(sh + 1u64) * 8192u64 + c] }
+        }
+        for c in 0..8192u64 { ple_hist[8u64 * 8192u64 + c] = ple_norm_conv[c] }
+        for idx in 0..8192u64 { hc_batch[hoff + idx] = hc_batch[hoff + idx] + ple_gated[idx] + ple_conv[idx] }
+    }
+}
+
+fn prefill_attn_recr(m: bl.model.Model, all: [u8], il: u64, slot: u64, hc_batch: [f32], B: u64, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut lin_batch: Vec<f32>) needs { Q4Simd } {
+    let w_qkvz: str = "blk.$il.attn_qkv_gate.weight"
+    let w_ba: str = "blk.$il.ssm_beta_alpha.weight"
+    let (qoff, qty) = tensor_mt(m, all, w_qkvz)
+    let qkvz_all: Vec<f32> = Vec.filled<f32>(B * 12288u64, 0.0f32)
+    Q4Simd.q4_gpu_gemm_f32(all, qoff, 12288u64, 2048u64, qty, hc_batch, B, mut qkvz_all)
+    let (boff, bty) = tensor_mt(m, all, w_ba)
+    let ba_all: Vec<f32> = Vec.filled<f32>(B * 64u64, 0.0f32)
+    Q4Simd.q4_gpu_gemm_f32(all, boff, 64u64, 2048u64, bty, hc_batch, B, mut ba_all)
+    let qa: [f32] = qkvz_all.view_of()
+    let baa: [f32] = ba_all.view_of()
+    let dt_w: u64 = tensor_mt(m, all, "blk.$il.ssm_dt.bias").0
+    let a_w: u64 = tensor_mt(m, all, "blk.$il.ssm_a").0
+    let w_conv: u64 = tensor_mt(m, all, "blk.$il.ssm_conv1d.weight").0
+    let ssm_norm_w: u64 = tensor_mt(m, all, "blk.$il.ssm_norm.weight").0
+    let final_all: Vec<f32> = Vec.filled<f32>(B * 4096u64, 0.0f32)
+    for t in 0..B {
+        let qbase: u64 = t * 12288u64
+        let bbase: u64 = t * 64u64
+        let beta_raw: [f32; 32] = [0.0f32; 32]
+        let alpha_raw: [f32; 32] = [0.0f32; 32]
+        for h in 0..32u64 { beta_raw[h] = baa[bbase + h]; alpha_raw[h] = baa[bbase + 32u64 + h] }
+        let beta_sig: [f32; 32] = [0.0f32; 32]
+        let a_sp: [f32; 32] = [0.0f32; 32]
+        let gate: [f32; 32] = [0.0f32; 32]
+        for h in 0..32u64 {
+            beta_sig[h] = bl.qwen4kern.sigmoid(beta_raw[h])
+            let sp: f32 = bl.qwen4kern.softplus(alpha_raw[h] + f32_at(all, dt_w + 4u64 * h))
+            a_sp[h] = sp
+            gate[h] = sp * f32_at(all, a_w + 4u64 * h)
+        }
+        let conv_raw: [f32; 8192] = [0.0f32; 8192]
+        let cbase: u64 = slot * 24576u64
+        for c in 0..8192u64 {
+            let v0: f32 = conv_hist[cbase + c]
+            let v1: f32 = conv_hist[cbase + 8192u64 + c]
+            let v2: f32 = conv_hist[cbase + 16384u64 + c]
+            conv_raw[c] = v0 * f32_at(all, w_conv + 4u64 * (c * 4u64))
+                + v1 * f32_at(all, w_conv + 4u64 * (c * 4u64 + 1u64))
+                + v2 * f32_at(all, w_conv + 4u64 * (c * 4u64 + 2u64))
+                + qa[qbase + c] * f32_at(all, w_conv + 4u64 * (c * 4u64 + 3u64))
+        }
+        for c in 0..8192u64 {
+            conv_hist[cbase + c] = conv_hist[cbase + 8192u64 + c]
+            conv_hist[cbase + 8192u64 + c] = conv_hist[cbase + 16384u64 + c]
+            conv_hist[cbase + 16384u64 + c] = qa[qbase + c]
+        }
+        let conv_silu: [f32; 8192] = [0.0f32; 8192]
+        for c in 0..8192u64 { conv_silu[c] = bl.qwen4kern.silu(conv_raw[c]) }
+        let q_conv: [f32; 2048] = [0.0f32; 2048]
+        let k_conv: [f32; 2048] = [0.0f32; 2048]
+        let v_conv: [f32; 4096] = [0.0f32; 4096]
+        for i in 0..2048u64 { q_conv[i] = conv_silu[i]; k_conv[i] = conv_silu[2048u64 + i] }
+        for i in 0..4096u64 { v_conv[i] = conv_silu[4096u64 + i] }
+        let q_norm: [f32; 2048] = [0.0f32; 2048]
+        let k_norm: [f32; 2048] = [0.0f32; 2048]
+        for h in 0..16u64 {
+            let s: f32 = 0.0f32
+            let sk: f32 = 0.0f32
+            for j in 0..128u64 {
+                let qv: f32 = q_conv[h * 128u64 + j]
+                let kv: f32 = k_conv[h * 128u64 + j]
+                s += qv * qv
+                sk += kv * kv
+            }
+            let iq: f32 = 1.0f32 / std.f32.sqrt(s + EPS)
+            let ik: f32 = 1.0f32 / std.f32.sqrt(sk + EPS)
+            for j in 0..128u64 {
+                q_norm[h * 128u64 + j] = q_conv[h * 128u64 + j] * iq
+                k_norm[h * 128u64 + j] = k_conv[h * 128u64 + j] * ik
+            }
+        }
+        let attn_out: [f32; 4096] = [0.0f32; 4096]
+        let sbase_layer: u64 = slot * 524288u64
+        for h in 0..32u64 {
+            let hk: u64 = h % 16u64
+            let eg: f32 = std.f32.exp(gate[h])
+            let bh: f32 = beta_sig[h]
+            let sbase: u64 = sbase_layer + h * 16384u64
+            for k in 0..16384u64 { states[sbase + k] = states[sbase + k] * eg }
+            let delta: [f32; 128] = [0.0f32; 128]
+            for j in 0..128u64 {
+                let sum: f32 = 0.0f32
+                let ro: u64 = sbase + j * 128u64
+                for i in 0..128u64 { sum += states[ro + i] * k_norm[hk * 128u64 + i] }
+                delta[j] = (v_conv[h * 128u64 + j] - sum) * bh
+            }
+            for j in 0..128u64 {
+                let ro: u64 = sbase + j * 128u64
+                for i in 0..128u64 { states[ro + i] = states[ro + i] + delta[j] * k_norm[hk * 128u64 + i] }
+            }
+            let scale: f32 = 1.0f32 / std.f32.sqrt(128.0f32)
+            for j in 0..128u64 {
+                let sum: f32 = 0.0f32
+                let ro: u64 = sbase + j * 128u64
+                for i in 0..128u64 { sum += states[ro + i] * q_norm[hk * 128u64 + i] }
+                attn_out[h * 128u64 + j] = sum * scale
+            }
+        }
+        let final_out: [f32; 4096] = [0.0f32; 4096]
+        for h in 0..32u64 {
+            let ss: f64 = 0.0f64
+            for j in 0..128u64 {
+                let vv: f32 = attn_out[h * 128u64 + j]
+                ss += (vv * vv).to_f64()
+            }
+            let mean: f32 = (ss / 128.0f64).to_f32()
+            let sc: f32 = 1.0f32 / std.f32.sqrt(mean + EPS)
+            for j in 0..128u64 {
+                let r: f32 = attn_out[h * 128u64 + j] * sc
+                let wv: f32 = f32_at(all, ssm_norm_w + 4u64 * j)
+                let zval: f32 = qa[qbase + 8192u64 + h * 128u64 + j]
+                final_out[h * 128u64 + j] = r * wv * bl.qwen4kern.sigmoid(zval)
+            }
+        }
+        for i in 0..4096u64 { final_all[t * 4096u64 + i] = final_out[i] }
+    }
+    let fa: [f32] = final_all.view_of()
+    let (soff, sty) = tensor_mt(m, all, "blk.$il.ssm_out.weight")
+    Q4Simd.q4_gpu_gemm_f32(all, soff, 2048u64, 4096u64, sty, fa, B, mut lin_batch)
+}
+
+fn prefill_attn_full(m: bl.model.Model, all: [u8], il: u64, slot: u64, start: u64, hc_batch: [f32], B: u64, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut lin_batch: Vec<f32>) needs { Q4Simd } {
+    let (qoff, qty) = tensor_mt(m, all, "blk.$il.attn_q.weight")
+    let (koff, kty) = tensor_mt(m, all, "blk.$il.attn_k.weight")
+    let (voff, vty) = tensor_mt(m, all, "blk.$il.attn_v.weight")
+    let qraw_all: Vec<f32> = Vec.filled<f32>(B * 8192u64, 0.0f32)
+    let kraw_all: Vec<f32> = Vec.filled<f32>(B * 512u64, 0.0f32)
+    let vraw_all: Vec<f32> = Vec.filled<f32>(B * 512u64, 0.0f32)
+    Q4Simd.q4_gpu_gemm_f32(all, qoff, 8192u64, 2048u64, qty, hc_batch, B, mut qraw_all)
+    Q4Simd.q4_gpu_gemm_f32(all, koff, 512u64, 2048u64, kty, hc_batch, B, mut kraw_all)
+    Q4Simd.q4_gpu_gemm_f32(all, voff, 512u64, 2048u64, vty, hc_batch, B, mut vraw_all)
+    let qra: [f32] = qraw_all.view_of()
+    let kra: [f32] = kraw_all.view_of()
+    let vra: [f32] = vraw_all.view_of()
+    let wqn: u64 = tensor_mt(m, all, "blk.$il.attn_q_norm.weight").0
+    let wkn: u64 = tensor_mt(m, all, "blk.$il.attn_k_norm.weight").0
+    let gated_all: Vec<f32> = Vec.filled<f32>(B * 4096u64, 0.0f32)
+    for t in 0..B {
+        let pos: u64 = start + t
+        let qbase: u64 = t * 8192u64
+        let kbase: u64 = t * 512u64
+        let vbase: u64 = t * 512u64
+        let qn: [f32; 4096] = [0.0f32; 4096]
+        let gate: [f32; 4096] = [0.0f32; 4096]
+        for h in 0..16u64 {
+            let ss: f64 = 0.0f64
+            for d in 0..256u64 {
+                let qv: f32 = qra[qbase + h * 512u64 + d]
+                ss += (qv * qv).to_f64()
+            }
+            let mean: f32 = (ss / 256.0f64).to_f32()
+            let sc: f32 = 1.0f32 / std.f32.sqrt(mean + EPS)
+            for d in 0..256u64 {
+                qn[h * 256u64 + d] = qra[qbase + h * 512u64 + d] * sc * f32_at(all, wqn + 4u64 * d)
+                gate[h * 256u64 + d] = qra[qbase + h * 512u64 + 256u64 + d]
+            }
+            rope_head(mut qn, h * 256u64, pos)
+        }
+        let kn: [f32; 512] = [0.0f32; 512]
+        for h in 0..2u64 {
+            let ss: f64 = 0.0f64
+            for d in 0..256u64 {
+                let kv: f32 = kra[kbase + h * 256u64 + d]
+                ss += (kv * kv).to_f64()
+            }
+            let mean: f32 = (ss / 256.0f64).to_f32()
+            let sc: f32 = 1.0f32 / std.f32.sqrt(mean + EPS)
+            for d in 0..256u64 {
+                kn[h * 256u64 + d] = kra[kbase + h * 256u64 + d] * sc * f32_at(all, wkn + 4u64 * d)
+            }
+            rope_head(mut kn, h * 256u64, pos)
+        }
+        for kvh in 0..2u64 {
+            for d in 0..256u64 {
+                kv_k[kv_k_idx(slot, kvh, d, pos)] = kn[kvh * 256u64 + d]
+                kv_v[kv_idx(slot, kvh, d, pos)] = vra[vbase + kvh * 256u64 + d]
+            }
+        }
+        let gated: [f32; 4096] = [0.0f32; 4096]
+        let scores: [f32; 4096u64] = [0.0f32; 4096u64]
+        for h in 0..16u64 {
+            let kvh: u64 = h / 8u64
+            let mx: f32 = -1e30f32
+            for j in 0..pos + 1u64 {
+                let dot: f32 = 0.0f32
+                for d in 0..256u64 {
+                    dot += qn[h * 256u64 + d] * kv_k[kv_k_idx(slot, kvh, d, j)]
+                }
+                let sv: f32 = dot * 0.0625f32
+                scores[j] = sv
+                if sv > mx { mx = sv }
+            }
+            let sum: f32 = 0.0f32
+            for j in 0..pos + 1u64 {
+                let ev: f32 = std.f32.exp(scores[j] - mx)
+                scores[j] = ev
+                sum += ev
+            }
+            let inv: f32 = 1.0f32 / sum
+            for j in 0..pos + 1u64 { scores[j] = scores[j] * inv }
+            for d in 0..256u64 {
+                let acc: f32 = 0.0f32
+                for j in 0..pos + 1u64 { acc += scores[j] * kv_v[kv_idx(slot, kvh, d, j)] }
+                gated[h * 256u64 + d] = acc * bl.qwen4kern.sigmoid(gate[h * 256u64 + d])
+            }
+        }
+        for i in 0..4096u64 { gated_all[t * 4096u64 + i] = gated[i] }
+    }
+    let ga: [f32] = gated_all.view_of()
+    let (ooff, oty) = tensor_mt(m, all, "blk.$il.attn_output.weight")
+    Q4Simd.q4_gpu_gemm_f32(all, ooff, 2048u64, 4096u64, oty, ga, B, mut lin_batch)
+}
+
+fn prefill_ffn(m: bl.model.Model, all: [u8], il: u64, mixed_batch: [f32], B: u64, mut ffn_all: Vec<f32>) needs { Q4Simd } {
+    let (goff, gty) = tensor_mt(m, all, "blk.$il.ffn_gate_shexp.weight")
+    let (uoff, uty) = tensor_mt(m, all, "blk.$il.ffn_up_shexp.weight")
+    let sg_all: Vec<f32> = Vec.filled<f32>(B * 512u64, 0.0f32)
+    let su_all: Vec<f32> = Vec.filled<f32>(B * 512u64, 0.0f32)
+    Q4Simd.q4_gpu_gemm_f32(all, goff, 512u64, 2048u64, gty, mixed_batch, B, mut sg_all)
+    Q4Simd.q4_gpu_gemm_f32(all, uoff, 512u64, 2048u64, uty, mixed_batch, B, mut su_all)
+    let sga: [f32] = sg_all.view_of()
+    let sua: [f32] = su_all.view_of()
+    let shid_all: Vec<f32> = Vec.filled<f32>(B * 512u64, 0.0f32)
+    for t in 0..B {
+        for i in 0..512u64 {
+            shid_all[t * 512u64 + i] = bl.qwen4kern.silu(sga[t * 512u64 + i]) * sua[t * 512u64 + i]
+        }
+    }
+    let (doff, dty) = tensor_mt(m, all, "blk.$il.ffn_down_shexp.weight")
+    let sha: [f32] = shid_all.view_of()
+    let shexp_all: Vec<f32> = Vec.filled<f32>(B * 2048u64, 0.0f32)
+    Q4Simd.q4_gpu_gemm_f32(all, doff, 2048u64, 512u64, dty, sha, B, mut shexp_all)
+    let shx: [f32] = shexp_all.view_of()
+    let w_ginp: u64 = tensor_mt(m, all, "blk.$il.ffn_gate_inp.weight").0
+    let w_sginp: u64 = tensor_mt(m, all, "blk.$il.ffn_gate_inp_shexp.weight").0
+    let w_gate_exps: u64 = tensor_mt(m, all, "blk.$il.ffn_gate_exps.weight").0
+    let w_up_exps: u64 = tensor_mt(m, all, "blk.$il.ffn_up_exps.weight").0
+    let w_down_exps: u64 = tensor_mt(m, all, "blk.$il.ffn_down_exps.weight").0
+    for t in 0..B {
+        let xv: [f32; 2048] = [0.0f32; 2048]
+        for i in 0..2048u64 { xv[i] = mixed_batch[t * 2048u64 + i] }
+        let moe_logits: [f32; 256] = [0.0f32; 256]
+        Q4Simd.q4_matvec_f32(all, w_ginp, 256u64, 2048u64, xv, mut moe_logits)
+        let mx: f32 = moe_logits[0]
+        for e in 0..256u64 { if moe_logits[e] > mx { mx = moe_logits[e] } }
+        let probs: [f32; 256] = [0.0f32; 256]
+        let psum: f32 = 0.0f32
+        for e in 0..256u64 {
+            let ev: f32 = std.f32.exp(moe_logits[e] - mx)
+            probs[e] = ev
+            psum += ev
+        }
+        for e in 0..256u64 { probs[e] = probs[e] / psum }
+        let ids: [u64; 8] = [0u64; 8]
+        let used: [u32; 256] = [0u32; 256]
+        for k in 0..8u64 {
+            let best: u64 = 0u64
+            let bestv: f32 = -1.0f32
+            for e in 0..256u64 {
+                if used[e] == 0u32 && probs[e] > bestv {
+                    bestv = probs[e]
+                    best = e
+                }
+            }
+            used[best] = 1u32
+            ids[k] = best
+        }
+        let wsum: f32 = 0.0f32
+        let wsel: [f32; 8] = [0.0f32; 8]
+        for k in 0..8u64 { wsel[k] = probs[ids[k]]; wsum += wsel[k] }
+        let wclamp: f32 = if wsum < 6.103515625e-5f32 { 6.103515625e-5f32 } else { wsum }
+        let wnorm: [f32; 8] = [0.0f32; 8]
+        for k in 0..8u64 { wnorm[k] = wsel[k] / wclamp }
+        let qd_r: [f32; 8] = [0.0f32; 8]
+        let q8_r: [i8; 2048] = [0i8; 2048]
+        let bs_r: [i16; 128] = [0i16; 128]
+        bl.qwen4kern.quant_q8_k(xv, 0u64, 2048u64, mut qd_r, mut q8_r, mut bs_r)
+        let moe_out: [f32; 2048] = [0.0f32; 2048]
+        let moe_gate_all: [f32; 4096] = [0.0f32; 4096]
+        let moe_up_all: [f32; 4096] = [0.0f32; 4096]
+        let moe_down_all: [f32; 16384] = [0.0f32; 16384]
+        let gate_offs: [u64; 8] = [0u64; 8]
+        let up_offs: [u64; 8] = [0u64; 8]
+        let down_offs: [u64; 8] = [0u64; 8]
+        for k in 0..8u64 {
+            let e: u64 = ids[k]
+            if il < 24u64 {
+                let eb: u64 = e * 204800u64
+                gate_offs[k] = w_gate_exps + eb
+                up_offs[k] = w_up_exps + eb
+            } else if il < 32u64 {
+                let eb: u64 = e * 229376u64
+                gate_offs[k] = w_gate_exps + eb
+                up_offs[k] = w_up_exps + eb
+            } else {
+                let eb: u64 = e * 270336u64
+                gate_offs[k] = w_gate_exps + eb
+                up_offs[k] = w_up_exps + eb
+            }
+            if il < 32u64 {
+                down_offs[k] = w_down_exps + e * 270336u64
+            } else {
+                down_offs[k] = w_down_exps + e * 303104u64
+            }
+        }
+        if il < 24u64 {
+            Q4Simd.q4_expert_gate_up_iq1s_q8(all, gate_offs, up_offs, 512u64, 2048u64, q8_r, qd_r, bs_r, mut moe_gate_all, mut moe_up_all)
+        } else if il < 32u64 {
+            Q4Simd.q4_expert_gate_up_iq1m_q8(all, gate_offs, up_offs, 512u64, 2048u64, q8_r, qd_r, bs_r, mut moe_gate_all, mut moe_up_all)
+        } else {
+            Q4Simd.q4_expert_gate_up_iq2xxs_q8(all, gate_offs, up_offs, 512u64, 2048u64, q8_r, qd_r, bs_r, mut moe_gate_all, mut moe_up_all)
+        }
+        let qd_h_all: [f32; 16] = [0.0f32; 16]
+        let q8_h_all: [i8; 4096] = [0i8; 4096]
+        let bsh_all: [i16; 256] = [0i16; 256]
+        for k in 0..8u64 {
+            let hid: [f32; 512] = [0.0f32; 512]
+            for i in 0..512u64 {
+                let hidv: f32 = bl.qwen4kern.silu(moe_gate_all[k * 512u64 + i]) * moe_up_all[k * 512u64 + i]
+                hid[i] = hidv
+            }
+            let qd_h: [f32; 2] = [0.0f32; 2]
+            let q8_h: [i8; 512] = [0i8; 512]
+            let bsh: [i16; 32] = [0i16; 32]
+            bl.qwen4kern.quant_q8_k(hid, 0u64, 512u64, mut qd_h, mut q8_h, mut bsh)
+            for i in 0..2u64 { qd_h_all[k * 2u64 + i] = qd_h[i] }
+            for i in 0..512u64 { q8_h_all[k * 512u64 + i] = q8_h[i] }
+            for i in 0..32u64 { bsh_all[k * 32u64 + i] = bsh[i] }
+        }
+        if il < 32u64 {
+            Q4Simd.q4_expert_down_iq2xxs_q8(all, down_offs, q8_h_all, qd_h_all, bsh_all, 2048u64, 512u64, mut moe_down_all)
+        } else {
+            Q4Simd.q4_expert_down_iq2xs_q8(all, down_offs, q8_h_all, qd_h_all, bsh_all, 2048u64, 512u64, mut moe_down_all)
+        }
+        for k in 0..8u64 {
+            for i in 0..2048u64 {
+                moe_out[i] = moe_out[i] + wnorm[k] * moe_down_all[k * 2048u64 + i]
+            }
+        }
+        let sgate: f32 = bl.qwen4kern.dot_row_f32(all, w_sginp, 2048u64, xv, 0u64)
+        let ssig: f32 = bl.qwen4kern.sigmoid(sgate)
+        for i in 0..2048u64 {
+            ffn_all[t * 2048u64 + i] = moe_out[i] + shx[t * 2048u64 + i] * ssig
+        }
+    }
+}
+
+fn prefill_batch_env() -> u64 needs { std.sys.Env } {
+    let v: u64 = match std.sys.Env.var("Q4_PREFILL_BATCH") {
+        .Some(s) => std.num.parse_u64(s) ?? 0u64,
+        .None => 0u64,
+    }
+    if v > 1024u64 { 1024u64 } else { v }
+}
+
+fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, row_bytes: u64, ids: [u64], start: u64, B: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut logits: Vec<f32>) needs { std.sys.Fs, Q4Simd } {
+    let hc_batch: Vec<f32> = Vec.filled<f32>(B * 8192u64, 0.0f32)
+    for t in 0..B {
+        let tok: u64 = ids[start + t]
+        let emb: [f32; 2048] = [0.0f32; 2048]
+        dequant_row_iq4nl(all, m.tabs[ti] + tok * row_bytes, 64u64, mut emb)
+        for s in 0..4u64 {
+            for i in 0..2048u64 { hc_batch[t * 8192u64 + s * 2048u64 + i] = emb[i] }
+        }
+    }
+    for il in 0..40u64 {
+        if il == 1u64 {
+            prefill_ple_batch(m, all, all2, ple_base, ids, start, B, mut ple_hist, mut hc_batch)
+        }
+        let attn_mixed: Vec<f32> = Vec.filled<f32>(B * 2048u64, 0.0f32)
+        let inject_a: Vec<f32> = Vec.filled<f32>(B * 4u64, 0.0f32)
+        let hcb: [f32] = hc_batch.view_of()
+        prefill_hc_mix(m, all, il, false, hcb, B, mut attn_mixed, mut inject_a)
+        let lin_batch: Vec<f32> = Vec.filled<f32>(B * 2048u64, 0.0f32)
+        let am: [f32] = attn_mixed.view_of()
+        if (il % 4u64) == 3u64 {
+            prefill_attn_full(m, all, il, il / 4u64, start, am, B, mut kv_k, mut kv_v, mut lin_batch)
+        } else {
+            let slot: u64 = il - il / 4u64
+            prefill_attn_recr(m, all, il, slot, am, B, mut states, mut conv_hist, mut lin_batch)
+        }
+        let ia: [f32] = inject_a.view_of()
+        let lb: [f32] = lin_batch.view_of()
+        for t in 0..B {
+            for s in 0..4u64 {
+                let w: f32 = 2.0f32 * bl.qwen4kern.sigmoid(ia[t * 4u64 + s])
+                for i in 0..2048u64 {
+                    let idx: u64 = t * 8192u64 + s * 2048u64 + i
+                    hc_batch[idx] = hc_batch[idx] + lb[t * 2048u64 + i] * w
+                }
+            }
+        }
+        let ffn_mixed: Vec<f32> = Vec.filled<f32>(B * 2048u64, 0.0f32)
+        let inject_f: Vec<f32> = Vec.filled<f32>(B * 4u64, 0.0f32)
+        let hcb2: [f32] = hc_batch.view_of()
+        prefill_hc_mix(m, all, il, true, hcb2, B, mut ffn_mixed, mut inject_f)
+        let ffn_batch: Vec<f32> = Vec.filled<f32>(B * 2048u64, 0.0f32)
+        let fm: [f32] = ffn_mixed.view_of()
+        prefill_ffn(m, all, il, fm, B, mut ffn_batch)
+        let ifa: [f32] = inject_f.view_of()
+        let fb: [f32] = ffn_batch.view_of()
+        for t in 0..B {
+            for s in 0..4u64 {
+                let w: f32 = 2.0f32 * bl.qwen4kern.sigmoid(ifa[t * 4u64 + s])
+                for i in 0..2048u64 {
+                    let idx: u64 = t * 8192u64 + s * 2048u64 + i
+                    hc_batch[idx] = hc_batch[idx] + fb[t * 2048u64 + i] * w
+                }
+            }
+        }
+    }
+    let last_off: u64 = (B - 1u64) * 8192u64
+    let last_hc: Vec<f32> = Vec.filled<f32>(8192u64, 0.0f32)
+    for i in 0..8192u64 {
+        let hv: f32 = hc_batch[last_off + i]
+        res[i] = hv
+        last_hc[i] = hv
+    }
+    let result_norm: Vec<f32> = Vec.filled<f32>(2048u64, 0.0f32)
+    let dummy_inj: Vec<f32> = Vec.filled<f32>(4u64, 0.0f32)
+    hc_mix(m, all, 0u64, false, true, last_hc, mut result_norm, mut dummy_inj, "")
+    let rv: [f32] = result_norm.view_of()
+    let qd: [f32; 8] = [0.0f32; 8]
+    let q8: [i8; 2048] = [0i8; 2048]
+    let bs: [i16; 128] = [0i16; 128]
+    bl.qwen4kern.quant_q8_k(rv, 0u64, 2048u64, mut qd, mut q8, mut bs)
+    let (aoff, aty) = tensor_mt(m, all, "output.weight")
+    if aty == bl.model.T_Q4_K {
+        Q4Simd.q4_accel_head(rv, mut logits, all, aoff, 248320u64, 2048u64, q8, qd, bs)
+    } else {
+        mv_q8k(m, all, "output.weight", 248320u64, 2048u64, q8, qd, bs, mut logits)
+    }
+}
+
 fn process_layer(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, il: u64, pos: u64, curtok: u64, ctx1: u64, ctx2: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, dump: bool, dumpdir: str, sdir: str, tokstep: u64, mut ad: [f32; 40]) -> f32 needs { std.sys.Fs, Q4Simd } {
     if il == 1u64 {
         apply_ple(m, all, all2, ple_base, curtok, ctx1, ctx2, mut ple_hist, mut res, sdir)
@@ -1248,7 +1824,30 @@ fn send_stdout(out: [u8]) -> bool needs { std.sys.Stdio } {
     try { std.sys.Stdio.write_out(out)?; true } catch { std.sys.IoError { .. } => false }
 }
 
-fn serve_loop(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, row_bytes: u64, t: bl.qwen4read.Tok, nv: u64, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut res: Vec<f32>, mut logits: Vec<f32>) -> u8 needs { std.sys.Fs, std.sys.Stdio, Q4Simd } {
+fn prefill_prompt(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, row_bytes: u64, ids: [u64], np: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut logits: Vec<f32>) needs { std.sys.Fs, std.sys.Env, Q4Simd } {
+    let pbat: u64 = prefill_batch_env()
+    if pbat > 0u64 && np > 0u64 {
+        let st: u64 = 0u64
+        while st < np {
+            let rem: u64 = np - st
+            let b: u64 = if rem > pbat { pbat } else { rem }
+            prefill_chunk(m, all, all2, ple_base, ti, row_bytes, ids, st, b, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits)
+            st += b
+        }
+    } else {
+        let eos: u64 = 248044u64
+        let ldummy: [f32; 80] = [0.0f32; 80]
+        let adummy: [f32; 40] = [0.0f32; 40]
+        for i in 0..np {
+            let tok: u64 = ids[i]
+            let c1: u64 = if i == 0u64 { eos } else { ids[i - 1u64] }
+            let c2: u64 = if i < 2u64 { eos } else { ids[i - 2u64] }
+            run_token(m, all, all2, ple_base, ti, row_bytes, tok, i, c1, c2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, false, "", "", 0u64, mut ldummy, mut adummy)
+        }
+    }
+}
+
+fn serve_loop(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, row_bytes: u64, t: bl.qwen4read.Tok, nv: u64, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut res: Vec<f32>, mut logits: Vec<f32>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, Q4Simd } {
     let eos: u64 = 248044u64
     let ldummy: [f32; 80] = [0.0f32; 80]
     let adummy: [f32; 40] = [0.0f32; 40]
@@ -1301,12 +1900,7 @@ fn serve_loop(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, 
         if eos_id > 0u64 && !contains_id(stop_ids.view_of(), eos_id) { stop_ids.push(eos_id) }
         let t_enc: u64 = std.perf.now_ns()
         let prefill_start: u64 = std.perf.now_ns()
-        for i in 0..np {
-            let tok: u64 = ids[i]
-            let c1: u64 = if i == 0u64 { eos } else { ids[i - 1u64] }
-            let c2: u64 = if i < 2u64 { eos } else { ids[i - 2u64] }
-            run_token(m, all, all2, ple_base, ti, row_bytes, tok, i, c1, c2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, false, "", "", 0u64, mut ldummy, mut adummy)
-        }
+        prefill_prompt(m, all, all2, ple_base, ti, row_bytes, ids.view_of(), np, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits)
         let t_prefill: u64 = std.perf.now_ns()
         let emitted: Vec<u64> = Vec.with_capacity<u64>(cap)
         let chosen0: u64 = argmax_v(logits.view_of(), nv)
@@ -1502,11 +2096,19 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         let maxgen: u64 = decode_steps
         let ldummy: [f32; 80] = [0.0f32; 80]
         let adummy: [f32; 40] = [0.0f32; 40]
-        for i in 0..np {
-            let tok: u64 = ids64[i]
-            let c1: u64 = if i == 0u64 { eos } else { ids64[i - 1u64] }
-            let c2: u64 = if i < 2u64 { eos } else { ids64[i - 2u64] }
-            run_token(m, all, all2, ple_base, ti, row_bytes, tok, i, c1, c2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, false, prefix, "", 0u64, mut ldummy, mut adummy)
+        let pt0: u64 = std.perf.now_ns()
+        prefill_prompt(m, all, all2, ple_base, ti, row_bytes, ids64.view_of(), np, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits)
+        let pt1: u64 = std.perf.now_ns()
+        let pms: f64 = (pt1 - pt0).to_f64() / 1000000.0f64
+        let pbps: f64 = if pms > 0.0f64 { np.to_f64() * 1000.0f64 / pms } else { 0.0f64 }
+        out.push("gen_prefill tokens: $np ms: $pms ms_per_token: ${pms / np.to_f64()} tok_per_s: $pbps\n")
+        let gpath: str = match std.sys.Env.var("Q4_LOGITS_OUT") { .Some(v) => v, .None => "" }
+        if gpath.len > 0u64 {
+            dump_f32(gpath, logits.view_of(), nv)
+        }
+        let ghpath: str = match std.sys.Env.var("Q4_PROMPT_HIDDEN") { .Some(v) => v, .None => "" }
+        if ghpath.len > 0u64 {
+            dump_f32(ghpath, res.view_of(), 8192u64)
         }
         let gen: Vec<u64> = Vec.with_capacity<u64>(maxgen)
         let rng: u64 = 12345u64
@@ -1598,12 +2200,7 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let ldummy: [f32; 80] = [0.0f32; 80]
     let adummy: [f32; 40] = [0.0f32; 40]
     // prompt processing
-    for i in 0..np {
-        let tok: u64 = ids64[i]
-        let c1: u64 = if i == 0u64 { eos } else { ids64[i - 1u64] }
-        let c2: u64 = if i < 2u64 { eos } else { ids64[i - 2u64] }
-        run_token(m, all, all2, ple_base, ti, row_bytes, tok, i, c1, c2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, false, prefix, "", 0u64, mut ldummy, mut adummy)
-    }
+    prefill_prompt(m, all, all2, ple_base, ti, row_bytes, ids64.view_of(), np, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits)
     let hpath: str = match std.sys.Env.var("Q4_PROMPT_HIDDEN") { .Some(v) => v, .None => "" }
     if hpath.len > 0u64 {
         let rv: [f32] = res.view_of()

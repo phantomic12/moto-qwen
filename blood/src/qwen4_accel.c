@@ -19,6 +19,11 @@ extern void q4_matvec_q4k_q8(const uint8_t *w, size_t wlen, uint64_t abs_off,
                              const float *qd, size_t qdlen,
                              const int16_t *bs, size_t bslen,
                              float *y, size_t ylen);
+extern void q4_gpu_gemm_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
+                            uint64_t rows, uint64_t cols, uint32_t type,
+                            const float *x, size_t xlen, uint64_t B,
+                            float *y, size_t ylen);
+extern void q4_gpu_warmup(void);
 
 // Offsets from include/QNN headers, QAIRT 2.53.0.261127 (see tools/npu/qnn_abi.txt).
 #define Q4_QNN_IFACE_OFF_backendCreate            48
@@ -438,6 +443,7 @@ static void verify_against_cpu(const float *y, size_t n, uint64_t rows, uint64_t
 }
 
 void q4_accel_warmup(void) {
+    if (env_is("Q4_ACCEL", "gpu")) { q4_gpu_warmup(); return; }
     if (!env_is("Q4_ACCEL", "npu")) return;
     if (!g_exit_installed) {
         atexit(accel_report);
@@ -480,6 +486,10 @@ void q4_accel_head(const float *x, size_t xlen, float *y, size_t ylen,
             fwrite(x, sizeof(float), xlen, df);
             fclose(df);
         }
+    }
+    if (env_is("Q4_ACCEL", "gpu") && ylen >= rows && xlen >= cols) {
+        q4_gpu_gemm_f32(w, wlen, abs_off, rows, cols, 12u, x, xlen, 1u, y, ylen);
+        return;
     }
     if (!env_is("Q4_ACCEL", "npu") || ylen < rows) {
         q4_matvec_q4k_q8(w, wlen, abs_off, rows, cols, q8, q8len, qd, qdlen, bs, bslen, y, ylen);
