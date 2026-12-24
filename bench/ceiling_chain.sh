@@ -2,8 +2,9 @@
 # Wait for the prefill sweep to exit, then run bench/ceiling_probe.sh for
 # MAXSEQ 4096, 8192 and 16384 with f32 and q4_0 KV.
 # Spare port 8091 only. Writes six rows to bench/ceiling.csv.
-# Optional per-MAXSEQ binaries: set BLOOD_BIN_4096 / BLOOD_BIN_8192 /
-# BLOOD_BIN_16384 to a phone path if a build differs from the probe default.
+# Per-MAXSEQ binaries on the phone: qwen4_stack_4k / _8k / _16k under
+# /data/local/tmp/qwen4chat/bin/. BLOOD_BIN_4096 / BLOOD_BIN_8192 /
+# BLOOD_BIN_16384 override them.
 # Usage: bench/ceiling_chain.sh [SWEEP_PID] [OUT_CSV]
 set -u
 cd "$(dirname "$0")/.."
@@ -27,13 +28,15 @@ echo "$(ts) CHAIN sweep pid $SWEEP_PID exited"
 run_probe() {
   seq=$1
   kv=$2
+  case $seq in
+    4096) def=/data/local/tmp/qwen4chat/bin/qwen4_stack_4k ;;
+    8192) def=/data/local/tmp/qwen4chat/bin/qwen4_stack_8k ;;
+    16384) def=/data/local/tmp/qwen4chat/bin/qwen4_stack_16k ;;
+    *) def=/data/local/tmp/q4android/qwen4_stack_gpu ;;
+  esac
   bin_var="BLOOD_BIN_$seq"
-  bin=$(eval "echo \"\${$bin_var:-}\"")
-  if [ -n "$bin" ]; then
-    set -- "$seq" "$kv" "$bin" "$OUT"
-  else
-    set -- "$seq" "$kv" /data/local/tmp/q4android/qwen4_stack_gpu "$OUT"
-  fi
+  bin=$(eval "echo \"\${$bin_var:-$def}\"")
+  set -- "$seq" "$kv" "$bin" "$OUT"
   before=$(wc -l < "$OUT" 2>/dev/null | tr -d ' ')
   echo "$(ts) CHAIN START $seq $kv bin=$3"
   timeout -k 15 "$RUN_TIMEOUT" sh bench/ceiling_probe.sh "$@"
