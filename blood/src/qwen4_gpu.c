@@ -14,7 +14,9 @@
 #include <time.h>
 #include <dlfcn.h>
 
-#include "qwen4_gpu_kernels.inc"
+#include "qwen4_gpu_kernels_tb.inc"
+#define Q4_GPU_NTV 3
+static const int Q4_GPU_TB_VALS[Q4_GPU_NTV] = {1, 4, 8};
 
 typedef int32_t cl_int;
 typedef uint32_t cl_uint;
@@ -100,8 +102,9 @@ typedef struct {
     cl_context ctx;
     cl_command_queue q;
     cl_device_id dev;
-    cl_program prog;
-    cl_kernel k_q4k, k_q5k, k_q80, k_bf16;
+    cl_program prog[Q4_GPU_NTV];
+    cl_kernel k_q4k[Q4_GPU_NTV], k_q5k[Q4_GPU_NTV], k_q80[Q4_GPU_NTV], k_bf16[Q4_GPU_NTV];
+    int tb_force, lws_force, lws_dim_force;
     cl_mem in_aq, in_qd, in_bs, in_x16, out_buf;
     size_t in_aq_sz, in_qd_sz, in_bs_sz, in_x16_sz, out_sz;
     int8_t *h_aq;
@@ -119,6 +122,10 @@ typedef struct {
     uint64_t calls;
     uint64_t traffic_bytes;
     double gpu_ns;
+    uint64_t type_calls[4], type_bytes[4];
+    double type_ns[4];
+    double cpu_ns, quant_ns;
+    uint32_t skip_mask;
     int verify;
     int disabled;
     int exit_installed;
@@ -164,7 +171,7 @@ static uint64_t gpu_mem_avail_kb(void) {
     return v;
 }
 static void gpu_report(void) {
-    if (g_gpu.calls > 0 || g_gpu.cache_count > 0 || g_gpu.disabled) {
+    if (g_gpu.calls > 0 || g_gpu.cache_count > 0 || g_gpu.disabled || g_gpu.cpu_ns > 0.0) {
         double ms = g_gpu.gpu_ns / 1e6;
         double gbs = g_gpu.gpu_ns > 0.0 ? (double)g_gpu.traffic_bytes / g_gpu.gpu_ns : 0.0;
         fprintf(stderr, "q4_gpu: calls=%llu gpu_ms=%.3f avg_ms=%.3f traffic_mb=%.1f gbs=%.2f cache=%d entries=%.1fMB disabled=%d rss_kb=%llu memavail_kb=%llu\n",
@@ -174,6 +181,14 @@ static void gpu_report(void) {
                 g_gpu.cache_count, (double)g_gpu.cache_bytes / (1024.0 * 1024.0),
                 g_gpu.disabled, (unsigned long long)gpu_rss_kb(),
                 (unsigned long long)gpu_mem_avail_kb());
+        fprintf(stderr, "q4_gpu:   cpu_fallback_ms=%.3f quant_ms=%.3f\n", g_gpu.cpu_ns / 1e6, g_gpu.quant_ns / 1e6);
+        const char *tn[4] = {"Q4_K", "Q5_K", "Q8_0", "BF16"};
+        for (int ti = 0; ti < 4; ++ti) {
+            if (g_gpu.type_calls[ti])
+                fprintf(stderr, "q4_gpu:   %s calls=%llu ms=%.3f gbs=%.2f\n", tn[ti],
+                        (unsigned long long)g_gpu.type_calls[ti], g_gpu.type_ns[ti] / 1e6,
+                        g_gpu.type_ns[ti] > 0.0 ? (double)g_gpu.type_bytes[ti] / g_gpu.type_ns[ti] : 0.0);
+        }
     }
 }
 
@@ -269,34 +284,56 @@ static int gpu_init(void) {
         g_gpu.state = -1;
         return -1;
     }
-    const char *src = KERNEL_SRC;
-    size_t slen = strlen(src);
     double tb0 = gpu_now_ns();
-    g_gpu.prog = g_gpu.cl.CreateProgramWithSource(g_gpu.ctx, 1, &src, &slen, &err);
-    if (err != CL_SUCCESS || !g_gpu.prog) {
-        fprintf(stderr, "q4_gpu: CreateProgramWithSource err=%d\n", (int)err);
-        g_gpu.state = -1;
-        return -1;
+    for (int vi = 0; vi < Q4_GPU_NTV; ++vi) {
+        char prefix[64];
+        snprintf(prefix, sizeof(prefix), "#define TB %d\n", Q4_GPU_TB_VALS[vi]);
+        size_t plen = strlen(prefix), slen = strlen(KERNEL_SRC);
+        char *src = (char *)malloc(plen + slen + 1);
+        if (!src) { g_gpu.state = -1; return -1; }
+        memcpy(src, prefix, plen);
+        memcpy(src + plen, KERNEL_SRC, slen + 1);
+        const char *psrc = src;
+        size_t psz = plen + slen;
+        g_gpu.prog[vi] = g_gpu.cl.CreateProgramWithSource(g_gpu.ctx, 1, &psrc, &psz, &err);
+        if (err != CL_SUCCESS || !g_gpu.prog[vi]) {
+            fprintf(stderr, "q4_gpu: CreateProgramWithSource TB=%d err=%d\n", Q4_GPU_TB_VALS[vi], (int)err);
+            free(src);
+            g_gpu.state = -1;
+            return -1;
+        }
+        err = g_gpu.cl.BuildProgram(g_gpu.prog[vi], 1, &g_gpu.dev, "", NULL, NULL);
+        if (err != CL_SUCCESS) {
+            char log[16384];
+            size_t lsz = 0;
+            memset(log, 0, sizeof(log));
+            g_gpu.cl.GetProgramBuildInfo(g_gpu.prog[vi], g_gpu.dev, CL_PROGRAM_BUILD_LOG, sizeof(log) - 1, log, &lsz);
+            fprintf(stderr, "q4_gpu: BuildProgram TB=%d err=%d log:\n%s\n", Q4_GPU_TB_VALS[vi], (int)err, log);
+            free(src);
+            g_gpu.state = -1;
+            return -1;
+        }
+        free(src);
+        g_gpu.k_q4k[vi] = g_gpu.cl.CreateKernel(g_gpu.prog[vi], "gemm_q4k", &err);
+        if (err == CL_SUCCESS) g_gpu.k_q5k[vi] = g_gpu.cl.CreateKernel(g_gpu.prog[vi], "gemm_q5k", &err);
+        if (err == CL_SUCCESS) g_gpu.k_q80[vi] = g_gpu.cl.CreateKernel(g_gpu.prog[vi], "gemm_q80", &err);
+        if (err == CL_SUCCESS) g_gpu.k_bf16[vi] = g_gpu.cl.CreateKernel(g_gpu.prog[vi], "gemm_bf16", &err);
+        if (err != CL_SUCCESS) {
+            fprintf(stderr, "q4_gpu: CreateKernel TB=%d err=%d\n", Q4_GPU_TB_VALS[vi], (int)err);
+            g_gpu.state = -1;
+            return -1;
+        }
     }
-    err = g_gpu.cl.BuildProgram(g_gpu.prog, 1, &g_gpu.dev, "", NULL, NULL);
     double tb1 = gpu_now_ns();
-    if (err != CL_SUCCESS) {
-        char log[16384];
-        size_t lsz = 0;
-        memset(log, 0, sizeof(log));
-        g_gpu.cl.GetProgramBuildInfo(g_gpu.prog, g_gpu.dev, CL_PROGRAM_BUILD_LOG, sizeof(log) - 1, log, &lsz);
-        fprintf(stderr, "q4_gpu: BuildProgram err=%d log:\n%s\n", (int)err, log);
-        g_gpu.state = -1;
-        return -1;
-    }
-    g_gpu.k_q4k = g_gpu.cl.CreateKernel(g_gpu.prog, "gemm_q4k", &err);
-    if (err == CL_SUCCESS) g_gpu.k_q5k = g_gpu.cl.CreateKernel(g_gpu.prog, "gemm_q5k", &err);
-    if (err == CL_SUCCESS) g_gpu.k_q80 = g_gpu.cl.CreateKernel(g_gpu.prog, "gemm_q80", &err);
-    if (err == CL_SUCCESS) g_gpu.k_bf16 = g_gpu.cl.CreateKernel(g_gpu.prog, "gemm_bf16", &err);
-    if (err != CL_SUCCESS) {
-        fprintf(stderr, "q4_gpu: CreateKernel err=%d\n", (int)err);
-        g_gpu.state = -1;
-        return -1;
+    {
+        const char *e = getenv("Q4_GPU_TB");
+        g_gpu.tb_force = e && *e ? atoi(e) : 0;
+        e = getenv("Q4_GPU_LWS");
+        g_gpu.lws_force = e && *e ? atoi(e) : 0;
+        e = getenv("Q4_GPU_LWDIM");
+        g_gpu.lws_dim_force = e && *e ? atoi(e) : -1;
+        e = getenv("Q4_GPU_SKIP_MASK");
+        g_gpu.skip_mask = e && *e ? (uint32_t)strtoul(e, NULL, 0) : 0u;
     }
     g_gpu.cache_cap = 128;
     g_gpu.cache = (WCacheEntry *)calloc((size_t)g_gpu.cache_cap, sizeof(WCacheEntry));
@@ -306,8 +343,8 @@ static int gpu_init(void) {
         g_gpu.exit_installed = 1;
     }
     g_gpu.state = 1;
-    fprintf(stderr, "q4_gpu: ready build_ms=%.1f cache_max_mb=%ld verify=%d\n",
-            (tb1 - tb0) / 1e6, mb, g_gpu.verify);
+    fprintf(stderr, "q4_gpu: ready build_ms=%.1f cache_max_mb=%ld verify=%d tb_force=%d lws_force=%d lws_dim=%d\n",
+            (tb1 - tb0) / 1e6, mb, g_gpu.verify, g_gpu.tb_force, g_gpu.lws_force, g_gpu.lws_dim_force);
     return 0;
 }
 
@@ -451,7 +488,7 @@ static void gpu_quant_bf16(const float *x, uint64_t n, uint16_t *out) {
 static void gpu_ensure_host(void) {
     // Host staging buffers are grown by callers; kept here for symmetry.
 }
-static int gpu_cpu_fallback(uint32_t type, const uint8_t *w, size_t wlen,
+static int gpu_cpu_fallback_inner(uint32_t type, const uint8_t *w, size_t wlen,
                             uint64_t abs_off, uint64_t rows, uint64_t cols,
                             const float *x, uint64_t B, float *y) {
     uint64_t blocks = gpu_blocks(type, cols);
@@ -482,6 +519,14 @@ static int gpu_cpu_fallback(uint32_t type, const uint8_t *w, size_t wlen,
     }
     free(aq); free(qd); free(bs); free(x16);
     return 0;
+}
+static int gpu_cpu_fallback(uint32_t type, const uint8_t *w, size_t wlen,
+                            uint64_t abs_off, uint64_t rows, uint64_t cols,
+                            const float *x, uint64_t B, float *y) {
+    double t0 = gpu_now_ns();
+    int r = gpu_cpu_fallback_inner(type, w, wlen, abs_off, rows, cols, x, B, y);
+    g_gpu.cpu_ns += gpu_now_ns() - t0;
+    return r;
 }
 
 static cl_mem gpu_weight_buffer(const uint8_t *w, size_t wlen, uint64_t abs_off,
@@ -565,8 +610,16 @@ void q4_gpu_gemm_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
                      const float *x, size_t xlen, uint64_t B,
                      float *y, size_t ylen) {
     if (B == 0 || rows == 0 || cols == 0 || ylen < rows * B || xlen < cols * B) return;
-    if (!gpu_env_is("Q4_ACCEL", "gpu") || g_gpu.disabled || !gpu_supported(type) ||
-        (type == T_Q8_0 && B >= 256u)) {
+    {
+        uint32_t bit = type == T_Q4_K ? 1u : type == T_Q5_K ? 2u : type == T_Q8_0 ? 4u : 8u;
+        if (!gpu_env_is("Q4_ACCEL", "gpu") || g_gpu.disabled || !gpu_supported(type) ||
+            (type == T_Q8_0 && B >= 256u) || (g_gpu.skip_mask & bit)) {
+            if (gpu_cpu_fallback(type, w, wlen, abs_off, rows, cols, x, B, y) != 0)
+                for (size_t i = 0; i < ylen; ++i) y[i] = 0.0f;
+            return;
+        }
+    }
+    if (0) {
         if (gpu_env_is("Q4_ACCEL", "gpu") && (type == T_Q8_0 && B >= 256u)) {
             // Documented benchmark result: Q8_0 at large batches is slower on GPU.
         }
@@ -620,6 +673,7 @@ void q4_gpu_gemm_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
         if (!p) goto cpu_fallback;
         g_gpu.h_x16 = p; g_gpu.h_x16_sz = x16_need;
     }
+    double tq0 = gpu_now_ns();
     for (uint64_t t = 0; t < B; ++t) {
         const float *xt = x + t * cols;
         if (type == T_BF16) {
@@ -631,6 +685,7 @@ void q4_gpu_gemm_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
                           g_gpu.h_bs + t * blocks * 16u);
         }
     }
+    g_gpu.quant_ns += gpu_now_ns() - tq0;
     if (type != T_BF16) {
         if (gpu_ensure_buf(&g_gpu.in_aq, &g_gpu.in_aq_sz, aq_need, CL_MEM_READ_WRITE, NULL) != 0) goto cpu_fallback;
         if (gpu_ensure_buf(&g_gpu.in_qd, &g_gpu.in_qd_sz, qd_need, CL_MEM_READ_WRITE, NULL) != 0) goto cpu_fallback;
@@ -639,11 +694,19 @@ void q4_gpu_gemm_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
     if (x16_need && gpu_ensure_buf(&g_gpu.in_x16, &g_gpu.in_x16_sz, x16_need, CL_MEM_READ_WRITE, NULL) != 0) goto cpu_fallback;
     if (gpu_ensure_buf(&g_gpu.out_buf, &g_gpu.out_sz, y_need, CL_MEM_READ_WRITE, NULL) != 0) goto cpu_fallback;
 
+    int vi;
+    if (g_gpu.tb_force == 1) vi = 0;
+    else if (g_gpu.tb_force == 4) vi = 1;
+    else if (g_gpu.tb_force == 8) vi = 2;
+    else if (B <= 1u) vi = 0;
+    else vi = 1;
+    int tbv = Q4_GPU_TB_VALS[vi];
+    cl_kernel k = type == T_Q4_K ? g_gpu.k_q4k[vi] : type == T_Q5_K ? g_gpu.k_q5k[vi]
+                 : type == T_Q8_0 ? g_gpu.k_q80[vi] : g_gpu.k_bf16[vi];
     double t0 = gpu_now_ns();
     cl_int err = CL_SUCCESS;
     if (type == T_BF16) {
         err = g_gpu.cl.EnqueueWriteBuffer(g_gpu.q, g_gpu.in_x16, CL_TRUE, 0, x16_need, g_gpu.h_x16, 0, NULL, NULL);
-        cl_kernel k = g_gpu.k_bf16;
         int rows_i = (int)rows, cols_i = (int)cols, B_i = (int)B;
         if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(k, 0, sizeof(cl_mem), &wb);
         if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(k, 1, sizeof(cl_mem), &g_gpu.in_x16);
@@ -658,7 +721,6 @@ void q4_gpu_gemm_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
         if (err == CL_SUCCESS && bs_need)
             err = g_gpu.cl.EnqueueWriteBuffer(g_gpu.q, g_gpu.in_bs, CL_TRUE, 0, bs_need, g_gpu.h_bs, 0, NULL, NULL);
         if (type == T_Q8_0) {
-            cl_kernel k = g_gpu.k_q80;
             int rows_i = (int)rows, cols_i = (int)cols, B_i = (int)B;
             if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(k, 0, sizeof(cl_mem), &wb);
             if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(k, 1, sizeof(cl_mem), &g_gpu.in_aq);
@@ -668,7 +730,6 @@ void q4_gpu_gemm_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
             if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(k, 5, sizeof(int), &cols_i);
             if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(k, 6, sizeof(int), &B_i);
         } else {
-            cl_kernel k = type == T_Q4_K ? g_gpu.k_q4k : g_gpu.k_q5k;
             int rows_i = (int)rows, cols_i = (int)cols, B_i = (int)B;
             if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(k, 0, sizeof(cl_mem), &wb);
             if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(k, 1, sizeof(cl_mem), &g_gpu.in_aq);
@@ -681,16 +742,23 @@ void q4_gpu_gemm_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
         }
     }
     if (err == CL_SUCCESS) {
-        cl_kernel k = type == T_Q4_K ? g_gpu.k_q4k : type == T_Q5_K ? g_gpu.k_q5k : type == T_Q8_0 ? g_gpu.k_q80 : g_gpu.k_bf16;
-        size_t gx = (size_t)B, gy = (size_t)rows;
-        size_t g[2] = {gx, gy};
-        size_t l[2] = {128, 1};
+        size_t ntb = (size_t)((B + (uint64_t)tbv - 1u) / (uint64_t)tbv);
+        size_t g[2] = {(size_t)rows, ntb};
+        size_t l[2] = {1, 1};
         size_t *lp = NULL;
-        if (B < 256u) {
-            if (gx % 128u == 0) { l[0] = 128; l[1] = 1; lp = l; }
-            else if (gy % 128u == 0) { l[0] = 1; l[1] = 128; lp = l; }
+        int lws = g_gpu.lws_force;
+        if (lws <= 0) lws = 64;
+        if (lws > 0) {
+            int dim = g_gpu.lws_dim_force;
+            if (dim == 0) {
+                if ((size_t)rows % (size_t)lws == 0) { l[0] = (size_t)lws; l[1] = 1; lp = l; }
+            } else if (dim == 1) {
+                if (ntb % (size_t)lws == 0) { l[0] = 1; l[1] = (size_t)lws; lp = l; }
+            } else {
+                if ((size_t)rows % (size_t)lws == 0) { l[0] = (size_t)lws; l[1] = 1; lp = l; }
+                else if (ntb % (size_t)lws == 0) { l[0] = 1; l[1] = (size_t)lws; lp = l; }
+            }
         }
-        (void)k;
         err = g_gpu.cl.EnqueueNDRangeKernel(g_gpu.q, k, 2, NULL, g, lp, 0, NULL, NULL);
     }
     if (err == CL_SUCCESS)
@@ -704,6 +772,12 @@ void q4_gpu_gemm_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
     g_gpu.calls++;
     g_gpu.traffic_bytes += bytes * B;
     g_gpu.gpu_ns += (t1 - t0);
+    {
+        int ti = type == T_Q4_K ? 0 : type == T_Q5_K ? 1 : type == T_Q8_0 ? 2 : 3;
+        g_gpu.type_calls[ti]++;
+        g_gpu.type_bytes[ti] += bytes * B;
+        g_gpu.type_ns[ti] += (t1 - t0);
+    }
     if (g_gpu.verify) {
         float *ref = (float *)malloc((size_t)rows * (size_t)B * sizeof(float));
         if (ref) {
