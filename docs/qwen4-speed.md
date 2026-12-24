@@ -530,3 +530,34 @@ top-20 18/20; chat prompt through SERVE gave the same-meaning sky-blue
 answer on GPU and CPU (15.15 s vs 11.52 s prefill on the 36-token prompt).
 Detailed numbers, memory, temperature, chat text and what stayed CPU are in
 `docs/blood-gpu.md` section 10.
+
+## Agent session and prompt prefix reuse (2026-12-24)
+
+Tooling: `bench/agent_session.py` runs five turns against `qwen4_stack SERVE`
+on the phone with raw Qwen chat messages (`Q4_THREADS=4 Q4_EXPERT_CACHE=0
+Q4_ACCEL=off Q4_PREFILL_BATCH=128`; CPU exact path). Measured small session
+(targets 20,40,60,80,100; actual prompt tokens 36,83,130,177,224):
+
+| Turn | Prompt tokens | Baseline prefill ms | Prefix prefill ms | Baseline total ms | Prefix total ms |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 36 | 14,378 | 14,306 | 17,283 | 16,538 |
+| 2 | 83 | 32,138 | 21,815 | 35,144 | 24,089 |
+| 3 | 130 | 48,921 | 22,986 | 50,587 | 25,636 |
+| 4 | 177 | 72,704 | 22,556 | 75,629 | 25,275 |
+| 5 | 224 | 87,123 | 22,750 | 90,114 | 25,655 |
+
+Prefix reuse logic in `serve_loop`: keep `cached_ids` (prompt ids plus emitted
+ids) and `cached_kv_n` (positions actually written to KV/states). Compute the
+longest common token prefix `lcp` of the new prompt against `cached_ids`; reuse
+only when `lcp >= cached_kv_n` and `cached_kv_n < np`, then prefill
+`[cached_kv_n, np)` with `prefill_prompt_from`. Otherwise clear
+states/conv/ple and prefill from 0. Recurrent state cannot be rewound. Raw
+message history starts with `<|im_start|>` and is fed as-is; normal prompts
+still use the model template.
+
+Limits: the 2,500-token session was not run (turn 5 alone is about 1,340 s at
+445 ms/token, and 5 turns plus repeats exceed the available run window). The
+measurements above are one round each; three-round spread is not measured.
+The 4096 MAXSEQ ceiling and q4_0 KV ceiling were not measured; q4_0 KV is not
+implemented in Blood. Defaults stay safe and CPU exact. Ports 8080/8000/8090
+and the boot path were not touched.

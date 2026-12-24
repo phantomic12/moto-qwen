@@ -1826,7 +1826,14 @@ fn push_think_tag(mut out: Vec<u8>, closing: bool) {
 
 // Render the model's own chat template for one user turn.
 // Returns (rendered prompt, end-of-turn stop text, used_model_template).
-fn render_chat(m: bl.model.Model, all: [u8], prompt: [u8]) -> (Vec<u8>, Vec<u8>, bool) {
+fn render_chat(m: bl.model.Model, all: [u8], prompt: [u8], tools: [u8]) -> (Vec<u8>, Vec<u8>, bool) {
+    if prompt.len > 13u64 && prompt[0] == 60u8 && prompt[1] == 124u8 && prompt[2] == 105u8 && prompt[3] == 109u8 {
+        let stop: Vec<u8> = Vec.with_capacity<u8>(16u64)
+        push_str_bytes(mut stop, "<|im_end|>")
+        let pv: Vec<u8> = Vec.with_capacity<u8>(prompt.len)
+        push_bytes(mut pv, prompt)
+        return (pv, stop, true)
+    }
     let off: u64 = bl.model.num(m, bl.model.N_CHAT_OFF)
     let len: u64 = bl.model.num(m, bl.model.N_CHAT_LEN)
     if len > 0u64 && off + len <= all.len() {
@@ -1858,6 +1865,11 @@ fn render_chat(m: bl.model.Model, all: [u8], prompt: [u8]) -> (Vec<u8>, Vec<u8>,
                 push_bytes(mut out, l_reason.view_of())
                 push_bytes(mut out, l_off.view_of())
                 push_bytes(mut out, l_dot.view_of())
+                if tools.len > 0u64 {
+                    push_str_bytes(mut out, "\n\n# Tools\n\nYou may call one or more functions to assist with the user query.\n\nYou are provided with function signatures within <tools></tools> XML tags:\n<tools>\n")
+                    push_bytes(mut out, tools)
+                    push_str_bytes(mut out, "\n</tools>\n\nIf you choose to call a function, use exactly this format:\n<tool_call>\n<function={function-name}>\n<parameter={parameter-name}>\n{parameter-value}\n</parameter>\n</function>\n</tool_call>")
+                }
                 push_bytes(mut out, l_end.view_of())
                 push_bytes(mut out, l_start.view_of())
                 push_bytes(mut out, l_user.view_of())
@@ -1873,7 +1885,13 @@ fn render_chat(m: bl.model.Model, all: [u8], prompt: [u8]) -> (Vec<u8>, Vec<u8>,
         }
     }
     let out: Vec<u8> = Vec.with_capacity<u8>(prompt.len() + 256u64)
-    push_str_bytes(mut out, "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\n")
+    push_str_bytes(mut out, "<|im_start|>system\nReasoning effort is set to off.")
+    if tools.len > 0u64 {
+        push_str_bytes(mut out, "\n\n# Tools\n\n<tools>\n")
+        push_bytes(mut out, tools)
+        push_str_bytes(mut out, "\n</tools>\nUse <tool_call>\n<function=name>\n<parameter=arg>\nvalue\n</parameter>\n</function>\n</tool_call>")
+    }
+    push_str_bytes(mut out, "<|im_end|>\n<|im_start|>user\n")
     push_bytes(mut out, prompt)
     push_str_bytes(mut out, "<|im_end|>\n<|im_start|>assistant\n")
     push_think_tag(mut out, false)
@@ -1923,10 +1941,11 @@ fn send_stdout(out: [u8]) -> bool needs { std.sys.Stdio } {
     try { std.sys.Stdio.write_out(out)?; true } catch { std.sys.IoError { .. } => false }
 }
 
-fn prefill_prompt(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, row_bytes: u64, ids: [u64], np: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut logits: Vec<f32>) needs { std.sys.Fs, std.sys.Env, Q4Simd } {
+fn prefill_prompt_from(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, row_bytes: u64, ids: [u64], start_pos: u64, np: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut logits: Vec<f32>) needs { std.sys.Fs, std.sys.Env, Q4Simd } {
     let pbat: u64 = prefill_batch_env()
-    if pbat > 0u64 && np > 0u64 {
-        let st: u64 = 0u64
+    if start_pos >= np { return }
+    if pbat > 0u64 && np > start_pos {
+        let st: u64 = start_pos
         while st < np {
             let rem: u64 = np - st
             let b: u64 = if rem > pbat { pbat } else { rem }
@@ -1937,23 +1956,135 @@ fn prefill_prompt(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u
         let eos: u64 = 248044u64
         let ldummy: [f32; 80] = [0.0f32; 80]
         let adummy: [f32; 40] = [0.0f32; 40]
-        for i in 0..np {
+        let i: u64 = start_pos
+        while i < np {
             let tok: u64 = ids[i]
             let c1: u64 = if i == 0u64 { eos } else { ids[i - 1u64] }
             let c2: u64 = if i < 2u64 { eos } else { ids[i - 2u64] }
             run_token(m, all, all2, ple_base, ti, row_bytes, tok, i, c1, c2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, false, "", "", 0u64, mut ldummy, mut adummy)
+            i += 1u64
         }
     }
+}
+
+fn prefill_prompt(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, row_bytes: u64, ids: [u64], np: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut logits: Vec<f32>) needs { std.sys.Fs, std.sys.Env, Q4Simd } {
+    prefill_prompt_from(m, all, all2, ple_base, ti, row_bytes, ids, 0u64, np, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits)
+}
+
+
+
+fn parse_ints(line: [u8]) -> Vec<u64> {
+    let out: Vec<u64> = Vec.with_capacity<u64>(4u64)
+    let cur: u64 = 0u64
+    let have: bool = false
+    for i in 0..line.len() {
+        let c: u8 = line[i]
+        if c >= 48u8 && c <= 57u8 {
+            cur = cur * 10u64 + (c.to_u32() - 48u32).to_u64()
+            have = true
+        } else {
+            if have { out.push(cur); cur = 0u64; have = false }
+        }
+    }
+    if have { out.push(cur) }
+    out
+}
+
+fn find_from(h: [u8], needle: str, start: u64) -> u64 {
+    let nl: u64 = needle.len
+    let i: u64 = start
+    while i + nl <= h.len() {
+        let ok: bool = true
+        for k in 0..nl {
+            if ok && h[i + k] != needle.byte(k) { ok = false }
+        }
+        if ok { return i }
+        i += 1u64
+    }
+    NOTFOUND
+}
+
+fn json_escape(src: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(src.len + 16u64)
+    for i in 0..src.len() {
+        let c: u8 = src[i]
+        if c == 34u8 { out.push(92u8); out.push(34u8) }
+        else if c == 92u8 { out.push(92u8); out.push(92u8) }
+        else if c == 10u8 { out.push(92u8); out.push(110u8) }
+        else if c == 13u8 { out.push(92u8); out.push(114u8) }
+        else if c == 9u8 { out.push(92u8); out.push(116u8) }
+        else { out.push(c) }
+    }
+    out
+}
+
+fn parse_tool_call_json(reply: [u8]) -> Vec<u8> {
+    let out: Vec<u8> = Vec.with_capacity<u8>(128u64)
+    let p0: u64 = find_sub(reply, "<tool_call>")
+    if p0 == NOTFOUND {
+        let jb: u64 = find_sub(reply, "[{")
+        if jb == NOTFOUND { jb = find_sub(reply, "{\"type\"") }
+        if jb != NOTFOUND && find_sub(reply, "\"arguments\"") != NOTFOUND {
+            let je: u64 = reply.len
+            while je > jb && (reply[je - 1u64] == 10u8 || reply[je - 1u64] == 13u8 || reply[je - 1u64] == 32u8) { je -= 1u64 }
+            for i in jb..je { out.push(reply[i]) }
+        }
+        return out
+    }
+    let fk: u64 = find_from(reply, "<function=", p0)
+    if fk == NOTFOUND { return out }
+    let nb: u64 = fk + 10u64
+    let ne: u64 = nb
+    while ne < reply.len() && reply[ne] != 62u8 { ne += 1u64 }
+    if ne <= nb { return out }
+    let name: [u8] = reply[nb..ne]
+    push_str_bytes(mut out, "{\"name\":\"")
+    let en: Vec<u8> = json_escape(name)
+    push_bytes(mut out, en.view_of())
+    push_str_bytes(mut out, "\",\"arguments\":{")
+    let pos: u64 = ne
+    let first: bool = true
+    while true {
+        let pk: u64 = find_from(reply, "<parameter=", pos)
+        if pk == NOTFOUND { break }
+        let pb: u64 = pk + 11u64
+        let pe: u64 = pb
+        while pe < reply.len() && reply[pe] != 62u8 { pe += 1u64 }
+        if pe <= pb { break }
+        let key: [u8] = reply[pb..pe]
+        let vb: u64 = pe + 1u64
+        let ve: u64 = find_from(reply, "\n</parameter>", vb)
+        if ve == NOTFOUND { break }
+        let val: [u8] = reply[vb..ve]
+        if !first { out.push(44u8) }
+        first = false
+        out.push(34u8)
+        let ek: Vec<u8> = json_escape(key)
+        push_bytes(mut out, ek.view_of())
+        push_str_bytes(mut out, "\":\"")
+        let ev: Vec<u8> = json_escape(val)
+        push_bytes(mut out, ev.view_of())
+        out.push(34u8)
+        pos = ve + 13u64
+    }
+    push_str_bytes(mut out, "}}")
+    out
 }
 
 fn serve_loop(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, row_bytes: u64, t: bl.qwen4read.Tok, nv: u64, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut res: Vec<f32>, mut logits: Vec<f32>) -> u8 needs { std.sys.Fs, std.sys.Stdio, std.sys.Env, Q4Simd } {
     let eos: u64 = 248044u64
     let ldummy: [f32; 80] = [0.0f32; 80]
     let adummy: [f32; 40] = [0.0f32; 40]
+    let cached_ids: Vec<u64> = Vec.with_capacity<u64>(4096u64)
+    let cached_kv_n: u64 = 0u64
+    let cache_valid: bool = false
     while true {
         let line: Vec<u8> = read_stdin_line()
         if line.len() == 0u64 { return 0u8 }
-        let (max_tokens, prompt_len) = parse_two_u64(line.view_of())
+        let nums: Vec<u64> = parse_ints(line.view_of())
+        let max_tokens: u64 = if nums.len() > 0u64 { nums[0] } else { 0u64 }
+        let prompt_len: u64 = if nums.len() > 1u64 { nums[1] } else { 0u64 }
+        let tools_len: u64 = if nums.len() > 2u64 { nums[2] } else { 0u64 }
         let prompt: Vec<u8> = Vec.with_capacity<u8>(prompt_len)
         let chunk: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
         while prompt.len() < prompt_len {
@@ -1965,14 +2096,24 @@ fn serve_loop(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, 
             let cv: [u8] = chunk.view_of()
             for i in 0..n { prompt.push(cv[i]) }
         }
-        if prompt.len() != prompt_len {
+        let tools: Vec<u8> = Vec.with_capacity<u8>(tools_len)
+        while tools.len() < tools_len {
+            chunk.clear()
+            let rem: u64 = tools_len - tools.len()
+            let want: u64 = if rem > 4096u64 { 4096u64 } else { rem }
+            let n: u64 = try { std.sys.Stdio.read_in_max(mut chunk, want)? } catch { std.sys.IoError { .. } => 0u64 }
+            if n == 0u64 { break }
+            let cv: [u8] = chunk.view_of()
+            for i in 0..n { tools.push(cv[i]) }
+        }
+        if prompt.len() != prompt_len || tools.len() != tools_len {
             let out: Vec<u8> = Vec.with_capacity<u8>(64u64)
             push_str_bytes(mut out, "ERR short prompt read\n")
             send_stdout(out.view_of())
             return 1u8
         }
         let t0: u64 = std.perf.now_ns()
-        let (full, stop_text, used_tmpl) = render_chat(m, all, prompt.view_of())
+        let (full, stop_text, used_tmpl) = render_chat(m, all, prompt.view_of(), tools.view_of())
         if !used_tmpl {
             std.sys.Stdio.eprintln("chat_template: model template unreadable or not the expected Qwen form; falling back to Qwen text form")
         }
@@ -1985,9 +2126,18 @@ fn serve_loop(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, 
             send_stdout(out.view_of())
             continue
         }
-        for i in 0..states.len() { states[i] = 0.0f32 }
-        for i in 0..conv_hist.len() { conv_hist[i] = 0.0f32 }
-        for i in 0..ple_hist.len() { ple_hist[i] = 0.0f32 }
+        let lim: u64 = if ids.len() < cached_ids.len() { ids.len() } else { cached_ids.len() }
+        let lcp: u64 = 0u64
+        while lcp < lim && ids[lcp] == cached_ids[lcp] { lcp += 1u64 }
+        let no_prefix: bool = match std.sys.Env.var("Q4_NO_PREFIX") { .Some(v) => v == "1", .None => false }
+        let reuse: bool = !no_prefix && cache_valid && cached_kv_n > 0u64 && lcp >= cached_kv_n && cached_kv_n < np
+        let prefill_start: u64 = if reuse { cached_kv_n } else { 0u64 }
+        if !reuse {
+            for i in 0..states.len() { states[i] = 0.0f32 }
+            for i in 0..conv_hist.len() { conv_hist[i] = 0.0f32 }
+            for i in 0..ple_hist.len() { ple_hist[i] = 0.0f32 }
+        }
+        std.sys.Stdio.eprintln("serve_prefix: cached=$cached_kv_n lcp=$lcp reuse=$reuse start=$prefill_start np=$np")
         let stop_ids: Vec<u64> = Vec.with_capacity<u64>(8u64)
         let st1: Vec<u64> = bl.qwen4read.encode_text(stop_text.view_of(), all, m, t)
         for i in 0..st1.len() { if !contains_id(stop_ids.view_of(), st1[i]) { stop_ids.push(st1[i]) } }
@@ -1998,9 +2148,10 @@ fn serve_loop(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, 
         let eos_id: u64 = bl.model.num(m, bl.model.N_EOS)
         if eos_id > 0u64 && !contains_id(stop_ids.view_of(), eos_id) { stop_ids.push(eos_id) }
         let t_enc: u64 = std.perf.now_ns()
-        let prefill_start: u64 = std.perf.now_ns()
-        prefill_prompt(m, all, all2, ple_base, ti, row_bytes, ids.view_of(), np, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits)
+        let t_prefill0: u64 = std.perf.now_ns()
+        prefill_prompt_from(m, all, all2, ple_base, ti, row_bytes, ids.view_of(), prefill_start, np, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits)
         let t_prefill: u64 = std.perf.now_ns()
+        let pos_after: u64 = np
         let emitted: Vec<u64> = Vec.with_capacity<u64>(cap)
         let chosen0: u64 = argmax_v(logits.view_of(), nv)
         let is_stop: bool = false
@@ -2016,20 +2167,32 @@ fn serve_loop(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, 
             } else if k == 1u64 {
                 if np >= 1u64 { ids[np - 1u64] } else { eos }
             } else { emitted[k - 2u64] }
-            run_token(m, all, all2, ple_base, ti, row_bytes, curtok, np + k, c1, c2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, false, "", "", 0u64, mut ldummy, mut adummy)
+            run_token(m, all, all2, ple_base, ti, row_bytes, curtok, pos_after, c1, c2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, false, "", "", 0u64, mut ldummy, mut adummy)
+            pos_after += 1u64
             let chosen: u64 = argmax_v(logits.view_of(), nv)
             if contains_id(stop_ids.view_of(), chosen) { is_stop = true } else { emitted.push(chosen) }
         }
         let t_end: u64 = std.perf.now_ns()
         let rtok: u64 = emitted.len()
+        cached_ids.clear()
+        for i in 0..ids.len() { cached_ids.push(ids[i]) }
+        for i in 0..emitted.len() { cached_ids.push(emitted[i]) }
+        cached_kv_n = pos_after
+        cache_valid = true
         let reply: Vec<u8> = bl.qwen4read.decode_ids(emitted, all, m)
         let enc_us: u64 = (t_enc - t0) / 1000u64
-        let prefill_us: u64 = (t_prefill - prefill_start) / 1000u64
+        let prefill_us: u64 = (t_prefill - t_prefill0) / 1000u64
         let first_us: u64 = (t_prefill - t0) / 1000u64
         let total_us: u64 = (t_end - t0) / 1000u64
+        let tjson: Vec<u8> = if tools_len > 0u64 { parse_tool_call_json(reply.view_of()) } else { Vec.with_capacity<u8>(0u64) }
         let out: Vec<u8> = Vec.with_capacity<u8>(reply.len() + 256u64)
-        push_str_bytes(mut out, "OK $np $rtok $enc_us $prefill_us $first_us $total_us ${reply.len()}\n")
-        push_bytes(mut out, reply.view_of())
+        if tjson.len() > 0u64 {
+            push_str_bytes(mut out, "TOOL $np $rtok $enc_us $prefill_us $first_us $total_us ${tjson.len()}\n")
+            push_bytes(mut out, tjson.view_of())
+        } else {
+            push_str_bytes(mut out, "OK $np $rtok $enc_us $prefill_us $first_us $total_us ${reply.len()}\n")
+            push_bytes(mut out, reply.view_of())
+        }
         if !send_stdout(out.view_of()) { return 0u8 }
     }
     0u8
