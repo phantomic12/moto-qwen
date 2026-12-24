@@ -184,3 +184,32 @@ reduce the matvec time because the mapped weights were already in page cache.
 - `b27e2ed` C SIMD kernels
 - `c081767` row thread pool
 - `4305cf2` expert cache/pager
+
+## Phone step 1: Android arm64 build with NEON
+
+Phone: Motorola Edge+ 2023 (`rtwo`, SM8550), Android 16, 7.13 GiB RAM.
+The remote x86_64 Fedora host (`192.168.1.144`) has Android NDK r27c at
+`/home/yoav/blood/ndk/android-ndk-r27c` and the same Blood build container
+(`d4f828389f8a`) used for the existing phone engine.
+
+`blood/src/qwen4_simd.c` now selects NEON when `__aarch64__` or `__ARM_NEON`
+is defined, before the shared `-DQ4_SIMD_AVX2` package flag. The same
+`blood/package.blood` therefore builds x86 AVX2 and arm64 NEON.
+
+Build command (run on the Fedora build host):
+
+```
+podman run --rm --security-opt label=disable --userns=keep-id \
+  -v /home/yoav:/home/yoav -e HOME=/home/yoav \
+  -e ANDROID_NDK_HOME=/home/yoav/blood/ndk/android-ndk-r27c \
+  -w /home/yoav/blood/proj d4f828389f8a \
+  sh -c "BLOOD_STD_STORE=/home/yoav/blood/dev-std-store /home/yoav/blood/blood-stage1 build bl.qwen4stack.main --target android-arm64 --release -o bin/qwen4_stack_android"
+```
+
+Result: `bin/qwen4_stack_android`, 431,048 bytes, ELF64 AArch64 PIE,
+Android 28, NDK r27c. Disassembly contains NEON instructions (`smull`,
+`saddlv`, `fmla`). The parity and bandwidth harnesses were also built with
+NDK r27c (`aarch64-linux-android28-clang -O3 -pthread`):
+`q4_simd_check_neon_android` 48,704 bytes, `q4_simd_check_scalar_android`
+49,152 bytes, `q4_bw_check_android` 7,248 bytes. All binaries were pushed to
+`/data/local/tmp/q4android/` on the phone.

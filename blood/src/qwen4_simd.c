@@ -1,5 +1,6 @@
 // Qwen4 matvec kernels in C with build-time SIMD path selection.
-// Build with -mavx2 -mf16c for x86 AVX2; on arm64 __ARM_NEON selects NEON.
+// Build with -DQ4_SIMD_AVX2 for x86 AVX2; aarch64/NEON is selected automatically
+// and takes priority over the shared Q4_SIMD_AVX2 package flag.
 // Define Q4_FORCE_SCALAR for the scalar fallback.
 // All public functions compute each output row independently; the caller
 // supplies the full weight slice and the q8/bf16/f32 activation vector.
@@ -13,12 +14,12 @@
 
 #if defined(Q4_FORCE_SCALAR)
 #define Q4_USE_SCALAR 1
+#elif defined(__aarch64__) || defined(__ARM_NEON) || defined(Q4_SIMD_NEON)
+#define Q4_USE_NEON 1
+#include <arm_neon.h>
 #elif defined(Q4_SIMD_AVX2) || defined(__AVX2__)
 #define Q4_USE_AVX2 1
 #include <immintrin.h>
-#elif defined(Q4_SIMD_NEON) || defined(__ARM_NEON) || defined(__aarch64__)
-#define Q4_USE_NEON 1
-#include <arm_neon.h>
 #else
 #define Q4_USE_SCALAR 1
 #endif
@@ -570,9 +571,17 @@ Q4_TARGET static inline int32_t q4_dot32_i8(const uint8_t *wq, const int8_t *aq)
     int8x16_t wh = vld1q_s8((const int8_t *)(wq + 16u));
     int8x16_t al = vld1q_s8(aq);
     int8x16_t ah = vld1q_s8(aq + 16u);
-    int16x8_t p0 = vaddq_s16(vmull_s8(vget_low_s8(wl), vget_low_s8(al)), vmull_s8(vget_high_s8(wl), vget_high_s8(al)));
-    int16x8_t p1 = vaddq_s16(vmull_s8(vget_low_s8(wh), vget_low_s8(ah)), vmull_s8(vget_high_s8(wh), vget_high_s8(ah)));
-    return vaddlvq_s16(vaddq_s16(p0, p1));
+    // Widen each int16 product pair into int32 before adding, so extreme
+    // int8 pairs (-128 * -128) cannot overflow int16.
+    int16x8_t m0 = vmull_s8(vget_low_s8(wl), vget_low_s8(al));
+    int16x8_t m1 = vmull_s8(vget_high_s8(wl), vget_high_s8(al));
+    int16x8_t m2 = vmull_s8(vget_low_s8(wh), vget_low_s8(ah));
+    int16x8_t m3 = vmull_s8(vget_high_s8(wh), vget_high_s8(ah));
+    int32x4_t s = vpadalq_s16(vdupq_n_s32(0), m0);
+    s = vpadalq_s16(s, m1);
+    s = vpadalq_s16(s, m2);
+    s = vpadalq_s16(s, m3);
+    return vaddvq_s32(s);
 #else
     int32_t s = 0;
     for (int j = 0; j < 32; ++j) s += (int32_t)(int8_t)wq[j] * (int32_t)aq[j];
