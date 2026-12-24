@@ -43,7 +43,8 @@ pub const N_CHAT_LEN: u64 = 29u64
 pub const N_PRE_OFF: u64 = 30u64
 pub const N_PRE_LEN: u64 = 31u64
 pub const N_PLE_EMBD: u64 = 32u64
-pub const N_NUMS: u64 = 33u64
+pub const N_EOS: u64 = 33u64
+pub const N_NUMS: u64 = 34u64
 
 // Indices into Model.fvals.
 pub const F_ROPE_THETA: u64 = 0u64
@@ -365,6 +366,7 @@ pub fn parse_model(b: [u8]) -> Option<Model> {
             else if key.ends_with(".hyper_connection.count") { nums[N_HC_COUNT] = v.to_u64() }
             else if key.ends_with(".ple.ngram_size") { nums[N_PLE_NGRAM] = v.to_u64() }
             else if key.ends_with(".embedding_length_per_layer_input") { nums[N_PLE_EMBD] = v.to_u64() }
+            else if key == "tokenizer.ggml.eos_token_id" { nums[N_EOS] = v.to_u64() }
             else if key == "general.alignment" { nums[N_ALIGN] = v.to_u64() }
             else if key == "general.quantization_version" { nums[N_QUANT_VERSION] = v.to_u64() }
             pos += 4u64

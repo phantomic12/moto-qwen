@@ -27,7 +27,8 @@ shareable extern service Q4Simd {
 }
 
 const EPS: f32 = 0.000001f32
-const MAXSEQ: u64 = 256u64
+const MAXSEQ: u64 = 4096u64
+const MAXATT: u64 = 65536u64
 const N_FULL: u64 = 10u64
 
 fn f32_at(b: [u8], at: u64) -> f32 {
@@ -540,6 +541,11 @@ fn kv_idx(slot: u64, kvh: u64, d: u64, pos: u64) -> u64 {
     (((slot * 2u64 + kvh) * 256u64 + d) * MAXSEQ + pos)
 }
 
+// K is stored position-major so the dot product over d is contiguous.
+fn kv_k_idx(slot: u64, kvh: u64, d: u64, pos: u64) -> u64 {
+    (((slot * 2u64 + kvh) * MAXSEQ + pos) * 256u64 + d)
+}
+
 /// Full attention for one token. For sequences up to 2048 tokens every QSA pool block
 /// is selected by the top-k indexer, so the QSA selection equals full causal attention.
 fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut lin_out: Vec<f32>, dump: bool, dumpdir: str, tokstep: u64, mut ad: [f32; 40]) needs { std.sys.Fs, Q4Simd } {
@@ -596,26 +602,26 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
     let slot: u64 = il / 4u64
     for kvh in 0..2u64 {
         for d in 0..256u64 {
-            let ki: u64 = kv_idx(slot, kvh, d, pos)
+            let ki: u64 = kv_k_idx(slot, kvh, d, pos)
             kv_k[ki] = kn[kvh * 256u64 + d]
-            kv_v[ki] = vraw[kvh * 256u64 + d]
+            kv_v[kv_idx(slot, kvh, d, pos)] = vraw[kvh * 256u64 + d]
         }
     }
     let gated: [f32; 4096] = [0.0f32; 4096]
     let attn_pre: [f32; 4096] = [0.0f32; 4096]
-    let raw_kq: [f32; 4096] = [0.0f32; 4096]
-    let prob_all: [f32; 4096] = [0.0f32; 4096]
+    let raw_kq: [f32; 65536u64] = [0.0f32; 65536u64]
+    let prob_all: [f32; 65536u64] = [0.0f32; 65536u64]
     let denom: [f32; 16] = [0.0f32; 16]
-    let scores: [f32; 256u64] = [0.0f32; 256u64]
+    let scores: [f32; 4096u64] = [0.0f32; 4096u64]
     for h in 0..16u64 {
         let kvh: u64 = h / 8u64
         let mx: f32 = -1e30f32
         for j in 0..pos + 1u64 {
             let dot: f32 = 0.0f32
             for d in 0..256u64 {
-                dot += qn[h * 256u64 + d] * kv_k[kv_idx(slot, kvh, d, j)]
+                dot += qn[h * 256u64 + d] * kv_k[kv_k_idx(slot, kvh, d, j)]
             }
-            raw_kq[h * 256u64 + j] = dot
+            raw_kq[h * MAXSEQ + j] = dot
             let sv: f32 = dot * 0.0625f32
             scores[j] = sv
             if sv > mx { mx = sv }
@@ -631,7 +637,7 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
         for j in 0..pos + 1u64 {
             let pv: f32 = scores[j] * inv
             scores[j] = pv
-            prob_all[h * 256u64 + j] = pv
+            prob_all[h * MAXSEQ + j] = pv
         }
         for d in 0..256u64 {
             let acc: f32 = 0.0f32
@@ -670,9 +676,9 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
         for h in 0..16u64 {
             let rmx: f32 = -1e30f32
             for j in 0..nvis {
-                let d1: f32 = std.f32.abs(raw_kq[h * 256u64 + j] - rkq[h * 256u64 + j])
+                let d1: f32 = std.f32.abs(raw_kq[h * MAXSEQ + j] - rkq[h * 256u64 + j])
                 if d1 > ekq { ekq = d1 }
-                let d2: f32 = std.f32.abs(prob_all[h * 256u64 + j] - rpr[h * 256u64 + j])
+                let d2: f32 = std.f32.abs(prob_all[h * MAXSEQ + j] - rpr[h * 256u64 + j])
                 if d2 > epr { epr = d2 }
                 let sv: f32 = rkq[h * 256u64 + j] * 0.0625f32
                 if sv > rmx { rmx = sv }
@@ -1030,6 +1036,305 @@ fn write_text(path: str, s: str) needs { std.sys.Fs } {
     ()
 }
 
+const NOTFOUND: u64 = 0xffffffffffffffffu64
+
+fn find_sub(h: [u8], needle: str) -> u64 {
+    let nl: u64 = needle.len()
+    if nl == 0u64 || nl > h.len() { return NOTFOUND }
+    let i: u64 = 0u64
+    while i + nl <= h.len() {
+        let ok: bool = true
+        for k in 0..nl {
+            if ok && h[i + k] != needle.byte(k) { ok = false }
+        }
+        if ok { return i }
+        i += 1u64
+    }
+    NOTFOUND
+}
+
+fn push_bytes(mut out: Vec<u8>, src: [u8]) {
+    for i in 0..src.len() { out.push(src[i]) }
+}
+
+fn push_str_bytes(mut out: Vec<u8>, s: str) {
+    for i in 0..s.len() { out.push(s.byte(i)) }
+}
+
+fn tmpl_lit_src(tmpl: [u8], src: str) -> Option<Vec<u8>> {
+    let sl: u64 = src.len()
+    let i: u64 = 0u64
+    while i + sl + 2u64 <= tmpl.len() {
+        if tmpl[i] == 39u8 && tmpl[i + sl + 1u64] == 39u8 {
+            let ok: bool = true
+            for k in 0..sl {
+                if ok && tmpl[i + 1u64 + k] != src.byte(k) { ok = false }
+            }
+            if ok {
+                let out: Vec<u8> = Vec.with_capacity<u8>(sl)
+                for k in 0..sl { out.push(src.byte(k)) }
+                return .Some(out)
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+// Extract a template literal whose source is base + backslash-n
+// (for example '<|im_start|>system\n' or '\n') and decode the newline.
+fn tmpl_lit_nl(tmpl: [u8], base: str) -> Option<Vec<u8>> {
+    let bl: u64 = base.len()
+    let i: u64 = 0u64
+    while i + bl + 4u64 <= tmpl.len() {
+        if tmpl[i] == 39u8 && tmpl[i + bl + 1u64] == 92u8 && tmpl[i + bl + 2u64] == 110u8 && tmpl[i + bl + 3u64] == 39u8 {
+            let ok: bool = true
+            for k in 0..bl {
+                if ok && tmpl[i + 1u64 + k] != base.byte(k) { ok = false }
+            }
+            if ok {
+                let out: Vec<u8> = Vec.with_capacity<u8>(bl + 1u64)
+                for k in 0..bl { out.push(base.byte(k)) }
+                out.push(10u8)
+                return .Some(out)
+            }
+        }
+        i += 1u64
+    }
+    .None
+}
+
+fn tmpl_get(tmpl: [u8], src: str, with_nl: bool) -> Vec<u8> {
+    let o: Option<Vec<u8>> = if with_nl { tmpl_lit_nl(tmpl, src) } else { tmpl_lit_src(tmpl, src) }
+    match move o {
+        .Some(v) => move v,
+        .None => Vec.with_capacity<u8>(0u64),
+    }
+}
+
+fn tmpl_tag(tmpl: [u8], closing: bool) -> Vec<u8> {
+    let i: u64 = 0u64
+    while i < tmpl.len() {
+        if tmpl[i] == 39u8 && i + 7u64 < tmpl.len() && tmpl[i + 1u64] == 60u8 {
+            let j: u64 = i + 2u64
+            if closing {
+                if j < tmpl.len() && tmpl[j] == 47u8 { j += 1u64 } else { j = tmpl.len() }
+            }
+            if j + 6u64 < tmpl.len() && tmpl[j] == 116u8 && tmpl[j + 1u64] == 104u8 && tmpl[j + 2u64] == 105u8 && tmpl[j + 3u64] == 110u8 && tmpl[j + 4u64] == 107u8 && tmpl[j + 5u64] == 62u8 && tmpl[j + 6u64] == 39u8 {
+                let out: Vec<u8> = Vec.with_capacity<u8>(j + 5u64 - (i + 1u64) + 1u64)
+                for k in i + 1u64..j + 6u64 { out.push(tmpl[k]) }
+                return out
+            }
+        }
+        i += 1u64
+    }
+    Vec.with_capacity<u8>(0u64)
+}
+
+fn push_think_tag(mut out: Vec<u8>, closing: bool) {
+    out.push(60u8)
+    if closing { out.push(47u8) }
+    out.push(116u8)
+    out.push(104u8)
+    out.push(105u8)
+    out.push(110u8)
+    out.push(107u8)
+    out.push(62u8)
+}
+
+// Render the model's own chat template for one user turn.
+// Returns (rendered prompt, end-of-turn stop text, used_model_template).
+fn render_chat(m: bl.model.Model, all: [u8], prompt: [u8]) -> (Vec<u8>, Vec<u8>, bool) {
+    let off: u64 = bl.model.num(m, bl.model.N_CHAT_OFF)
+    let len: u64 = bl.model.num(m, bl.model.N_CHAT_LEN)
+    if len > 0u64 && off + len <= all.len() {
+        let tmpl: [u8] = all[off..off + len]
+        let has_form: bool = find_sub(tmpl, "reasoning_effort") != NOTFOUND
+            && find_sub(tmpl, "preserve_thinking") != NOTFOUND
+            && find_sub(tmpl, "add_generation_prompt") != NOTFOUND
+            && find_sub(tmpl, "im_end") != NOTFOUND
+        if has_form {
+            let l_sys: Vec<u8> = tmpl_get(tmpl, "<|im_start|>system", true)
+            let l_asst: Vec<u8> = tmpl_get(tmpl, "<|im_start|>assistant", true)
+            let l_start: Vec<u8> = tmpl_get(tmpl, "<|im_start|>", false)
+            let l_end: Vec<u8> = tmpl_get(tmpl, "<|im_end|>", true)
+            let l_etok: Vec<u8> = tmpl_get(tmpl, "<|im_end|>", false)
+            let l_user: Vec<u8> = tmpl_get(tmpl, "user", false)
+            let l_nl: Vec<u8> = tmpl_get(tmpl, "", true)
+            let l_reason: Vec<u8> = tmpl_get(tmpl, "Reasoning effort is set to ", false)
+            let l_off: Vec<u8> = tmpl_get(tmpl, "off", false)
+            let l_dot: Vec<u8> = tmpl_get(tmpl, ".", false)
+            let l_to: Vec<u8> = tmpl_tag(tmpl, false)
+            let l_tc: Vec<u8> = tmpl_tag(tmpl, true)
+            let ok: bool = l_sys.len() > 0u64 && l_asst.len() > 0u64 && l_start.len() > 0u64
+                && l_end.len() > 0u64 && l_etok.len() > 0u64 && l_user.len() > 0u64
+                && l_nl.len() > 0u64 && l_reason.len() > 0u64 && l_off.len() > 0u64
+                && l_dot.len() > 0u64 && l_to.len() > 0u64 && l_tc.len() > 0u64
+            if ok {
+                let out: Vec<u8> = Vec.with_capacity<u8>(prompt.len() + 256u64)
+                push_bytes(mut out, l_sys.view_of())
+                push_bytes(mut out, l_reason.view_of())
+                push_bytes(mut out, l_off.view_of())
+                push_bytes(mut out, l_dot.view_of())
+                push_bytes(mut out, l_end.view_of())
+                push_bytes(mut out, l_start.view_of())
+                push_bytes(mut out, l_user.view_of())
+                push_bytes(mut out, l_nl.view_of())
+                push_bytes(mut out, prompt)
+                push_bytes(mut out, l_end.view_of())
+                push_bytes(mut out, l_asst.view_of())
+                push_bytes(mut out, l_to.view_of())
+                push_bytes(mut out, l_tc.view_of())
+                push_bytes(mut out, l_nl.view_of())
+                return (out, l_etok, true)
+            }
+        }
+    }
+    let out: Vec<u8> = Vec.with_capacity<u8>(prompt.len() + 256u64)
+    push_str_bytes(mut out, "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\n")
+    push_bytes(mut out, prompt)
+    push_str_bytes(mut out, "<|im_end|>\n<|im_start|>assistant\n")
+    push_think_tag(mut out, false)
+    push_think_tag(mut out, true)
+    out.push(10u8)
+    let stop: Vec<u8> = Vec.with_capacity<u8>(16u64)
+    push_str_bytes(mut stop, "<|im_end|>")
+    (out, stop, false)
+}
+
+fn contains_id(ids: [u64], x: u64) -> bool {
+    for i in 0..ids.len() { if ids[i] == x { return true } }
+    false
+}
+
+fn read_stdin_line() -> Vec<u8> needs { std.sys.Stdio } {
+    let line: Vec<u8> = Vec.with_capacity<u8>(32u64)
+    let one: std.bytes.Bytes = std.bytes.Bytes.with_capacity(1u64)
+    while true {
+        one.clear()
+        let n: u64 = try { std.sys.Stdio.read_in_max(mut one, 1u64)? } catch { std.sys.IoError { .. } => 0u64 }
+        if n == 0u64 { return line }
+        let c: u8 = one.byte(0u64)
+        if c == 10u8 { return line }
+        line.push(c)
+    }
+    line
+}
+
+fn parse_two_u64(line: [u8]) -> (u64, u64) {
+    let a: u64 = 0u64
+    let b: u64 = 0u64
+    let second: bool = false
+    for i in 0..line.len() {
+        let c: u8 = line[i]
+        if c >= 48u8 && c <= 57u8 {
+            let d: u64 = (c.to_u32() - 48u32).to_u64()
+            if second { b = b * 10u64 + d } else { a = a * 10u64 + d }
+        } else if c == 32u8 {
+            second = true
+        }
+    }
+    (a, b)
+}
+
+fn send_stdout(out: [u8]) -> bool needs { std.sys.Stdio } {
+    try { std.sys.Stdio.write_out(out)?; true } catch { std.sys.IoError { .. } => false }
+}
+
+fn serve_loop(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, row_bytes: u64, t: bl.qwen4read.Tok, nv: u64, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut res: Vec<f32>, mut logits: Vec<f32>) -> u8 needs { std.sys.Fs, std.sys.Stdio, Q4Simd } {
+    let eos: u64 = 248044u64
+    let ldummy: [f32; 80] = [0.0f32; 80]
+    let adummy: [f32; 40] = [0.0f32; 40]
+    while true {
+        let line: Vec<u8> = read_stdin_line()
+        if line.len() == 0u64 { return 0u8 }
+        let (max_tokens, prompt_len) = parse_two_u64(line.view_of())
+        let prompt: Vec<u8> = Vec.with_capacity<u8>(prompt_len)
+        let chunk: std.bytes.Bytes = std.bytes.Bytes.with_capacity(4096u64)
+        while prompt.len() < prompt_len {
+            chunk.clear()
+            let rem: u64 = prompt_len - prompt.len()
+            let want: u64 = if rem > 4096u64 { 4096u64 } else { rem }
+            let n: u64 = try { std.sys.Stdio.read_in_max(mut chunk, want)? } catch { std.sys.IoError { .. } => 0u64 }
+            if n == 0u64 { break }
+            let cv: [u8] = chunk.view_of()
+            for i in 0..n { prompt.push(cv[i]) }
+        }
+        if prompt.len() != prompt_len {
+            let out: Vec<u8> = Vec.with_capacity<u8>(64u64)
+            push_str_bytes(mut out, "ERR short prompt read\n")
+            send_stdout(out.view_of())
+            return 1u8
+        }
+        let t0: u64 = std.perf.now_ns()
+        let (full, stop_text, used_tmpl) = render_chat(m, all, prompt.view_of())
+        if !used_tmpl {
+            std.sys.Stdio.eprintln("chat_template: model template unreadable or not the expected Qwen form; falling back to Qwen text form")
+        }
+        let ids: Vec<u64> = bl.qwen4read.encode_text(full.view_of(), all, m, t)
+        let np: u64 = ids.len()
+        let cap: u64 = if max_tokens == 0u64 { 1u64 } else { max_tokens }
+        if np == 0u64 || np + cap > MAXSEQ {
+            let out: Vec<u8> = Vec.with_capacity<u8>(64u64)
+            push_str_bytes(mut out, "ERR prompt too long for context\n")
+            send_stdout(out.view_of())
+            continue
+        }
+        for i in 0..states.len() { states[i] = 0.0f32 }
+        for i in 0..conv_hist.len() { conv_hist[i] = 0.0f32 }
+        for i in 0..ple_hist.len() { ple_hist[i] = 0.0f32 }
+        let stop_ids: Vec<u64> = Vec.with_capacity<u64>(8u64)
+        let st1: Vec<u64> = bl.qwen4read.encode_text(stop_text.view_of(), all, m, t)
+        for i in 0..st1.len() { if !contains_id(stop_ids.view_of(), st1[i]) { stop_ids.push(st1[i]) } }
+        let eot: Vec<u8> = Vec.with_capacity<u8>(16u64)
+        push_str_bytes(mut eot, "<|endoftext|>")
+        let st2: Vec<u64> = bl.qwen4read.encode_text(eot.view_of(), all, m, t)
+        for i in 0..st2.len() { if !contains_id(stop_ids.view_of(), st2[i]) { stop_ids.push(st2[i]) } }
+        let eos_id: u64 = bl.model.num(m, bl.model.N_EOS)
+        if eos_id > 0u64 && !contains_id(stop_ids.view_of(), eos_id) { stop_ids.push(eos_id) }
+        let t_enc: u64 = std.perf.now_ns()
+        let prefill_start: u64 = std.perf.now_ns()
+        for i in 0..np {
+            let tok: u64 = ids[i]
+            let c1: u64 = if i == 0u64 { eos } else { ids[i - 1u64] }
+            let c2: u64 = if i < 2u64 { eos } else { ids[i - 2u64] }
+            run_token(m, all, all2, ple_base, ti, row_bytes, tok, i, c1, c2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, false, "", "", 0u64, mut ldummy, mut adummy)
+        }
+        let t_prefill: u64 = std.perf.now_ns()
+        let emitted: Vec<u64> = Vec.with_capacity<u64>(cap)
+        let chosen0: u64 = argmax_v(logits.view_of(), nv)
+        let is_stop: bool = false
+        if contains_id(stop_ids.view_of(), chosen0) { is_stop = true } else { emitted.push(chosen0) }
+        while emitted.len() < cap && !is_stop {
+            let k: u64 = emitted.len() - 1u64
+            let curtok: u64 = emitted[k]
+            let c1: u64 = if k == 0u64 {
+                if np >= 1u64 { ids[np - 1u64] } else { eos }
+            } else { emitted[k - 1u64] }
+            let c2: u64 = if k == 0u64 {
+                if np >= 2u64 { ids[np - 2u64] } else { eos }
+            } else if k == 1u64 {
+                if np >= 1u64 { ids[np - 1u64] } else { eos }
+            } else { emitted[k - 2u64] }
+            run_token(m, all, all2, ple_base, ti, row_bytes, curtok, np + k, c1, c2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, false, "", "", 0u64, mut ldummy, mut adummy)
+            let chosen: u64 = argmax_v(logits.view_of(), nv)
+            if contains_id(stop_ids.view_of(), chosen) { is_stop = true } else { emitted.push(chosen) }
+        }
+        let t_end: u64 = std.perf.now_ns()
+        let rtok: u64 = emitted.len()
+        let reply: Vec<u8> = bl.qwen4read.decode_ids(emitted, all, m)
+        let enc_us: u64 = (t_enc - t0) / 1000u64
+        let prefill_us: u64 = (t_prefill - prefill_start) / 1000u64
+        let first_us: u64 = (t_prefill - t0) / 1000u64
+        let total_us: u64 = (t_end - t0) / 1000u64
+        let out: Vec<u8> = Vec.with_capacity<u8>(reply.len() + 256u64)
+        push_str_bytes(mut out, "OK $np $rtok $enc_us $prefill_us $first_us $total_us ${reply.len()}\n")
+        push_bytes(mut out, reply.view_of())
+        if !send_stdout(out.view_of()) { return 0u8 }
+    }
+    0u8
+}
+
 const SHORT_PROMPT: str = "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nWhat is 2+2?<|im_end|>\n<|im_start|>assistant\n<think></think>\n"
 const LONG_PROMPT: str = "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nPlease explain, in clear and simple words, why the sky appears blue during the day and red or orange near sunset. Include the main idea of light scattering, mention shorter blue wavelengths, and note what happens to longer wavelengths when the sun is low. Keep the answer under one hundred words and finish with one short example.<|im_end|>\n<|im_start|>assistant\n<think></think>\n"
 
@@ -1091,7 +1396,9 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let row_bytes: u64 = bl.model.row_bytes(bl.model.tensor_type(m, ti), bl.model.tensor_cols(m, ti))
     let t: bl.qwen4read.Tok = bl.qwen4read.build_tok(all, m)
     let prompt: str = if mode == "LONG" { LONG_PROMPT } else { SHORT_PROMPT }
-    let ids64: Vec<u64> = if mode == "PERPLEX" || mode == "GEN" {
+    let ids64: Vec<u64> = if mode == "SERVE" {
+        Vec.with_capacity<u64>(0u64)
+    } else if mode == "PERPLEX" || mode == "GEN" {
         read_u32_ids(prefix)
     } else {
         encode_prompt(prompt, all, m, t)
@@ -1112,7 +1419,16 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         .None => "",
     }
     let out: str = ""
-    if mode == "LAYERS" {
+    if mode == "SERVE" {
+        let tlen: u64 = bl.model.num(m, bl.model.N_CHAT_LEN)
+        if tlen > 0u64 {
+            std.sys.Stdio.eprintln("chat_template: loaded ${tlen} bytes from model")
+        } else {
+            std.sys.Stdio.eprintln("chat_template: model template unreadable; falling back to Qwen text form")
+        }
+        std.sys.Stdio.eprintln("qwen4_stack SERVE ready maxseq=$MAXSEQ")
+        return serve_loop(m, all, all2, ple_base, ti, row_bytes, t, nv, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut res, mut logits)
+    } else if mode == "LAYERS" {
         let ldiffs: [f32; 80] = [0.0f32; 80]
         let ad0: [f32; 40] = [0.0f32; 40]
         let tids: [u64; 2] = [9419u64, 11u64]
