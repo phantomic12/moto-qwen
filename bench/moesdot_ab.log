@@ -1,0 +1,8 @@
+done before 1 tot_ms=123079.947 ffn_ms=58639 moetypes_ms=46339.2
+done after 1 tot_ms=107992.408 ffn_ms=43527 moetypes_ms=31440.6
+done before 2 tot_ms=137086.764 ffn_ms=66314 moetypes_ms=53394.2
+done after 2 tot_ms=126698.215 ffn_ms=50878 moetypes_ms=36783.9
+done before 3 tot_ms=143597.447 ffn_ms=68068 moetypes_ms=54731.1
+done after 3 tot_ms=126093.97 ffn_ms=50333 moetypes_ms=36644.4
+MOESDOTDONE
+MOESDOTALLDONE

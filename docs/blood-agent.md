@@ -682,3 +682,44 @@ Rejected/unchanged: no shape was moved to CPU (up gemm 8192x256 already runs at 
 Accuracy gate on the final binary (`bench/accuracy_gate_hc.json`, `bench/accuracy_gate_hc.log`): PASS. f32 PPL 17.0320; default and q4_0 16.8218 (-1.23% vs f32). Saved replies are unchanged and coherent.
 
 8-turn HTTP session on the final binary (`bench/agent_128k.csv`, `.json`, `bench/agent_128k_hc.log`). Server was killed and phone cooled to 35.2-37.8 C before the run: total **314.78 s** vs 315.32 s baseline; prefill **201.42 s** vs 205.10 s; decode **109.99 s** vs 107.06 s; min MemAvailable 1,956-2,249 MiB vs 1,950-2,260 MiB. Total holds (0.5 s better); prefill is 3.7 s faster. A first session run in hotter phone state gave 322.52 s (prefill 202.67 s, decode 116.38 s); server was killed and the phone cooled again before the final run. Decode code path was not changed; decode variation is phone heat.
+
+### Routed MoE prefill inner loop: ARM dot-product (2026-12-24, step 23)
+
+Per-type measurement at 1,008 fresh tokens, 4 threads, default 4 token rows per block. 40 layers, 8 routed experts per token (8,064 assignments per layer). Gate/up does two 512x2048 matrices (2,097,152 MAC per assignment, 16.91 GMAC per layer); down does one 2048x512 matrix (1,048,576 MAC per assignment, 8.46 GMAC per layer). Total routed MoE work = 1,014.7 GMAC per fresh prefill.
+
+Layer type assignment: layers 0-23 gate/up IQ1_S (24), layers 24-31 gate/up IQ1_M (8), layers 32-39 gate/up IQ2_XXS (8); down IQ2_XXS on layers 0-31 (32), IQ2_XS on layers 32-39 (8). No other expert types are used.
+
+Peak estimate: 4 Cortex-X3-class cores at 3.2 GHz, one 128-bit dot-product instruction per cycle per core = 16 int8 MAC per SDOT = **204.8 GMAC/s** (if two dot pipes issue per cycle, 409.6 GMAC/s). This is a pure-instruction ceiling; grid lookup, bit unpack and scaling are not included.
+
+`prefill_moe_types:` profile line (wall time of the 4-thread pool call, so it includes pool sync) added under `Q4_PROFILE=1`; baseline `bench/moe_types_base_1.log` and interleaved `bench/moesdot_before_1..3.log`:
+
+| Type / matrix | Layers | GMAC | Before ms (median) | Before GMAC/s (range) | Before % of 204.8 | After ms (median) | After GMAC/s (range) | After % of 204.8 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| IQ1_S gate/up | 24 | 405.9 | 14,218 | 28.55 (25.24-30.21) | 13.9% | 13,290 | 30.54 (29.99-35.21) | 14.9% |
+| IQ1_M gate/up | 8 | 135.3 | 9,845 | 13.74 (12.67-16.08) | 6.7% | 6,132 | 22.06 (21.78-26.37) | 10.8% |
+| IQ2_XXS gate/up | 8 | 135.3 | 6,938 | 19.50 (18.51-21.87) | 9.5% | 3,843 | 35.21 (33.94-38.99) | 17.2% |
+| IQ2_XXS down | 32 | 270.6 | 14,712 | 18.39 (17.17-20.79) | 9.0% | 9,689 | 27.93 (27.28-32.18) | 13.6% |
+| IQ2_XS down | 8 | 67.6 | 6,107 | 11.08 (10.44-12.79) | 5.4% | 3,356 | 20.16 (19.50-23.29) | 9.8% |
+| Routed MoE total | - | 1,014.7 | 53,394 | 19.00 | 9.3% | 36,644 | 27.69 | 13.5% |
+
+Worst type before the change was IQ2_XS down at 11.1 GMAC/s (5.4% of peak). IQ1_M was second worst and had the most scalar-looking code: it called the 8-element `q4_dot8_i8` inline for every l and token (one `smull` + horizontal `addv` per 8 values) and accumulated in `double` for every l/token. IQ1_S, IQ2_XXS and IQ2_XS already used NEON `vmull_s8`/`vaddw_s16` with `double` block sums, but each 4-block group was unpacked and multiplied 8 weights at a time with a horizontal reduction per 8 values. No type used a scalar byte-at-a-time loop or a per-element function call; the `#else` scalar code is host/non-NEON only. There were **0** `sdot` instructions in the object before.
+
+Assembly view before (IQ2_XS inner loop, clang aarch64 -O3): repeated `smull v.8h, v.8b, v.8b` followed by `saddw`, one 8-byte dot per instruction, plus `scvtf`/`fcvt` double conversions.
+
+Change: use ARMv8.2-A dot-product (`sdot v.4s, v.16b, v.16b`, 16 int8 MAC per instruction) for the 4-block inner loops of all four MoE dot4 types. Two 8-byte grid blocks are combined into one 16-byte vector; a token's 16 contiguous int8 activations feed two `vdotq_s32` calls per 16-block group. For IQ1_S and IQ2_XXS all four l blocks use one accumulator; IQ1_M groups l pairs (dl1/delta1-2 and dl2/delta3-4) into two accumulators to keep the same scaling algebra; IQ2_XS uses separate accumulators for the first two and last two l blocks because `db0` and `db1` differ. Integer dot sums are exact, so results are bit-identical except the IQ1_M delta terms are grouped as (delta0+delta1) and (delta2+delta3) before scaling; the accuracy gate PPL is unchanged. Controlled by `Q4_MOE_SDOT` (default on, `0` disables and uses the old NEON code). `__attribute__((target("dotprod")))` is on the four dot4 functions; a test binary with `sdot` ran on the phone before the build. Assembly after: 32 `sdot` instructions in `qwen4_simd.o`; IQ2_XS loop now emits `sdot v2.4s, v4.16b, v7.16b` / `sdot v16.4s, v5.16b, v20.16b`; the `smull` instructions left are only in the `Q4_MOE_SDOT=0` fallback.
+
+Interleaved fresh-1,008 A/B, 3 rounds, same binary with `Q4_MOE_SDOT=0` vs `1` (`bench/moesdot_ab.log`, logs `bench/moesdot_before_*.log` / `bench/moesdot_after_*.log`). Thermal zones were not logged per round because the temp line was overwritten by the bench output; round 1 was the coolest (baseline prefill 123.1 s), rounds 2 and 3 ran hot (baseline 137.1 and 143.6 s). Hot rounds are included in the paired deltas:
+
+| Round | Heat | Routed MoE before / after s | Prefill total before / after s | Paired delta total s |
+|---:|---|---:|---:|---:|
+| 1 | cooler | 46.34 / 31.44 | 123.08 / 107.99 | -15.09 |
+| 2 | hot | 53.39 / 36.78 | 137.09 / 126.70 | -10.39 |
+| 3 | hot | 54.73 / 36.64 | 143.60 / 126.09 | -17.50 |
+
+Paired MoE deltas: -14.90, -16.61, -18.09 s; median **-16.61 s**. Paired total deltas: -15.09, -10.39, -17.50 s; median **-15.09 s**. Every type improved in every round; worst type IQ2_XS went 11.1 -> 20.2 GMAC/s (about 1.8x), IQ1_M 13.7 -> 22.1 GMAC/s (1.6x), IQ2_XXS gate 19.5 -> 35.2 GMAC/s (1.8x). Accepted.
+
+Rejected/unchanged for this step: `TB=8` (already rejected in earlier steps), no CPU fallback for any MoE type, no change to 4 threads or to the token-row block size (kept at 4), no change to MoE gate/up/down scheduling or to decode. Remaining gap: after the change IQ2_XS is still the lowest rate at 20.2 GMAC/s and IQ1_M is next at 22.1 GMAC/s; both still use `double` block sums and per-l grid lookups. The grid decode and scale math are now a larger fraction than the int8 dot itself.
+
+Accuracy gate on the final binary (`bench/accuracy_gate_sdot.json`, `bench/accuracy_gate_sdot.log`): PASS. f32 PPL 17.0320; default and q4_0 16.8218 (-1.23% vs f32). Saved replies are unchanged (ratio 0.036) and coherent.
+
+8-turn HTTP session (`bench/agent_128k.csv`, `.json`, `bench/agent_128k_sdot.log`). Server killed and phone cooled to less than 39 C before the run (thermal zones 36.9, 35.9, 33.8 C; wait after kill ~6 min, one check at 43.9 C was still too hot and was not used). Baseline 314.78 s (prefill 201.42, decode 109.99, min Mem 1,956-2,249 MiB). Result: total **286.27 s** (-28.51 s), prefill **183.30 s** (-18.12 s), decode **100.00 s** (-9.99 s), min MemAvailable **1,933-2,264 MiB**. No regression in total, prefill, decode or memory.
