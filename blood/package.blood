@@ -1,4 +1,21 @@
 Package {
     name: "bl"
     src: "src"
+    ffi: Ffi {
+        symbols: [
+            "q4_matvec_q8_0_q8",
+            "q4_matvec_q4k_q8",
+            "q4_matvec_q5k_q8",
+            "q4_matvec_iq1s_q8",
+            "q4_matvec_iq1m_q8",
+            "q4_matvec_iq2xxs_q8",
+            "q4_matvec_iq2xs_q8",
+            "q4_matvec_bf16",
+            "q4_matvec_f32",
+        ]
+        common: Link {
+            c_sources: ["src/qwen4_simd.c"]
+            c_flags: ["-O3", "-DQ4_SIMD_AVX2"]
+        }
+    }
 }

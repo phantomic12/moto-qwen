@@ -34,3 +34,40 @@ scalar baseline. Four runs were made side by side on the 8-thread host.
 | 8 | 48283.0 | 6035.4 | 6.035 |
 
 Baseline: **6.035 s/token** (all thread settings use the same scalar path).
+
+## Step 2: C SIMD kernels (AVX2 build, NEON path present, scalar fallback)
+
+`blood/src/qwen4_simd.c` adds C matvec kernels for Q8_0, Q4_K, Q5_K,
+IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS, BF16 and f32. The build selects the path with
+`-DQ4_SIMD_AVX2` (or `-DQ4_SIMD_NEON` on arm); without either macro the scalar
+C path is used, and `-DQ4_FORCE_SCALAR` forces it for verification.
+`blood/src/qwen4_grids.inc` is generated from the existing Blood codebooks.
+Blood calls the kernels through the local FFI `Q4Simd` service; the old
+`bl.qwen4kern` scalar kernels remain in the tree.
+
+Kernel parity check (`tools/q4_simd_check.c`, same inputs, AVX2 vs scalar C):
+
+| Kernel | Max abs diff (2048-column dots) |
+|---|---:|
+| f32 | 1.55e-5 |
+| BF16 | 1.90e-6 |
+| Q8_0 / Q4_K / Q5_K | 0 |
+| IQ1_S / IQ1_M / IQ2_XXS / IQ2_XS | 0 |
+
+On actual model tensors (8 rows per tensor, all tensors of each type), AVX2
+vs Blood scalar gave: Q8_0, Q4_K, IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS = 0;
+Q5_K = 2.38e-7; BF16 = 3.58e-7; f32 = 1.91e-4 (max |y| = 261, relative
+7.3e-7). Stated tolerance: quantized kernels exact, BF16/Q5_K within 1e-6,
+f32 within 2e-4 absolute.
+
+BENCH at 8 tokens, same command as baseline, four runs side by side:
+
+| Threads setting | total_ms | ms/token | s/token |
+|---:|---:|---:|---:|
+| 1 | 5954.8 | 744.4 | 0.744 |
+| 2 | 5931.1 | 741.4 | 0.741 |
+| 4 | 5938.7 | 742.3 | 0.742 |
+| 8 | 5931.1 | 741.4 | 0.741 |
+
+SIMD step: **0.742 s/token** (about 8.1x faster than the 6.035 s/token
+baseline). `Q4_THREADS` still has no effect in this step.
