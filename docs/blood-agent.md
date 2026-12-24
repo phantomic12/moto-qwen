@@ -99,3 +99,25 @@ The android-arm64 Blood build passed. A Fedora f32-vs-q4_0 end-to-end compare
 on a 100-token prompt was not run in this turn. `bench/prefill_sweep.csv` had
 1 line at the end of this turn.
 
+## Turn cost (measured, 2026-12-24)
+
+- Generated token: 457.46 ms per token (CPU off, interleaved mean, earlier
+  decode benchmark).
+- New prompt token after prefix reuse: 382 ms (489 new tokens, batch 128) to
+  391 ms (645 new tokens, turn 2 of the long session). Both are CPU batched
+  measurements; GPU suffix is not measured yet.
+- Prefix reuse on the small 5-turn session: turn 5 prefill was 22.8 s on the
+  prefix path vs 87.1 s baseline (64.3 s lower); total 25.7 s vs 90.1 s. The
+  22.8 s is the remaining prefill cost on that turn. Turn 2-5 prefix prefill
+  was 22.6-23.0 s.
+- Tool loop: 199.7 s before server-rendered messages, 117.8 s after; the answer
+  request prefill fell from 107.7 s to 17.7 s.
+
+Example (not measured; uses only the rates above): a turn with 300 new prompt
+tokens and 200 generated tokens costs about `300*0.39 + 200*0.4575 = 208.5 s`.
+A 300-token generated reply alone costs about 137 s. So a typical agent turn
+costs roughly 2-6 minutes at today's rates; the largest remaining cost is the
+per-token cost of new prompt prefill and generated decode tokens, with decode
+at 457 ms/token now the larger per-token item. Full 8k q4_0 and ceiling
+numbers are unknown until measured on the phone after the sweep.
+
