@@ -72,3 +72,8 @@ tokens, 254.9 s total; about 645 new tokens at about 391 ms per new token).
 The long-session track stays paused for now because each turn blocks the phone
 for several minutes. One round was run.
 
+Sweep status: the first sweep attempt wrote empty CSV rows because `awk`
+used whitespace field splitting on comma CSV. `bench/prefill_sweep.sh` now
+uses `-F,` and trims CR. The full 3-round sweep was not completed in this
+window (18 runs, about 1 hour on the phone). No new default batch is set.
+

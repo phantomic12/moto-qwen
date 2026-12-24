@@ -9,7 +9,7 @@ run_one() {
   i=1
   while [ "$i" -le "$rounds" ]; do
     Q4_EXTRA="$extra" python bench/agent_session.py --rounds 1 --targets 300,600 2>/dev/null | \
-      awk -v n="$name" -v r="$i" 'NR==3 {print n","r","$2","$3","$4","$5}' >> "$out"
+      awk -F, -v n="$name" -v r="$i" 'NR==3 {gsub(//,"",$5); print n","r","$2","$3","$4","$5}' >> "$out"
     i=$((i + 1))
   done
 }
