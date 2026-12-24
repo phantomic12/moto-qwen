@@ -317,7 +317,7 @@ Q4_TARGET static float q4_dot_iq2xs_q8_row(const uint8_t *w, uint64_t row_off, u
 
 Q4_TARGET static void q4_run_row(void *vc, uint64_t r) {
     Q4Ctx *c = (Q4Ctx *)vc;
-    if (r == 0u) g_q4_matvec_bytes += c->rows * c->rb;
+    if (r == 0u) __atomic_fetch_add(&g_q4_matvec_bytes, c->rows * c->rb, __ATOMIC_RELAXED);
     uint64_t off = c->abs_off + r * c->rb;
     float v = 0.0f;
     switch (c->op) {
@@ -335,7 +335,7 @@ Q4_TARGET static void q4_run_row(void *vc, uint64_t r) {
     c->y[r] = v;
 }
 
-static void q4_expert_exec(Q4Ctx *c, size_t wlen, int op) {
+static void q4_expert_adjust(Q4Ctx *c, size_t wlen, int op) {
     q4_cache_init();
     if (g_q4_cache.enabled) {
         Q4CacheEntry *e = q4_cache_get(c->w, wlen, c->abs_off, c->rows, c->cols, (size_t)c->rb, op);
@@ -344,7 +344,85 @@ static void q4_expert_exec(Q4Ctx *c, size_t wlen, int op) {
             c->abs_off = 0;
         }
     }
+}
+
+static void q4_expert_exec(Q4Ctx *c, size_t wlen, int op) {
+    q4_expert_adjust(c, wlen, op);
     q4_parallel_rows(q4_run_row, c, c->rows);
+}
+
+#define Q4_MAX_BATCH 16
+typedef struct {
+    Q4Ctx c[Q4_MAX_BATCH];
+    int n;
+    uint64_t rows_per;
+} Q4BatchCtx;
+
+static void q4_batch_row(void *vc, uint64_t r) {
+    Q4BatchCtx *b = (Q4BatchCtx *)vc;
+    uint64_t j = r / b->rows_per;
+    uint64_t lr = r - j * b->rows_per;
+    if (j < (uint64_t)b->n) q4_run_row(&b->c[j], lr);
+}
+
+static uint64_t q4_op_rb(int op, uint64_t cols) {
+    uint64_t blocks = cols / 256u;
+    switch (op) {
+        case Q4_OP_IQ1S: return blocks * 50u;
+        case Q4_OP_IQ1M: return blocks * 56u;
+        case Q4_OP_IQ2XXS: return blocks * 66u;
+        case Q4_OP_IQ2XS: return blocks * 74u;
+        default: return 0u;
+    }
+}
+
+static void q4_expert_gate_up_batch(int op, const uint8_t *w, size_t wlen,
+                                    const uint64_t *gate_offs, size_t gate_len,
+                                    const uint64_t *up_offs, size_t up_len,
+                                    uint64_t rows, uint64_t cols,
+                                    const int8_t *q8, const float *qd, const int16_t *bs,
+                                    float *g, float *u) {
+    Q4BatchCtx b;
+    memset(&b, 0, sizeof b);
+    if (gate_len < 8u || up_len < 8u) return;
+    uint64_t rb = q4_op_rb(op, cols);
+    b.n = 16;
+    b.rows_per = rows;
+    for (int k = 0; k < 8; ++k) {
+        Q4Ctx *cg = &b.c[k];
+        cg->op = op; cg->w = w; cg->abs_off = gate_offs[k]; cg->rows = rows; cg->cols = cols;
+        cg->rb = rb; cg->q8 = q8; cg->qd = qd; cg->bs = bs; cg->y = g + (uint64_t)k * rows;
+        q4_expert_adjust(cg, wlen, op);
+        Q4Ctx *cu = &b.c[8 + k];
+        cu->op = op; cu->w = w; cu->abs_off = up_offs[k]; cu->rows = rows; cu->cols = cols;
+        cu->rb = rb; cu->q8 = q8; cu->qd = qd; cu->bs = bs; cu->y = u + (uint64_t)k * rows;
+        q4_expert_adjust(cu, wlen, op);
+    }
+    q4_parallel_rows(q4_batch_row, &b, (uint64_t)b.n * rows);
+}
+
+static void q4_expert_down_batch(int op, const uint8_t *w, size_t wlen,
+                                 const uint64_t *down_offs, size_t offs_len,
+                                 const int8_t *q8_all, const float *qd_all, const int16_t *bs_all,
+                                 uint64_t rows, uint64_t cols, float *down) {
+    Q4BatchCtx b;
+    memset(&b, 0, sizeof b);
+    if (offs_len < 8u) return;
+    uint64_t rb = q4_op_rb(op, cols);
+    uint64_t blocks = cols / 256u;
+    b.n = 8;
+    b.rows_per = rows;
+    for (int k = 0; k < 8; ++k) {
+        Q4Ctx *c = &b.c[k];
+        c->op = op; c->w = w; c->abs_off = down_offs[k]; c->rows = rows; c->cols = cols;
+        c->rb = rb;
+        c->q8 = q8_all + (uint64_t)k * cols;
+        c->qd = qd_all + (uint64_t)k * blocks;
+        c->bs = bs_all + (uint64_t)k * blocks * 16u;
+        c->y = down + (uint64_t)k * rows;
+        q4_expert_adjust(c, wlen, op);
+    }
+    q4_parallel_rows(q4_batch_row, &b, (uint64_t)b.n * rows);
 }
 
 Q4_TARGET static inline uint16_t q4_ld16(const uint8_t *p) {
@@ -1113,6 +1191,54 @@ Q4_TARGET void q4_expert_iq2xs_q8(const uint8_t *w, size_t wlen, uint64_t abs_of
                                   const int16_t *bs, size_t bslen, float *y, size_t ylen) {
     (void)q8len; (void)qdlen; (void)bslen; (void)ylen;
     q4_expert_iq2xs_q8_impl(w, wlen, abs_off, rows, cols, q8, qd, bs, y);
+}
+
+Q4_TARGET void q4_expert_gate_up_iq1s_q8(const uint8_t *w, size_t wlen,
+                                         const uint64_t *gate_offs, size_t gate_len,
+                                         const uint64_t *up_offs, size_t up_len,
+                                         uint64_t rows, uint64_t cols,
+                                         const int8_t *q8, size_t q8len, const float *qd, size_t qdlen,
+                                         const int16_t *bs, size_t bslen, float *g, size_t glen, float *u, size_t ulen) {
+    (void)q8len; (void)qdlen; (void)bslen; (void)glen; (void)ulen;
+    q4_expert_gate_up_batch(Q4_OP_IQ1S, w, wlen, gate_offs, gate_len, up_offs, up_len, rows, cols, q8, qd, bs, g, u);
+}
+
+Q4_TARGET void q4_expert_gate_up_iq1m_q8(const uint8_t *w, size_t wlen,
+                                         const uint64_t *gate_offs, size_t gate_len,
+                                         const uint64_t *up_offs, size_t up_len,
+                                         uint64_t rows, uint64_t cols,
+                                         const int8_t *q8, size_t q8len, const float *qd, size_t qdlen,
+                                         const int16_t *bs, size_t bslen, float *g, size_t glen, float *u, size_t ulen) {
+    (void)q8len; (void)qdlen; (void)bslen; (void)glen; (void)ulen;
+    q4_expert_gate_up_batch(Q4_OP_IQ1M, w, wlen, gate_offs, gate_len, up_offs, up_len, rows, cols, q8, qd, bs, g, u);
+}
+
+Q4_TARGET void q4_expert_gate_up_iq2xxs_q8(const uint8_t *w, size_t wlen,
+                                           const uint64_t *gate_offs, size_t gate_len,
+                                           const uint64_t *up_offs, size_t up_len,
+                                           uint64_t rows, uint64_t cols,
+                                           const int8_t *q8, size_t q8len, const float *qd, size_t qdlen,
+                                           const int16_t *bs, size_t bslen, float *g, size_t glen, float *u, size_t ulen) {
+    (void)q8len; (void)qdlen; (void)bslen; (void)glen; (void)ulen;
+    q4_expert_gate_up_batch(Q4_OP_IQ2XXS, w, wlen, gate_offs, gate_len, up_offs, up_len, rows, cols, q8, qd, bs, g, u);
+}
+
+Q4_TARGET void q4_expert_down_iq2xxs_q8(const uint8_t *w, size_t wlen,
+                                        const uint64_t *offs, size_t offs_len,
+                                        const int8_t *q8, size_t q8len, const float *qd, size_t qdlen,
+                                        const int16_t *bs, size_t bslen, uint64_t rows, uint64_t cols,
+                                        float *down, size_t downlen) {
+    (void)q8len; (void)qdlen; (void)bslen; (void)downlen;
+    q4_expert_down_batch(Q4_OP_IQ2XXS, w, wlen, offs, offs_len, q8, qd, bs, rows, cols, down);
+}
+
+Q4_TARGET void q4_expert_down_iq2xs_q8(const uint8_t *w, size_t wlen,
+                                       const uint64_t *offs, size_t offs_len,
+                                       const int8_t *q8, size_t q8len, const float *qd, size_t qdlen,
+                                       const int16_t *bs, size_t bslen, uint64_t rows, uint64_t cols,
+                                       float *down, size_t downlen) {
+    (void)q8len; (void)qdlen; (void)bslen; (void)downlen;
+    q4_expert_down_batch(Q4_OP_IQ2XS, w, wlen, offs, offs_len, q8, qd, bs, rows, cols, down);
 }
 
 void q4_expert_cache_report(void) {

@@ -18,6 +18,11 @@ shareable extern service Q4Simd {
     fn q4_expert_iq1m_q8(w: [u8], abs_off: u64, rows: u64, cols: u64, q8: [i8], qd: [f32], bs: [i16], mut y: [f32]) = "q4_expert_iq1m_q8";
     fn q4_expert_iq2xxs_q8(w: [u8], abs_off: u64, rows: u64, cols: u64, q8: [i8], qd: [f32], bs: [i16], mut y: [f32]) = "q4_expert_iq2xxs_q8";
     fn q4_expert_iq2xs_q8(w: [u8], abs_off: u64, rows: u64, cols: u64, q8: [i8], qd: [f32], bs: [i16], mut y: [f32]) = "q4_expert_iq2xs_q8";
+    fn q4_expert_gate_up_iq1s_q8(w: [u8], gate_offs: [u64], up_offs: [u64], rows: u64, cols: u64, q8: [i8], qd: [f32], bs: [i16], mut g: [f32], mut u: [f32]) = "q4_expert_gate_up_iq1s_q8";
+    fn q4_expert_gate_up_iq1m_q8(w: [u8], gate_offs: [u64], up_offs: [u64], rows: u64, cols: u64, q8: [i8], qd: [f32], bs: [i16], mut g: [f32], mut u: [f32]) = "q4_expert_gate_up_iq1m_q8";
+    fn q4_expert_gate_up_iq2xxs_q8(w: [u8], gate_offs: [u64], up_offs: [u64], rows: u64, cols: u64, q8: [i8], qd: [f32], bs: [i16], mut g: [f32], mut u: [f32]) = "q4_expert_gate_up_iq2xxs_q8";
+    fn q4_expert_down_iq2xxs_q8(w: [u8], offs: [u64], q8: [i8], qd: [f32], bs: [i16], rows: u64, cols: u64, mut down: [f32]) = "q4_expert_down_iq2xxs_q8";
+    fn q4_expert_down_iq2xs_q8(w: [u8], offs: [u64], q8: [i8], qd: [f32], bs: [i16], rows: u64, cols: u64, mut down: [f32]) = "q4_expert_down_iq2xs_q8";
     fn q4_expert_cache_report() = "q4_expert_cache_report";
 }
 
@@ -748,44 +753,66 @@ fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<
     let moe_hid_all: [f32; 4096] = [0.0f32; 4096]
     let moe_down_all: [f32; 16384] = [0.0f32; 16384]
     let moe_weighted_all: [f32; 16384] = [0.0f32; 16384]
+    let gate_offs: [u64; 8] = [0u64; 8]
+    let up_offs: [u64; 8] = [0u64; 8]
+    let down_offs: [u64; 8] = [0u64; 8]
     for k in 0..8u64 {
         let e: u64 = ids[k]
-        let g_out: [f32; 512] = [0.0f32; 512]
-        let u_out: [f32; 512] = [0.0f32; 512]
         if il < 24u64 {
             let eb: u64 = e * 204800u64
-            Q4Simd.q4_expert_iq1s_q8(all, w_gate_exps + eb, 512u64, 2048u64, q8_r, qd_r, bs_r, mut g_out)
-            Q4Simd.q4_expert_iq1s_q8(all, w_up_exps + eb, 512u64, 2048u64, q8_r, qd_r, bs_r, mut u_out)
+            gate_offs[k] = w_gate_exps + eb
+            up_offs[k] = w_up_exps + eb
         } else if il < 32u64 {
             let eb: u64 = e * 229376u64
-            Q4Simd.q4_expert_iq1m_q8(all, w_gate_exps + eb, 512u64, 2048u64, q8_r, qd_r, bs_r, mut g_out)
-            Q4Simd.q4_expert_iq1m_q8(all, w_up_exps + eb, 512u64, 2048u64, q8_r, qd_r, bs_r, mut u_out)
+            gate_offs[k] = w_gate_exps + eb
+            up_offs[k] = w_up_exps + eb
         } else {
             let eb: u64 = e * 270336u64
-            Q4Simd.q4_expert_iq2xxs_q8(all, w_gate_exps + eb, 512u64, 2048u64, q8_r, qd_r, bs_r, mut g_out)
-            Q4Simd.q4_expert_iq2xxs_q8(all, w_up_exps + eb, 512u64, 2048u64, q8_r, qd_r, bs_r, mut u_out)
+            gate_offs[k] = w_gate_exps + eb
+            up_offs[k] = w_up_exps + eb
         }
+        if il < 32u64 {
+            down_offs[k] = w_down_exps + e * 270336u64
+        } else {
+            down_offs[k] = w_down_exps + e * 303104u64
+        }
+    }
+    if il < 24u64 {
+        Q4Simd.q4_expert_gate_up_iq1s_q8(all, gate_offs, up_offs, 512u64, 2048u64, q8_r, qd_r, bs_r, mut moe_gate_all, mut moe_up_all)
+    } else if il < 32u64 {
+        Q4Simd.q4_expert_gate_up_iq1m_q8(all, gate_offs, up_offs, 512u64, 2048u64, q8_r, qd_r, bs_r, mut moe_gate_all, mut moe_up_all)
+    } else {
+        Q4Simd.q4_expert_gate_up_iq2xxs_q8(all, gate_offs, up_offs, 512u64, 2048u64, q8_r, qd_r, bs_r, mut moe_gate_all, mut moe_up_all)
+    }
+    let qd_h_all: [f32; 16] = [0.0f32; 16]
+    let q8_h_all: [i8; 4096] = [0i8; 4096]
+    let bsh_all: [i16; 256] = [0i16; 256]
+    for k in 0..8u64 {
         let hid: [f32; 512] = [0.0f32; 512]
         for i in 0..512u64 {
-            moe_gate_all[k * 512u64 + i] = g_out[i]
-            moe_up_all[k * 512u64 + i] = u_out[i]
-            hid[i] = bl.qwen4kern.silu(g_out[i]) * u_out[i]
+            let gv: f32 = moe_gate_all[k * 512u64 + i]
+            let uv: f32 = moe_up_all[k * 512u64 + i]
+            hid[i] = bl.qwen4kern.silu(gv) * uv
             moe_hid_all[k * 512u64 + i] = hid[i]
         }
         let qd_h: [f32; 2] = [0.0f32; 2]
         let q8_h: [i8; 512] = [0i8; 512]
         let bsh: [i16; 32] = [0i16; 32]
         bl.qwen4kern.quant_q8_k(hid, 0u64, 512u64, mut qd_h, mut q8_h, mut bsh)
-        let down: [f32; 2048] = [0.0f32; 2048]
-        if il < 32u64 {
-            Q4Simd.q4_expert_iq2xxs_q8(all, w_down_exps + e * 270336u64, 2048u64, 512u64, q8_h, qd_h, bsh, mut down)
-        } else {
-            Q4Simd.q4_expert_iq2xs_q8(all, w_down_exps + e * 303104u64, 2048u64, 512u64, q8_h, qd_h, bsh, mut down)
-        }
+        for i in 0..2u64 { qd_h_all[k * 2u64 + i] = qd_h[i] }
+        for i in 0..512u64 { q8_h_all[k * 512u64 + i] = q8_h[i] }
+        for i in 0..32u64 { bsh_all[k * 32u64 + i] = bsh[i] }
+    }
+    if il < 32u64 {
+        Q4Simd.q4_expert_down_iq2xxs_q8(all, down_offs, q8_h_all, qd_h_all, bsh_all, 2048u64, 512u64, mut moe_down_all)
+    } else {
+        Q4Simd.q4_expert_down_iq2xs_q8(all, down_offs, q8_h_all, qd_h_all, bsh_all, 2048u64, 512u64, mut moe_down_all)
+    }
+    for k in 0..8u64 {
         for i in 0..2048u64 {
-            moe_down_all[k * 2048u64 + i] = down[i]
-            moe_weighted_all[k * 2048u64 + i] = wnorm[k] * down[i]
-            moe_out[i] = moe_out[i] + wnorm[k] * down[i]
+            let dv: f32 = moe_down_all[k * 2048u64 + i]
+            moe_weighted_all[k * 2048u64 + i] = wnorm[k] * dv
+            moe_out[i] = moe_out[i] + wnorm[k] * dv
         }
     }
     if do_dump {

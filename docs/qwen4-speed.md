@@ -441,3 +441,22 @@ is stragglers/placement and pool join overhead.
 *1-thread does not enter the pool; same-session paired control was 476.2.
 Phone page-cache and thermal state move 1-thread points by ~20-40 ms/token;
 4-thread paired runs are compared within the same run set.
+
+## Phone optimization step 4: batched expert joins
+
+Batched the 8 top-k experts' gate/up matvecs into one C call and one pool
+join, and the 8 expert down matvecs into one C call and one join. Each job
+stays an independent row block with its own cache lookup and activation
+slice; only the join is shared. Logical joins fall from 1385 to 505 per
+token (11080 -> 4040 over 8 tokens, a 64% fall; the 505 target was reached).
+Parity passes all 9 types. Paired 3-pass medians:
+
+| Version | 1 thread ms/token | 4 threads ms/token |
+|---|---:|---:|
+| Before (step 3 pool) | 469.7 | 246.0 |
+| After batched expert joins | 459.6 | 241.6 |
+
+4 threads gains about 4.4 ms/token (1.8%), about 5 us per removed join;
+1 thread is unchanged within run spread. Matvec share is about 80% at
+4 threads (193.8 ms of 241.6 ms/token). The join cost is now small; the
+remaining gap is straggler placement and per-row compute.
