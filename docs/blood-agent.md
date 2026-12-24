@@ -516,3 +516,22 @@ Test: 8k-position decode bench (`Q4_PROFILE_POS=8000`, 108-token prefill, 8-toke
 Cause confirmed: the retained dense cache cost about 1 GB of free memory, raised expert time from 278 to 414 ms/token and slowed decode from 0.835 to 0.999 s/token. `Q4_RELEASE_CACHE` now defaults on: `q4_gpu_cache_release()` frees the dense cache when prefill ends, before decode. Free memory after the request returns to 3043 MiB and decode returns to 0.845 s/token. Small expert caches (64/128 entries) thrash the 1080-matrix working set and are worse; keep `Q4_EXPERT_CACHE=0`. The remaining gap to 0.65 s/token on the 8k bench is phone speed variation (cache 0 baseline was 0.835 s/token today).
 
 Final 8-turn HTTP session with release on and pipeline/GPU MoE off: total **363.61 s** (prefill 235.31 s, decode 124.65 s), min MemAvailable 1897-2241 MiB, under the 400 s target. Files: `bench/agent_128k.csv`, `bench/agent_128k.json`, `bench/agent_128k_final2.log`. Decode is back to the old session level (124.65 s vs 125.70 s). Final prefill table with release on and pipeline off: fresh 489 = 71.38 s (0.1458 s/new), 193 suffix = 40.10 s (0.2073), 1,008 suffix = 165.91 s (0.1646); the 1,008 suffix was 147.2 s with the pipeline on, so pipeline remains a tradeoff to revisit only for long suffixes. Next largest cost is still routed MoE CPU prefill in ffn (70.2 s of the 165.9 s 1,008-token suffix), then HC 35.3 s, recurrent attention 32.5 s and full attention 24.4 s.
+
+### Routed MoE prefill floor, overlap and 40-turn session (2026-12-24)
+
+Packed expert bytes per expert per layer: layers 0-23 = 2*204800 + 270336 = 679,936 B; layers 24-31 = 2*229376 + 270336 = 729,088 B; layers 32-39 = 2*270336 + 303104 = 843,776 B. One token selects top-8 of 256 experts in 40 layers, so its independent top-8 read is 231,211,008 B (231.21 MB) and the floor at 7.9 GB/s is 29.27 ms/token. The grouped CPU path reads each selected expert once per layer; measured unique experts per layer average 76.6 for 37 tokens, 126.5 for 185 and 150.6 for 1008. Measured bytes, floor, MoE achieved time and gap (prefetch off):
+
+| New tokens | Bytes read | Bytes/token | Expert ms/tok | Floor total (ms) | Floor ms/tok | MoE before (ms) | Gap before (ms) |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 (top-8 bound) | 231,211,008 | 231.21 MB | 29.27 | 29.3 | 29.27 | - | - |
+| 37 | 2,219,622,400 | 59.99 MB | 233.4 | 281.0 | 7.59 | 8,634.9 | 8,353.9 |
+| 185 | 3,690,348,544 | 19.95 MB | 88.1 | 467.1 | 2.53 | 16,299.1 | 15,832.0 |
+| 1,008 | 4,394,729,472 | 4.36 MB | 53.8 | 556.3 | 0.55 | 54,255.8 | 53,699.5 |
+
+Total prefill before/after (fresh prompt, `bench/moe_pref_0_*.log` and `bench/moe_pref_1_*.log`; `Q4_MOE_PREFETCH=1`): 37 tokens 16.45 s -> 22.00 s, 185 tokens 37.68 s -> 55.13 s, 1,008 tokens 140.99 s -> 156.33 s; MoE 8.63 -> 11.46 s, 16.30 -> 29.83 s, 54.26 -> 68.52 s. The 37/185 "on" runs followed long hot runs and all phases were about 20-30% slower; on 1,008 the non-MoE phases were unchanged (hc 32.22 vs 33.37 s, recurrent 28.43 vs 28.68 s, full 14.32 vs 14.56 s) while MoE rose 26%. Prefetch is a reader thread with two 1.7 MB buffers per layer, reading the next selected expert group while the current group computes; layer L+1 routing is not known until L+1 attention runs, so the lookahead is within the layer. The extra copy and the ninth thread add more than the ~0.3-0.6 s read floor, so prefetch is off by default (`Q4_MOE_PREFETCH=1` opt-in).
+
+Small-suffix path: `Q4_SMALL_SUFFIX=N` runs the first new token through the decode kernels, then batches the remaining tokens. On 37 new tokens (fresh prompt) batch won: 17.01 s vs 17.70 s hybrid. The first token via decode kernels cost ~3.64 s vs 2.87 s saved from the 36-token batch, so the hybrid loses ~0.7 s (4%) and is off by default. `bench/moe_small_0_37.log`, `bench/moe_small_64_37.log`.
+
+40-turn HTTP session (same harness, max 24 reply tokens; `bench/agent_128k_40.csv`, `.json`, `.log`): total **2,055.79 s** (~34.3 min), prefill 1,313.38 s, decode 666.56 s. Turn 40 (tool, 186 new tokens): 77.17 s total, 53.25 s prefill, 20.22 s decode, min MemAvailable 1,913 MiB. Prefix reuse held on every turn after turn 1 (39 reuse=yes, turn 1 reuse=no); min MemAvailable range 1,876-2,216 MiB.
+
+Next largest cost after routed MoE compute is HC mix: 32.2 s of the 141 s fresh 1,008-token prefill (23%), then recurrent attention 28.4 s and full attention 14.3 s.

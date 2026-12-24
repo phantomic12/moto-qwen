@@ -67,6 +67,8 @@ Package {
             "q4_gpu_blocking_readbacks",
             "q4_gpu_pipe_release",
             "q4_gpu_cache_release",
+            "q4_moe_pref_stats_reset",
+            "q4_moe_pref_stats_print",
         ]
         common: Link {
             c_sources: ["src/qwen4_simd.c", "src/qwen4_accel.c", "src/qwen4_gpu.c", "src/q4_kv.c"]

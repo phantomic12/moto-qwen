@@ -1756,6 +1756,63 @@ extern int q4_gpu_moe_groups(const uint8_t *w, size_t wlen,
     const uint16_t *etok, const float *ew, const uint64_t *eoff,
     uint64_t B, uint64_t threshold, float *out);
 
+static uint64_t g_moe_stat_new = 0;
+static uint64_t g_moe_stat_experts = 0;
+static uint64_t g_moe_stat_bytes = 0;
+static uint64_t g_moe_stat_ns = 0;
+void q4_moe_pref_stats_reset(void) {
+    g_moe_stat_new = 0; g_moe_stat_experts = 0; g_moe_stat_bytes = 0; g_moe_stat_ns = 0;
+}
+void q4_moe_pref_stats_print(void) {
+    double bpt = g_moe_stat_new ? (double)g_moe_stat_bytes / (double)g_moe_stat_new : 0.0;
+    double ms = (double)g_moe_stat_ns / 1e6;
+    double floor_ms = (double)g_moe_stat_bytes / 7.9e6;
+    double bpt_mb = bpt / 1e6;
+    fprintf(stderr, "prefill_moe_profile: new=%llu experts=%llu bytes=%llu bytes_per_tok=%.1f (%.3f MB) moe_ms=%.1f floor_ms_at_7.9GBps=%.1f floor_ms_per_tok=%.3f\n",
+            (unsigned long long)g_moe_stat_new, (unsigned long long)g_moe_stat_experts,
+            (unsigned long long)g_moe_stat_bytes, bpt, bpt_mb, ms, floor_ms,
+            g_moe_stat_new ? floor_ms / (double)g_moe_stat_new : 0.0);
+    fflush(stderr);
+    q4_moe_pref_stats_reset();
+}
+
+typedef struct {
+    const uint8_t *w;
+    uint64_t w_gate, w_up, w_down, gate_stride, down_stride;
+    const uint64_t *elist;
+    uint64_t ng;
+    uint8_t *buf[2];
+    uint64_t bufsz;
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int ready[2];
+    int free_slot[2];
+    int stop;
+} Q4MoeReader;
+
+static void *q4_moe_reader_main(void *arg) {
+    Q4MoeReader *r = (Q4MoeReader *)arg;
+    for (uint64_t i = 0; i < r->ng; ++i) {
+        int sl = (int)(i & 1u);
+        pthread_mutex_lock(&r->mu);
+        while (!r->free_slot[sl] && !r->stop) pthread_cond_wait(&r->cv, &r->mu);
+        int stop = r->stop;
+        r->free_slot[sl] = 0;
+        pthread_mutex_unlock(&r->mu);
+        if (stop) break;
+        uint64_t e = r->elist[i];
+        uint8_t *b = r->buf[sl];
+        memcpy(b, r->w + r->w_gate + e * r->gate_stride, r->gate_stride);
+        memcpy(b + r->gate_stride, r->w + r->w_up + e * r->gate_stride, r->gate_stride);
+        memcpy(b + 2u * r->gate_stride, r->w + r->w_down + e * r->down_stride, r->down_stride);
+        pthread_mutex_lock(&r->mu);
+        r->ready[sl] = 1;
+        pthread_cond_signal(&r->cv);
+        pthread_mutex_unlock(&r->mu);
+    }
+    return NULL;
+}
+
 void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen,
                           uint64_t w_ginp, uint64_t w_sginp,
                           uint64_t w_gate, uint64_t w_up, uint64_t w_down,
@@ -1763,6 +1820,7 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
                           float *out, size_t outlen) {
     (void)wlen; (void)xlen; (void)shxlen; (void)outlen;
     if (B == 0u) return;
+    uint64_t t_moe0 = q4_now_ns();
     int8_t *q8all = (int8_t *)malloc(B * 2048u);
     float *qdall = (float *)malloc(B * 8u * sizeof(float));
     int16_t *bsall = (int16_t *)malloc(B * 128u * sizeof(int16_t));
@@ -1846,12 +1904,57 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
         gpu_done = q4_gpu_moe_groups(w, wlen, w_gate, w_up, w_down, gate_stride, down_stride,
                                      gs, ds, q8all, qdall, bsall, etok, ew, eoff, B, gpu_thr, out);
     }
+    uint64_t elist[256];
+    uint64_t ng = 0;
+    uint64_t layer_bytes = 0;
     for (uint64_t e = 0; e < 256u; ++e) {
         uint64_t cnt = eoff[e + 1u] - eoff[e];
         if (cnt == 0u) continue;
         if (gpu_done && cnt >= gpu_thr) continue;
+        elist[ng++] = e;
+        layer_bytes += 2u * gate_stride + down_stride;
+    }
+    int pref_on = 0;
+    {
+        const char *ev = getenv("Q4_MOE_PREFETCH");
+        if (ev && ev[0] == '1') pref_on = 1;
+    }
+    Q4MoeReader rd;
+    pthread_t rd_tid;
+    int reader_started = 0;
+    if (pref_on && ng > 1u) {
+        memset(&rd, 0, sizeof rd);
+        rd.w = w; rd.w_gate = w_gate; rd.w_up = w_up; rd.w_down = w_down;
+        rd.gate_stride = gate_stride; rd.down_stride = down_stride;
+        rd.elist = elist; rd.ng = ng;
+        rd.bufsz = 2u * gate_stride + down_stride;
+        rd.buf[0] = (uint8_t *)malloc(rd.bufsz);
+        rd.buf[1] = (uint8_t *)malloc(rd.bufsz);
+        pthread_mutex_init(&rd.mu, NULL);
+        pthread_cond_init(&rd.cv, NULL);
+        rd.free_slot[0] = 1; rd.free_slot[1] = 1;
+        if (rd.buf[0] && rd.buf[1] && pthread_create(&rd_tid, NULL, q4_moe_reader_main, &rd) == 0) {
+            reader_started = 1;
+        }
+    }
+    for (uint64_t gi = 0; gi < ng; ++gi) {
+        uint64_t e = elist[gi];
+        uint64_t cnt = eoff[e + 1u] - eoff[e];
         const uint16_t *toks = etok + eoff[e];
         const float *weights = ew + eoff[e];
+        const uint8_t *wuse = w;
+        uint64_t gb = w_gate + e * gate_stride;
+        uint64_t ub = w_up + e * gate_stride;
+        uint64_t db = w_down + e * down_stride;
+        int sl = (int)(gi & 1u);
+        if (reader_started) {
+            pthread_mutex_lock(&rd.mu);
+            while (!rd.ready[sl]) pthread_cond_wait(&rd.cv, &rd.mu);
+            rd.ready[sl] = 0;
+            pthread_mutex_unlock(&rd.mu);
+            wuse = rd.buf[sl];
+            gb = 0; ub = gate_stride; db = 2u * gate_stride;
+        }
         const int8_t **q8p = (const int8_t **)malloc(cnt * sizeof(void *));
         const float **qdp = (const float **)malloc(cnt * sizeof(void *));
         const int16_t **bsp = (const int16_t **)malloc(cnt * sizeof(void *));
@@ -1864,9 +1967,9 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
             bsp[i] = bsall + tok * 128u;
         }
         Q4MoeGateCtx gc;
-        gc.op = gate_op; gc.w = w;
-        gc.gate_base = w_gate + e * gate_stride;
-        gc.up_base = w_up + e * gate_stride;
+        gc.op = gate_op; gc.w = wuse;
+        gc.gate_base = gb;
+        gc.up_base = ub;
         gc.stride = gate_stride; gc.rb = gate_rb;
         gc.cnt = cnt; gc.q8p = q8p; gc.qdp = qdp; gc.bsp = bsp;
         gc.gh = gh; gc.uh = uh;
@@ -1891,15 +1994,36 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
             hbsp[i] = hbs + i * 32u;
         }
         Q4MoeDownCtx dc;
-        dc.op = down_op; dc.w = w;
-        dc.down_base = w_down + e * down_stride;
+        dc.op = down_op; dc.w = wuse;
+        dc.down_base = db;
         dc.stride = down_stride; dc.rb = down_rb;
         dc.cnt = cnt; dc.q8p = hq8p; dc.qdp = hqdp; dc.bsp = hbsp;
         dc.wl = weights; dc.tok = toks; dc.out = out;
         q4_parallel_rows_min(q4_moe_down_row, &dc, 2048u, 8u);
         free(hq8); free(hqd); free(hbs); free(hq8p); free(hqdp); free(hbsp);
         free(q8p); free(qdp); free(bsp); free(gh); free(uh);
+        if (reader_started) {
+            pthread_mutex_lock(&rd.mu);
+            rd.free_slot[sl] = 1;
+            pthread_cond_signal(&rd.cv);
+            pthread_mutex_unlock(&rd.mu);
+        }
     }
+    if (reader_started) {
+        pthread_mutex_lock(&rd.mu);
+        rd.stop = 1;
+        rd.free_slot[0] = 1; rd.free_slot[1] = 1;
+        pthread_cond_broadcast(&rd.cv);
+        pthread_mutex_unlock(&rd.mu);
+        pthread_join(rd_tid, NULL);
+        pthread_mutex_destroy(&rd.mu);
+        pthread_cond_destroy(&rd.cv);
+        free(rd.buf[0]); free(rd.buf[1]);
+    }
+    if (il == 0u) g_moe_stat_new += B;
+    g_moe_stat_experts += ng;
+    g_moe_stat_bytes += layer_bytes;
+    g_moe_stat_ns += q4_now_ns() - t_moe0;
     free(etok); free(ew); free(ids_all); free(wn_all);
     free(q8all); free(qdall); free(bsall);
 }

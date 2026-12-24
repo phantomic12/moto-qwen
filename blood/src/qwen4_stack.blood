@@ -62,6 +62,8 @@ shareable extern service Q4Simd {
     fn q4_prefill_hc_gate(B: u64, hnb: [f32], ga: [f32], mut mixed: [f32]) = "q4_prefill_hc_gate";
     fn q4_prefill_hc_combine(B: u64, mut hc: [f32], lin: [f32], inject: [f32]) = "q4_prefill_hc_combine";
     fn q4_prefill_moe_layer(B: u64, il: u64, w: [u8], w_ginp: u64, w_sginp: u64, w_gate: u64, w_up: u64, w_down: u64, x: [f32], shx: [f32], mut out: [f32]) = "q4_prefill_moe_layer";
+    fn q4_moe_pref_stats_reset() = "q4_moe_pref_stats_reset";
+    fn q4_moe_pref_stats_print() = "q4_moe_pref_stats_print";
     fn q4_prefill_ppl_score(B: u64, x: [f32], w: [u8], abs_off: u64, rows: u64, cols: u64, ty: u32, targets: [u32]) -> f64 = "q4_prefill_ppl_score";
     fn q4_gpu_cache_entries() -> u64 = "q4_gpu_cache_entries";
     fn q4_gpu_cache_bytes() -> u64 = "q4_gpu_cache_bytes";
@@ -1320,6 +1322,7 @@ fn prefill_batch_env() -> u64 needs { std.sys.Env } {
 fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, row_bytes: u64, ids: [u64], start: u64, B: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut logits: Vec<f32>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, Q4Simd } {
     let prof: bool = match std.sys.Env.var("Q4_PROFILE") { .Some(v) => v == "1", .None => false }
     let t_emb0: u64 = std.perf.now_ns()
+    Q4Simd.q4_moe_pref_stats_reset()
     let hc_batch: Vec<f32> = Vec.filled<f32>(B * 8192u64, 0.0f32)
     for t in 0..B {
         let tok: u64 = ids[start + t]
@@ -1436,6 +1439,7 @@ fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u6
         let ms_ffn: u64 = t_ffn_ns / 1000000u64
         let ms_head: u64 = (t_head1 - t_head0) / 1000000u64
         std.sys.Stdio.eprintln("prefill_phase: start=$start B=$B tot_ms=$tot_ms emb_ms=$ms_emb ple_ms=$ms_ple hc_ms=$ms_hc attn_recr_ms=$ms_ar attn_full_ms=$ms_af ffn_ms=$ms_ffn head_ms=$ms_head")
+        Q4Simd.q4_moe_pref_stats_print()
     }
 }
 
@@ -1835,6 +1839,21 @@ fn prefill_prompt_from(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, 
     if pbat > 0u64 && np > start_pos {
         let st: u64 = start_pos
         let nchunks: u64 = 0u64
+        let small_thr: u64 = match std.sys.Env.var("Q4_SMALL_SUFFIX") {
+            .Some(s) => std.num.parse_u64(s) ?? 0u64,
+            .None => 0u64,
+        }
+        let newn0: u64 = np - start_pos
+        if small_thr > 0u64 && newn0 > 1u64 && newn0 <= small_thr {
+            let eos0: u64 = 248044u64
+            let ldummy0: [f32; 80] = [0.0f32; 80]
+            let adummy0: [f32; 40] = [0.0f32; 40]
+            let tok0: u64 = ids[start_pos]
+            let c10: u64 = if start_pos == 0u64 { eos0 } else { ids[start_pos - 1u64] }
+            let c20: u64 = if start_pos < 2u64 { eos0 } else { ids[start_pos - 2u64] }
+            run_token(m, all, all2, ple_base, ti, row_bytes, tok0, start_pos, c10, c20, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, false, "", "", 0u64, mut ldummy0, mut adummy0)
+            st = start_pos + 1u64
+        }
         while st < np {
             let rem: u64 = np - st
             let b: u64 = if rem > pbat { pbat } else { rem }

@@ -1,0 +1,8 @@
+{"prompt_tokens": 1008, "tokens": 1, "prefill_ms": 156326.803, "first_token_ms": 157064.794, "ms": 157065.413}
+prefix: {'cached': 0, 'lcp': 0, 'reuse': False, 'start': 0, 'np': 1008}
+--- fresh words=980 ---
+prefill_phase: start=0 B=1008 tot_ms=156235.343 emb_ms=52 ple_ms=3040 hc_ms=33371 attn_recr_ms=28684 attn_full_ms=14560 ffn_ms=76009 head_ms=455
+prefill_moe_profile: new=1008 experts=6022 bytes=4394729472 bytes_per_tok=4359850.7 (4.360 MB) moe_ms=68518.3 floor_ms_at_7.9GBps=556.3 floor_ms_per_tok=0.552
+prefill_chunk: mode=batch start=0 B=1008 ms=156241 gemm_total=413 gemm_gpu=413 gemm_cpu=0
+prefill_profile: mode=batch start=0 np=1008 new=1008 pbat=1024 batches=1 ms=156241 us_per_new=155001 gemm_total=413 gemm_gpu=413 gemm_cpu=0 pipe_async=0 pipe_sync=0 blocking_readbacks=413 cache_entries=413 cache_mb=1380 cache_hits=0 cache_misses=413 cache_evictions=0
+prefill_moe_profile: new=1008 experts=6022 bytes=4394729472 bytes_per_tok=4359850.7 (4.360 MB) moe_ms=68518.3 floor_ms_at_7.9GBps=556.3 floor_ms_per_tok=0.552

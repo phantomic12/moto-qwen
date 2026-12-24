@@ -1,4 +1,7 @@
 gate f32     ppl=17.0320 nll/tok=2.83509 sum_nll=722.9490 count=255
 gate default ppl=16.6859 nll/tok=2.81456 sum_nll=717.7137 count=255 vs_f32=-2.03%
 gate q4_0    ppl=16.6859 nll/tok=2.81456 sum_nll=717.7137 count=255 vs_f32=-2.03%
+quality f32     tokens=64 ratio=- reply='1. **Fix `test_parse_manifest`**: The manifest parser is reading the key as `"ver"` instead of `"ver'
+quality default tokens=64 ratio=0.807 reply='1. **Fix `test_parse_manifest`**: The manifest parser is reading the key as `"ver"` instead of `"ver'
+quality q4_0    tokens=64 ratio=0.807 reply='1. **Fix `test_parse_manifest`**: The manifest parser is reading the key as `"ver"` instead of `"ver'
 GATE PASS

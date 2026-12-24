@@ -2,8 +2,8 @@
   "label": "default",
   "prompt_tokens": 202,
   "reply_tokens": 64,
-  "prefill_ms": 41074.061,
-  "total_ms": 93182.378,
+  "prefill_ms": 52750.929,
+  "total_ms": 89666.429,
   "reply": "1. **Fix `test_parse_manifest`**: The manifest parser is reading the key as `\"ver\"` instead of `\"version\"`. Check the key-matching logic in `src/cache.blood` — likely a truncated string or typo in the key comparison.\r\n\r\n2. **Fix `test_evict_lr",
   "ratio_vs_f32": 0.8073022312373225,
   "same_as_f32": false
