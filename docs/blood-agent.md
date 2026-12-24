@@ -77,3 +77,15 @@ used whitespace field splitting on comma CSV. `bench/prefill_sweep.sh` now
 uses `-F,` and trims CR. The full 3-round sweep was not completed in this
 window (18 runs, about 1 hour on the phone). No new default batch is set.
 
+## Prefill sweep background job (2026-12-24)
+
+Started under `nohup` as PID 10526 (`bench/prefill_sweep.pid`), log
+`bench/prefill_sweep.log`, CSV `bench/prefill_sweep.csv`. It runs CPU and
+GPU TB=4 at batch 128/256/512, three rounds each. At launch the CSV had only
+the header row. Do not run other phone work until it finishes.
+
+`blood/src/q4_kv.c` adds q4_0 block pack/unpack/dot/axpy helpers and
+`blood/tests/q4_kv_test.c` checks them on fixed inputs. Blood has the FFI
+declarations, but the attention path still uses f32 KV by default and the
+q4_0 cache path is not wired into `run_full_attn`/`prefill_attn_full` yet.
+

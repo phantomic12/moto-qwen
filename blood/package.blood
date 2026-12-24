@@ -36,9 +36,13 @@ Package {
             "q4_gpu_decode_f32",
             "q4_gpu_decode_sync",
             "q4_gpu_warmup",
+            "q4_kv_pack_q4_0",
+            "q4_kv_unpack_q4_0",
+            "q4_kv_dot_q4_0",
+            "q4_kv_axpy_q4_0",
         ]
         common: Link {
-            c_sources: ["src/qwen4_simd.c", "src/qwen4_accel.c", "src/qwen4_gpu.c"]
+            c_sources: ["src/qwen4_simd.c", "src/qwen4_accel.c", "src/qwen4_gpu.c", "src/q4_kv.c"]
             c_flags: ["-O3", "-DQ4_SIMD_AVX2", "-pthread"]
         }
     }
