@@ -89,3 +89,13 @@ the header row. Do not run other phone work until it finishes.
 declarations, but the attention path still uses f32 KV by default and the
 q4_0 cache path is not wired into `run_full_attn`/`prefill_attn_full` yet.
 
+## q4_0 KV cache wiring (2026-12-24)
+
+`Q4_KV=q4_0` now selects a packed q4_0 attention cache. When the flag is on,
+the f32 KV vectors are not allocated; K and V are packed with
+`q4_kv_cache_store`, and `run_full_attn`/`prefill_attn_full` read them through
+`q4_kv_cache_dot_k` and `q4_kv_cache_axpy_v`. Default is still f32 (flag unset).
+The android-arm64 Blood build passed. A Fedora f32-vs-q4_0 end-to-end compare
+on a 100-token prompt was not run in this turn. `bench/prefill_sweep.csv` had
+1 line at the end of this turn.
+

@@ -40,6 +40,10 @@ Package {
             "q4_kv_unpack_q4_0",
             "q4_kv_dot_q4_0",
             "q4_kv_axpy_q4_0",
+            "q4_kv_cache_axpy_v",
+            "q4_kv_cache_dot_k",
+            "q4_kv_cache_store",
+            "q4_kv_cache_init",
         ]
         common: Link {
             c_sources: ["src/qwen4_simd.c", "src/qwen4_accel.c", "src/qwen4_gpu.c", "src/q4_kv.c"]

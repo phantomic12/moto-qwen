@@ -42,6 +42,10 @@ shareable extern service Q4Simd {
     fn q4_kv_unpack_q4_0(src: [u8], mut dst: [f32], n: u64) = "q4_kv_unpack_q4_0";
     fn q4_kv_dot_q4_0(q: [f32], src: [u8], n: u64) -> f32 = "q4_kv_dot_q4_0";
     fn q4_kv_axpy_q4_0(p: f32, src: [u8], mut acc: [f32], n: u64) = "q4_kv_axpy_q4_0";
+    fn q4_kv_cache_init(nslots: u64, maxseq: u64) = "q4_kv_cache_init";
+    fn q4_kv_cache_store(is_v: u64, slot: u64, kvh: u64, pos: u64, src: [f32], off: u64, n: u64) = "q4_kv_cache_store";
+    fn q4_kv_cache_dot_k(slot: u64, kvh: u64, pos: u64, q: [f32], off: u64, n: u64) -> f32 = "q4_kv_cache_dot_k";
+    fn q4_kv_cache_axpy_v(slot: u64, kvh: u64, pos: u64, p: f32, mut acc: [f32], off: u64, n: u64) = "q4_kv_cache_axpy_v";
 }
 
 const EPS: f32 = 0.000001f32
@@ -591,7 +595,7 @@ fn kv_k_idx(slot: u64, kvh: u64, d: u64, pos: u64) -> u64 {
 
 /// Full attention for one token. For sequences up to 2048 tokens every QSA pool block
 /// is selected by the top-k indexer, so the QSA selection equals full causal attention.
-fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut lin_out: Vec<f32>, dump: bool, dumpdir: str, tokstep: u64, mut ad: [f32; 40]) needs { std.sys.Fs, Q4Simd } {
+fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut lin_out: Vec<f32>, dump: bool, dumpdir: str, tokstep: u64, mut ad: [f32; 40]) needs { std.sys.Fs, std.sys.Env, Q4Simd } {
     let t_f0: u64 = std.perf.now_ns()
     let xv: [f32] = x.view_of()
     let qd0: [f32; 8] = [0.0f32; 8]
@@ -651,11 +655,18 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
         rope_head(mut kn, h * 256u64, pos)
     }
     let slot: u64 = il / 4u64
-    for kvh in 0..2u64 {
-        for d in 0..256u64 {
-            let ki: u64 = kv_k_idx(slot, kvh, d, pos)
-            kv_k[ki] = kn[kvh * 256u64 + d]
-            kv_v[kv_idx(slot, kvh, d, pos)] = vraw[kvh * 256u64 + d]
+    let q4kv: bool = q4_kv_env_on()
+    if q4kv {
+        for kvh in 0..2u64 {
+            Q4Simd.q4_kv_cache_store(0u64, slot, kvh, pos, kn, kvh * 256u64, 256u64)
+            Q4Simd.q4_kv_cache_store(1u64, slot, kvh, pos, vraw, kvh * 256u64, 256u64)
+        }
+    } else {
+        for kvh in 0..2u64 {
+            for d in 0..256u64 {
+                kv_k[kv_k_idx(slot, kvh, d, pos)] = kn[kvh * 256u64 + d]
+                kv_v[kv_idx(slot, kvh, d, pos)] = vraw[kvh * 256u64 + d]
+            }
         }
     }
     let gated: [f32; 4096] = [0.0f32; 4096]
@@ -668,9 +679,10 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
         let kvh: u64 = h / 8u64
         let mx: f32 = -1e30f32
         for j in 0..pos + 1u64 {
-            let dot: f32 = 0.0f32
-            for d in 0..256u64 {
-                dot += qn[h * 256u64 + d] * kv_k[kv_k_idx(slot, kvh, d, j)]
+            let dot: f32 = if q4kv { Q4Simd.q4_kv_cache_dot_k(slot, kvh, j, qn, h * 256u64, 256u64) } else {
+                let ds: f32 = 0.0f32
+                for d in 0..256u64 { ds += qn[h * 256u64 + d] * kv_k[kv_k_idx(slot, kvh, d, j)] }
+                ds
             }
             raw_kq[h * MAXSEQ + j] = dot
             let sv: f32 = dot * 0.0625f32
@@ -690,13 +702,20 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
             scores[j] = pv
             prob_all[h * MAXSEQ + j] = pv
         }
-        for d in 0..256u64 {
-            let acc: f32 = 0.0f32
-            for j in 0..pos + 1u64 {
-                acc += scores[j] * kv_v[kv_idx(slot, kvh, d, j)]
+        if q4kv {
+            let accv: [f32; 256] = [0.0f32; 256]
+            for j in 0..pos + 1u64 { Q4Simd.q4_kv_cache_axpy_v(slot, kvh, j, scores[j], mut accv, 0u64, 256u64) }
+            for d in 0..256u64 {
+                attn_pre[h * 256u64 + d] = accv[d]
+                gated[h * 256u64 + d] = accv[d] * bl.qwen4kern.sigmoid(gate[h * 256u64 + d])
             }
-            attn_pre[h * 256u64 + d] = acc
-            gated[h * 256u64 + d] = acc * bl.qwen4kern.sigmoid(gate[h * 256u64 + d])
+        } else {
+            for d in 0..256u64 {
+                let acc: f32 = 0.0f32
+                for j in 0..pos + 1u64 { acc += scores[j] * kv_v[kv_idx(slot, kvh, d, j)] }
+                attn_pre[h * 256u64 + d] = acc
+                gated[h * 256u64 + d] = acc * bl.qwen4kern.sigmoid(gate[h * 256u64 + d])
+            }
         }
     }
     let t_f2: u64 = std.perf.now_ns()
@@ -1250,7 +1269,7 @@ fn prefill_attn_recr(m: bl.model.Model, all: [u8], il: u64, slot: u64, hc_batch:
     Q4Simd.q4_gpu_gemm_f32(all, soff, 2048u64, 4096u64, sty, fa, B, mut lin_batch)
 }
 
-fn prefill_attn_full(m: bl.model.Model, all: [u8], il: u64, slot: u64, start: u64, hc_batch: [f32], B: u64, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut lin_batch: Vec<f32>) needs { Q4Simd } {
+fn prefill_attn_full(m: bl.model.Model, all: [u8], il: u64, slot: u64, start: u64, hc_batch: [f32], B: u64, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut lin_batch: Vec<f32>) needs { std.sys.Env, Q4Simd } {
     let (qoff, qty) = tensor_mt(m, all, "blk.$il.attn_q.weight")
     let (koff, kty) = tensor_mt(m, all, "blk.$il.attn_k.weight")
     let (voff, vty) = tensor_mt(m, all, "blk.$il.attn_v.weight")
@@ -1301,10 +1320,18 @@ fn prefill_attn_full(m: bl.model.Model, all: [u8], il: u64, slot: u64, start: u6
             }
             rope_head(mut kn, h * 256u64, pos)
         }
-        for kvh in 0..2u64 {
-            for d in 0..256u64 {
-                kv_k[kv_k_idx(slot, kvh, d, pos)] = kn[kvh * 256u64 + d]
-                kv_v[kv_idx(slot, kvh, d, pos)] = vra[vbase + kvh * 256u64 + d]
+        let q4kv: bool = q4_kv_env_on()
+        if q4kv {
+            for kvh in 0..2u64 {
+                Q4Simd.q4_kv_cache_store(0u64, slot, kvh, pos, kn, kvh * 256u64, 256u64)
+                Q4Simd.q4_kv_cache_store(1u64, slot, kvh, pos, vra, vbase + kvh * 256u64, 256u64)
+            }
+        } else {
+            for kvh in 0..2u64 {
+                for d in 0..256u64 {
+                    kv_k[kv_k_idx(slot, kvh, d, pos)] = kn[kvh * 256u64 + d]
+                    kv_v[kv_idx(slot, kvh, d, pos)] = vra[vbase + kvh * 256u64 + d]
+                }
             }
         }
         let gated: [f32; 4096] = [0.0f32; 4096]
@@ -1313,9 +1340,10 @@ fn prefill_attn_full(m: bl.model.Model, all: [u8], il: u64, slot: u64, start: u6
             let kvh: u64 = h / 8u64
             let mx: f32 = -1e30f32
             for j in 0..pos + 1u64 {
-                let dot: f32 = 0.0f32
-                for d in 0..256u64 {
-                    dot += qn[h * 256u64 + d] * kv_k[kv_k_idx(slot, kvh, d, j)]
+                let dot: f32 = if q4kv { Q4Simd.q4_kv_cache_dot_k(slot, kvh, j, qn, h * 256u64, 256u64) } else {
+                    let ds: f32 = 0.0f32
+                    for d in 0..256u64 { ds += qn[h * 256u64 + d] * kv_k[kv_k_idx(slot, kvh, d, j)] }
+                    ds
                 }
                 let sv: f32 = dot * 0.0625f32
                 scores[j] = sv
@@ -1329,10 +1357,16 @@ fn prefill_attn_full(m: bl.model.Model, all: [u8], il: u64, slot: u64, start: u6
             }
             let inv: f32 = 1.0f32 / sum
             for j in 0..pos + 1u64 { scores[j] = scores[j] * inv }
-            for d in 0..256u64 {
-                let acc: f32 = 0.0f32
-                for j in 0..pos + 1u64 { acc += scores[j] * kv_v[kv_idx(slot, kvh, d, j)] }
-                gated[h * 256u64 + d] = acc * bl.qwen4kern.sigmoid(gate[h * 256u64 + d])
+            if q4kv {
+                let accv: [f32; 256] = [0.0f32; 256]
+                for j in 0..pos + 1u64 { Q4Simd.q4_kv_cache_axpy_v(slot, kvh, j, scores[j], mut accv, 0u64, 256u64) }
+                for d in 0..256u64 { gated[h * 256u64 + d] = accv[d] * bl.qwen4kern.sigmoid(gate[h * 256u64 + d]) }
+            } else {
+                for d in 0..256u64 {
+                    let acc: f32 = 0.0f32
+                    for j in 0..pos + 1u64 { acc += scores[j] * kv_v[kv_idx(slot, kvh, d, j)] }
+                    gated[h * 256u64 + d] = acc * bl.qwen4kern.sigmoid(gate[h * 256u64 + d])
+                }
             }
         }
         for i in 0..4096u64 { gated_all[t * 4096u64 + i] = gated[i] }
@@ -1476,6 +1510,13 @@ fn prefill_ffn(m: bl.model.Model, all: [u8], il: u64, mixed_batch: [f32], B: u64
     }
 }
 
+fn q4_kv_env_on() -> bool needs { std.sys.Env } {
+    match std.sys.Env.var("Q4_KV") {
+        .Some(v) => v == "q4_0",
+        .None => false,
+    }
+}
+
 fn prefill_batch_env() -> u64 needs { std.sys.Env } {
     let v: u64 = match std.sys.Env.var("Q4_PREFILL_BATCH") {
         .Some(s) => std.num.parse_u64(s) ?? 0u64,
@@ -1484,7 +1525,7 @@ fn prefill_batch_env() -> u64 needs { std.sys.Env } {
     if v > 1024u64 { 1024u64 } else { v }
 }
 
-fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, row_bytes: u64, ids: [u64], start: u64, B: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut logits: Vec<f32>) needs { std.sys.Fs, Q4Simd } {
+fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, row_bytes: u64, ids: [u64], start: u64, B: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut logits: Vec<f32>) needs { std.sys.Fs, std.sys.Env, Q4Simd } {
     let hc_batch: Vec<f32> = Vec.filled<f32>(B * 8192u64, 0.0f32)
     for t in 0..B {
         let tok: u64 = ids[start + t]
@@ -2375,8 +2416,10 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let conv_hist: Vec<f32> = Vec.filled<f32>(30u64 * 24576u64, 0.0f32)
     let ple_hist: Vec<f32> = Vec.filled<f32>(9u64 * 8192u64, 0.0f32)
     let kvn: u64 = N_FULL * 2u64 * 256u64 * MAXSEQ
-    let kv_k: Vec<f32> = Vec.filled<f32>(kvn, 0.0f32)
-    let kv_v: Vec<f32> = Vec.filled<f32>(kvn, 0.0f32)
+    let q4kv_alloc: bool = q4_kv_env_on()
+    if q4kv_alloc { Q4Simd.q4_kv_cache_init(N_FULL, MAXSEQ) }
+    let kv_k: Vec<f32> = if q4kv_alloc { Vec.filled<f32>(0u64, 0.0f32) } else { Vec.filled<f32>(kvn, 0.0f32) }
+    let kv_v: Vec<f32> = if q4kv_alloc { Vec.filled<f32>(0u64, 0.0f32) } else { Vec.filled<f32>(kvn, 0.0f32) }
     let res: Vec<f32> = Vec.filled<f32>(8192u64, 0.0f32)
     let logits: Vec<f32> = Vec.filled<f32>(nv, 0.0f32)
     let eos: u64 = 248044u64
