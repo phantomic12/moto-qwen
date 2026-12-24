@@ -372,3 +372,28 @@ wins nothing, so the affinity code is reverted. The default thread count on
 aarch64 is 4 so 8 threads stays out of the default; x86 default stays 1.
 The before/after table for 1/4 threads is therefore unchanged: 752.4 ms and
 489.6 ms per token at 1 and 4 threads.
+
+## Phone optimization step 2: NEON Q4_K and Q5_K inner loops
+
+Replaced the scalar NEON branches in `q4_dot_q4k_q8_row` and
+`q4_dot_q5k_q8_row` with NEON `vld4` deinterleave loads: 4 streams across 8
+lanes, `vmull_s8` into int16 lane sums, then int32 accumulation with
+`sc0`/`sc1`. Q5_K adds the `qh` high-bit 16 offsets with `vceq_u8` masks
+before the multiply. All arithmetic stays integer and matches scalar exactly.
+The other quant types were checked: Q8_0 uses the NEON `q4_dot32_i8`;
+IQ1_S/IQ1_M/IQ2_XXS/IQ2_XS use NEON 8-wide dot8 grid helpers; f32/BF16 use
+their NEON main loops. The only scalar loops left are column tails for cols
+not divisible by 8 (or block-remainder tails for fields not divisible by
+256/32), which do not run for 2048-column model tensors or the parity harness.
+
+Parity after the change (same tolerances): all 9 types PASS; f32 1.55e-5,
+all others 0. 8-token BENCH, `Q4_EXPERT_CACHE=0`, median of 3 runs:
+
+| Version | 1 thread ms/token | 4 threads ms/token |
+|---|---:|---:|
+| Before (baseline) | 759.5 | 488.9 |
+| After NEON Q4_K/Q5_K | 451.4 | 406.4 |
+
+1 thread improves 1.68x (759.5 -> 451.4 ms/token); 4 threads improves 1.20x
+(488.9 -> 406.4 ms/token; best 393.3). Matvec share is 90% at 1 thread and
+78% at 4 threads (down from 94% and 88%).

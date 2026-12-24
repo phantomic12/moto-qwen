@@ -645,7 +645,11 @@ Q4_TARGET static float q4_dot_q4k_q8_row(const uint8_t *w, uint64_t row_off, uin
             int32_t prod = mn0 * b0 + mn1 * b1;
             am[k] = q4_fma_f32(dmin, (float)prod, am[k]);
         }
+#if defined(Q4_USE_NEON)
+        int32x4_t lanes0 = vdupq_n_s32(0), lanes1 = vdupq_n_s32(0);
+#else
         int32_t lanes[8] = {0};
+#endif
         for (uint32_t j = 0; j < 4u; ++j) {
             int32_t sc0, mn0, sc1, mn1;
             q4_scale_min(off, 2u * j, &sc0, &mn0);
@@ -668,15 +672,21 @@ Q4_TARGET static float q4_dot_q4k_q8_row(const uint8_t *w, uint64_t row_off, uin
             _mm256_storeu_si256((__m256i *)shi, _mm256_madd_epi16(p1, ones));
             for (uint32_t k = 0; k < 8u; ++k) lanes[k] += sc0 * slo[k] + sc1 * shi[k];
 #elif defined(Q4_USE_NEON)
-            int32_t slo[8] = {0}, shi[8] = {0};
-            for (uint32_t k = 0; k < 8u; ++k) {
-                for (uint32_t m = 0; m < 4u; ++m) {
-                    int32_t qb = qs[4u * k + m];
-                    slo[k] += (qb & 15) * (int32_t)a0[4u * k + m];
-                    shi[k] += (qb >> 4) * (int32_t)a1[4u * k + m];
-                }
-                lanes[k] += sc0 * slo[k] + sc1 * shi[k];
+            uint8x8x4_t q = vld4_u8(qs);
+            int8x8x4_t va0 = vld4_s8(a0);
+            int8x8x4_t va1 = vld4_s8(a1);
+            const uint8x8_t m0f = vdup_n_u8(0x0f);
+            int16x8_t slo = vdupq_n_s16(0), shi = vdupq_n_s16(0);
+            for (int m = 0; m < 4; ++m) {
+                int8x8_t lo = vreinterpret_s8_u8(vand_u8(q.val[m], m0f));
+                int8x8_t hi = vreinterpret_s8_u8(vshr_n_u8(q.val[m], 4));
+                slo = vaddq_s16(slo, vmull_s8(lo, va0.val[m]));
+                shi = vaddq_s16(shi, vmull_s8(hi, va1.val[m]));
             }
+            lanes0 = vmlaq_n_s32(lanes0, vmovl_s16(vget_low_s16(slo)), sc0);
+            lanes0 = vmlaq_n_s32(lanes0, vmovl_s16(vget_low_s16(shi)), sc1);
+            lanes1 = vmlaq_n_s32(lanes1, vmovl_s16(vget_high_s16(slo)), sc0);
+            lanes1 = vmlaq_n_s32(lanes1, vmovl_s16(vget_high_s16(shi)), sc1);
 #else
             for (uint32_t k = 0; k < 8u; ++k) {
                 int32_t slo = 0, shi = 0;
@@ -689,6 +699,11 @@ Q4_TARGET static float q4_dot_q4k_q8_row(const uint8_t *w, uint64_t row_off, uin
             }
 #endif
         }
+#if defined(Q4_USE_NEON)
+        int32_t lanes[8];
+        vst1q_s32(lanes, lanes0);
+        vst1q_s32(lanes + 4, lanes1);
+#endif
         for (uint32_t k = 0; k < 8u; ++k) {
             acc[k] = q4_fma_f32(d, (float)lanes[k], acc[k]);
         }
@@ -753,6 +768,34 @@ Q4_TARGET static float q4_dot_q5k_q8_row(const uint8_t *w, uint64_t row_off, uin
             int32_t tlo = 0, thi = 0;
             for (uint32_t k = 0; k < 8u; ++k) { tlo += slo[k]; thi += shi[k]; }
             sumi += sc0 * tlo + sc1 * thi;
+#elif defined(Q4_USE_NEON)
+            uint8_t hb0 = (uint8_t)(1u << (2u * j));
+            uint8_t hb1 = (uint8_t)(1u << (2u * j + 1u));
+            uint8x8x4_t q = vld4_u8(qs);
+            uint8x8x4_t hv = vld4_u8(qh);
+            int8x8x4_t va0 = vld4_s8(a0);
+            int8x8x4_t va1 = vld4_s8(a1);
+            const uint8x8_t m0f = vdup_n_u8(0x0f);
+            const uint8x8_t b16 = vdup_n_u8(16);
+            uint8x8_t hb0v = vdup_n_u8(hb0);
+            uint8x8_t hb1v = vdup_n_u8(hb1);
+            int16x8_t slo = vdupq_n_s16(0), shi = vdupq_n_s16(0);
+            for (int m = 0; m < 4; ++m) {
+                uint8x8_t lo = vand_u8(q.val[m], m0f);
+                uint8x8_t hi = vshr_n_u8(q.val[m], 4);
+                uint8x8_t has0 = vceq_u8(vand_u8(hv.val[m], hb0v), hb0v);
+                uint8x8_t has1 = vceq_u8(vand_u8(hv.val[m], hb1v), hb1v);
+                lo = vadd_u8(lo, vand_u8(has0, b16));
+                hi = vadd_u8(hi, vand_u8(has1, b16));
+                slo = vaddq_s16(slo, vmull_s8(vreinterpret_s8_u8(lo), va0.val[m]));
+                shi = vaddq_s16(shi, vmull_s8(vreinterpret_s8_u8(hi), va1.val[m]));
+            }
+            int32x4_t acc = vdupq_n_s32(0);
+            acc = vmlaq_n_s32(acc, vmovl_s16(vget_low_s16(slo)), sc0);
+            acc = vmlaq_n_s32(acc, vmovl_s16(vget_high_s16(slo)), sc0);
+            acc = vmlaq_n_s32(acc, vmovl_s16(vget_low_s16(shi)), sc1);
+            acc = vmlaq_n_s32(acc, vmovl_s16(vget_high_s16(shi)), sc1);
+            sumi += vaddvq_s32(acc);
 #else
             int32_t slo = 0, shi = 0;
             uint8_t hb0 = (uint8_t)(1u << (2u * j));
