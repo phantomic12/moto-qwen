@@ -930,6 +930,19 @@ typedef struct {
     double t0;
 } AsyncSlot;
 static AsyncSlot g_as[Q4_GPU_ASYNC_SLOTS];
+static int g_async_blocked = 0;
+
+static long gpu_memavail_kb(void) {
+    FILE *f = fopen("/proc/meminfo", "r");
+    if (!f) return -1;
+    char line[256];
+    long kb = -1;
+    while (fgets(line, sizeof(line), f)) {
+        if (sscanf(line, "MemAvailable: %ld kB", &kb) == 1) break;
+    }
+    fclose(f);
+    return kb;
+}
 
 void q4_gpu_decode_sync(void);
 
@@ -939,6 +952,15 @@ static int gpu_async_enqueue(const uint8_t *w, size_t wlen, uint64_t abs_off,
     if (ylen < rows || xlen < cols) return 0;
     if (type != T_Q4_K && type != T_Q5_K && type != T_Q8_0) return 0;
     if (!gpu_env_is("Q4_ACCEL", "gpu") || !gpu_env_is("Q4_GPU_ASYNC", "1")) return 0;
+    if (g_async_blocked) return 0;
+    {
+        long avail = gpu_memavail_kb();
+        if (avail >= 0 && avail < 2600000) {
+            g_async_blocked = 1;
+            fprintf(stderr, "q4_gpu: async dense blocked, MemAvailable=%ld kB < 2600000 kB; CPU fallback\n", avail);
+            return 0;
+        }
+    }
     uint32_t bit = type == T_Q4_K ? 1u : type == T_Q5_K ? 2u : 4u;
     if (g_gpu.skip_mask & bit) return 0;
     const char *at = getenv("Q4_GPU_ASYNC_TYPES");
