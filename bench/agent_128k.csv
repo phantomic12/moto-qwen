@@ -1,9 +1,9 @@
 turn,added,prompt_tokens,reused,new_tokens,reuse,lcp,prefill_s,decode_s,total_s,min_memavailable_mib,reply_tokens,reply_head
-1,user,108,0,108,no,0,47.47,29.16,76.73,2459,24,<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b>
-2,tool,316,131,185,yes,132,59.39,29.65,89.24,2368,24,<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b>
-3,user,376,339,37,yes,340,25.86,30.72,56.83,2402,24,<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b>
-4,tool,584,399,185,yes,400,62.47,31.96,94.8,2350,24,<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b>
-5,user,644,607,37,yes,608,25.38,32.03,57.79,2406,24,<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b>
-6,tool,852,667,185,yes,668,65.13,32.56,98.19,2340,24,<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b>
-7,user,912,875,37,yes,876,26.67,32.76,59.95,2404,24,<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b>
-8,tool,1120,935,185,yes,936,71.14,33.54,105.32,2350,24,<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b>
+1,user,108,0,108,no,108,28.75,28.01,56.87,1746,24,<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b>
+2,tool,316,131,185,yes,132,39.78,22.86,62.87,1900,24,<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b>
+3,user,376,339,37,yes,340,16.15,20.4,36.78,1951,24,<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b>
+4,tool,584,399,185,yes,400,41.82,22.27,64.49,1892,24,<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b>
+5,user,644,607,37,yes,608,16.79,26.77,44.03,1967,24,<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b>
+6,tool,852,667,185,yes,668,43.96,24.05,68.59,1906,24,<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b>
+7,user,912,875,37,yes,876,16.9,26.22,43.74,1976,24,<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b>
+8,tool,1120,935,185,yes,936,41.16,29.99,72.0,1679,24,<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b>

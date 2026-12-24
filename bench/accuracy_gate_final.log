@@ -1,0 +1,4 @@
+gate f32     ppl=17.0320 nll/tok=2.83509 sum_nll=722.9490 count=255
+gate default ppl=16.6859 nll/tok=2.81456 sum_nll=717.7137 count=255 vs_f32=-2.03%
+gate q4_0    ppl=16.6859 nll/tok=2.81456 sum_nll=717.7137 count=255 vs_f32=-2.03%
+GATE PASS

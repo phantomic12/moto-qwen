@@ -1,0 +1,8 @@
+{
+  "label": "f32",
+  "prompt_tokens": 202,
+  "reply_tokens": 64,
+  "prefill_ms": 46353.567,
+  "total_ms": 100936.948,
+  "reply": "1. **Fix `test_parse_manifest`**: The manifest parser is reading the key as `\"ver\"` instead of `\"version\"`. Check the manifest parsing logic in `src/cache.blood` — likely a truncated key name or a typo in the key extraction.\r\n\r\n2. **Fix `test_evict_l"
+}

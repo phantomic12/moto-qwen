@@ -1,0 +1,68 @@
+{
+  "tokens": 255,
+  "max_reply_tokens": 64,
+  "runs": {
+    "f32": {
+      "label": "f32",
+      "count": 255,
+      "sum_nll": 722.949044120978,
+      "nll_per_token": 2.835094290670502,
+      "ppl": 17.032006183968164,
+      "gpu_calls": 445,
+      "gpu_syncs": 0
+    },
+    "default": {
+      "label": "default",
+      "count": 255,
+      "sum_nll": 717.7136708345422,
+      "nll_per_token": 2.8145634150374206,
+      "ppl": 16.685889381489744,
+      "gpu_calls": 445,
+      "gpu_syncs": 0,
+      "above_f32_pct": -2.032155218474563,
+      "pass": true
+    },
+    "q4_0": {
+      "label": "q4_0",
+      "count": 255,
+      "sum_nll": 717.7136708345422,
+      "nll_per_token": 2.8145634150374206,
+      "ppl": 16.685889381489744,
+      "gpu_calls": 445,
+      "gpu_syncs": 0,
+      "above_f32_pct": -2.032155218474563,
+      "pass": true
+    }
+  },
+  "replies": {
+    "f32": {
+      "label": "f32",
+      "prompt_tokens": 202,
+      "reply_tokens": 64,
+      "prefill_ms": 46353.567,
+      "total_ms": 100936.948,
+      "reply": "1. **Fix `test_parse_manifest`**: The manifest parser is reading the key as `\"ver\"` instead of `\"version\"`. Check the manifest parsing logic in `src/cache.blood` — likely a truncated key name or a typo in the key extraction.\r\n\r\n2. **Fix `test_evict_l"
+    },
+    "default": {
+      "label": "default",
+      "prompt_tokens": 202,
+      "reply_tokens": 64,
+      "prefill_ms": 41074.061,
+      "total_ms": 93182.378,
+      "reply": "1. **Fix `test_parse_manifest`**: The manifest parser is reading the key as `\"ver\"` instead of `\"version\"`. Check the key-matching logic in `src/cache.blood` — likely a truncated string or typo in the key comparison.\r\n\r\n2. **Fix `test_evict_lr",
+      "ratio_vs_f32": 0.8073022312373225,
+      "same_as_f32": false
+    },
+    "q4_0": {
+      "label": "q4_0",
+      "prompt_tokens": 202,
+      "reply_tokens": 64,
+      "prefill_ms": 49721.034,
+      "total_ms": 108531.022,
+      "reply": "1. **Fix `test_parse_manifest`**: The manifest parser is reading the key as `\"ver\"` instead of `\"version\"`. Check the key-matching logic in `src/cache.blood` — likely a truncated string or typo in the key comparison.\r\n\r\n2. **Fix `test_evict_lr",
+      "ratio_vs_f32": 0.8073022312373225,
+      "same_as_f32": false
+    }
+  },
+  "pass": true
+}

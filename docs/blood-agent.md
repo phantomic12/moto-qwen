@@ -424,3 +424,76 @@ attn_recr 25,498, attn_full 19,497, ffn 61,509. Packed KV attention improved
 from 21.4 s to 19.5 s at the 1,008-token suffix. The next largest cost is
 routed MoE CPU prefill, followed by GPU dense gemms in HC and recurrent
 attention.
+
+## Accuracy gate, GPU pipeline, MoE groups (2026-12-24)
+
+Accuracy gate (`bench/accuracy_gate.py`, called at the end of both
+`bench/prefill_bench.py` and `bench/decode_ab.py`; pass `--no-gate` to skip):
+fixed 255-token repo text, plain perplexity, plus a saved 64-token quality
+reply for each configuration. The f32 reference uses `qwen4_stack_16k` with
+f32 KV (the 128k build cannot hold f32 KV in RAM). The 128k "default" and
+explicit `Q4_KV=q4_0` runs use the deployed default q4_0 KV and give identical
+numbers on this build.
+
+| Run | PPL | NLL/token | vs f32 | Result |
+|---|---:|---:|---:|---|
+| f32 reference (16k, f32 KV) | 17.0320 | 2.83509 | - | reference |
+| default (128k, q4_0 start env) | 16.6859 | 2.81456 | -2.03% | PASS |
+| Q4_KV=q4_0 (128k) | 16.6859 | 2.81456 | -2.03% | PASS |
+
+Quality replies are saved next to the f32 reply in
+`bench/quality_gate_f32.json`, `quality_gate_default.json` and
+`quality_gate_q4_0.json`; default and q4_0 match the f32 reply wording with
+sequence ratio 0.807 (all start with the correct `test_parse_manifest`
+diagnosis). The gate was rerun on the final binary with `--skip-quality` and
+gave the same PPL values (`bench/accuracy_gate_final.json`).
+
+GPU pipelining: `q4_gpu_gemm_async` queues write, kernel and non-blocking read
+on two command queues with per-slot buffers; `q4_gpu_pipe_sync` finishes both
+queues once per phase (PLE key+val, recurrent qkvz+ba, full q/k/v, shared
+gate+up). Counters are reported in `prefill_profile`. Per prefill batch the
+blocking readbacks drop from **413 to 241** (172 reads become non-blocking,
+81 phase syncs); the total read commands stay 413. Buffers are released after
+each prefill so decode keeps the memory. The pipeline did not speed up the
+measured prefill: two queues plus 81 Finish calls added overhead and run-to-run
+variance was about 1%.
+
+| Case | Before | After (pipelined) | Change |
+|---|---:|---:|---:|
+| Fresh 489 tokens | 72.075 s (0.1474 s/new) | 72.502 s (0.1483) | -0.6% |
+| 193-token suffix | 37.268 s (0.1931) | 39.128 s (0.2027) | -5.0% |
+| 1,008-token suffix | 137.854 s (0.1368) | 147.203 s (0.1460) | -6.8% |
+
+Routed MoE GPU grouping was implemented (grouped per expert, four tokens per
+row sharing weight loads, flattened chunks across groups, GPU gate/up +
+swiglu + down on the same queue with one readback). On fresh 489 tokens at
+threshold 16 there were 48 groups covering 3,667 tokens (largest group 437)
+and 937 chunks; the GPU path took 124.3 s in ffn versus 32.8 s with the CPU
+grouped path (even the first 4-token version took 110 s, and exact PPL on 32
+tokens matched). OpenCL weight upload and the per-row quantised dot were
+slower than the NEON CPU path. The default threshold is therefore **2,048
+tokens per expert** (`Q4_MOE_GPU_MIN` overrides it): this keeps the slower GPU
+path off for these batch sizes while keeping it available when explicitly
+requested. CPU grouped MoE remains the default.
+
+Final 8-turn HTTP session on the final binary (`bench/agent_128k.csv`,
+`bench/agent_128k.json`, `bench/agent_128k_final.log`), 24 reply tokens/turn:
+
+| Turn | Added | Prompt | New | Prefill s | Decode s | Total s | MinMem MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | user | 108 | 108 | 28.75 | 28.01 | 56.87 | 1746 |
+| 2 | tool | 316 | 185 | 39.78 | 22.86 | 62.87 | 1900 |
+| 3 | user | 376 | 37 | 16.15 | 20.40 | 36.78 | 1951 |
+| 4 | tool | 584 | 185 | 41.82 | 22.27 | 64.49 | 1892 |
+| 5 | user | 644 | 37 | 16.79 | 26.77 | 44.03 | 1967 |
+| 6 | tool | 852 | 185 | 43.96 | 24.05 | 68.59 | 1906 |
+| 7 | user | 912 | 37 | 16.90 | 26.22 | 43.74 | 1976 |
+| 8 | tool | 1120 | 185 | 41.16 | 29.99 | 72.00 | 1679 |
+
+Session total **449.37 s** (prefill 245.31 s, decode 200.57 s), against the
+earlier baseline `bench/agent_128k_fixed.json` at 485.14 s (prefill 355.97 s,
+decode 125.70 s). Prefill is 110.7 s faster; decode is 74.9 s slower in this
+session (phone memory was tighter, min_mem 1.68-1.98 GB vs 2.55-2.77 GB).
+The next largest cost remains routed MoE CPU prefill in ffn (63.9 s of the
+147.2 s 1,008-token suffix), followed by HC 30.2 s, recurrent attention
+28.6 s and full attention 21.2 s.

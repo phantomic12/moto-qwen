@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Measure prefill on a fresh prompt or a suffix prompt over the HTTP server."""
-import argparse, json, sys, time, urllib.request, subprocess, re
+import argparse, json, os, sys, time, urllib.request, subprocess, re
 
 SER = "192.168.1.147:5555"
 LOG = "/data/local/tmp/qwen4chat/qwen4-chat.log"
@@ -45,6 +45,8 @@ def main():
     ap.add_argument("--max-tokens", type=int, default=1)
     ap.add_argument("--label", default="")
     ap.add_argument("--suffix-words", default="")
+    ap.add_argument("--no-gate", action="store_true", help="skip the accuracy gate")
+    ap.add_argument("--gate-skip-quality", action="store_true", help="gate perplexity only")
     a = ap.parse_args()
     if a.mode == "seq":
         prompt = SYS + f"<|im_start|>user\nAgent task: {filler(a.words)}<|im_end|>\n" + GEN
@@ -64,6 +66,7 @@ def main():
             if pf: print("prefix:", pf, flush=True)
             report(lines, (a.label + f" suffix_words={sw}") if a.label else f"suffix_words={sw}")
             cur = nxt + r.get("reply", "")
+        run_gate(a)
         return
     if a.mode == "fresh":
         prompt = SYS + f"<|im_start|>user\nAgent task: {filler(a.words)}<|im_end|>\n" + GEN
@@ -73,6 +76,7 @@ def main():
         pf = last_prefix(lines)
         if pf: print("prefix:", pf)
         report(lines, a.label or f"fresh words={a.words}")
+        run_gate(a)
     else:
         p1 = SYS + "<|im_start|>user\nAgent turn 1: Use the add tool with a=17 and b=25. Reply with only the tool call.<|im_end|>\n" + GEN
         r1 = post(a.url, p1, a.max_tokens)
@@ -86,6 +90,21 @@ def main():
         pf = last_prefix(lines)
         if pf: print("prefix:", pf)
         report(lines, a.label or f"suffix words={a.words}")
+        run_gate(a)
+
+def run_gate(a):
+    if a.no_gate:
+        return
+    here = os.path.dirname(os.path.abspath(__file__))
+    cmd = [sys.executable, os.path.join(here, "accuracy_gate.py"), "--no-restart"]
+    if a.gate_skip_quality:
+        cmd.append("--skip-quality")
+    if a.label:
+        cmd += ["--out", os.path.join(here, "accuracy_gate_%s.json" % a.label)]
+    rc = subprocess.run(cmd).returncode
+    if rc != 0:
+        print("accuracy gate FAILED", flush=True)
+        sys.exit(rc)
 
 if __name__ == "__main__":
     main()

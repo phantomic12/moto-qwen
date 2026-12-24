@@ -59,6 +59,13 @@ Package {
             "q4_gpu_cache_evictions",
             "q4_parallel_rows_force",
             "q4_prefill_moe_layer",
+            "q4_prefill_ppl_score",
+            "q4_gpu_gemm_async",
+            "q4_gpu_pipe_sync",
+            "q4_gpu_pipe_async_count",
+            "q4_gpu_pipe_sync_count",
+            "q4_gpu_blocking_readbacks",
+            "q4_gpu_pipe_release",
         ]
         common: Link {
             c_sources: ["src/qwen4_simd.c", "src/qwen4_accel.c", "src/qwen4_gpu.c", "src/q4_kv.c"]

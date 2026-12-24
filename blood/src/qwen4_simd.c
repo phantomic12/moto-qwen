@@ -1748,6 +1748,14 @@ static void q4_moe_down_row(void *vc, uint64_t r) {
     }
 }
 
+extern int q4_gpu_moe_groups(const uint8_t *w, size_t wlen,
+    uint64_t w_gate, uint64_t w_up, uint64_t w_down,
+    uint64_t gate_stride, uint64_t down_stride,
+    int gate_sel, int down_sel,
+    const int8_t *q8all, const float *qdall, const int16_t *bsall,
+    const uint16_t *etok, const float *ew, const uint64_t *eoff,
+    uint64_t B, uint64_t threshold, float *out);
+
 void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen,
                           uint64_t w_ginp, uint64_t w_sginp,
                           uint64_t w_gate, uint64_t w_up, uint64_t w_down,
@@ -1826,9 +1834,22 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
     uint64_t gate_rb = (il < 24u) ? 400u : ((il < 32u) ? 448u : 528u);
     uint64_t down_stride = (il < 32u) ? 270336u : 303104u;
     uint64_t down_rb = (il < 32u) ? 132u : 148u;
+    uint64_t gpu_thr = 2048u;
+    {
+        const char *ev = getenv("Q4_MOE_GPU_MIN");
+        if (ev && *ev) gpu_thr = strtoull(ev, NULL, 10);
+    }
+    int gpu_done = 0;
+    if (gpu_thr > 0u) {
+        int gs = il < 24u ? 0 : (il < 32u ? 1 : 2);
+        int ds = il < 32u ? 0 : 1;
+        gpu_done = q4_gpu_moe_groups(w, wlen, w_gate, w_up, w_down, gate_stride, down_stride,
+                                     gs, ds, q8all, qdall, bsall, etok, ew, eoff, B, gpu_thr, out);
+    }
     for (uint64_t e = 0; e < 256u; ++e) {
         uint64_t cnt = eoff[e + 1u] - eoff[e];
         if (cnt == 0u) continue;
+        if (gpu_done && cnt >= gpu_thr) continue;
         const uint16_t *toks = etok + eoff[e];
         const float *weights = ew + eoff[e];
         const int8_t **q8p = (const int8_t **)malloc(cnt * sizeof(void *));

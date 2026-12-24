@@ -1,0 +1,38 @@
+{
+  "tokens": 255,
+  "max_reply_tokens": 64,
+  "runs": {
+    "f32": {
+      "label": "f32",
+      "count": 255,
+      "sum_nll": 722.949044120978,
+      "nll_per_token": 2.835094290670502,
+      "ppl": 17.032006183968164,
+      "gpu_calls": 445,
+      "gpu_syncs": 0
+    },
+    "default": {
+      "label": "default",
+      "count": 255,
+      "sum_nll": 717.7136708345422,
+      "nll_per_token": 2.8145634150374206,
+      "ppl": 16.685889381489744,
+      "gpu_calls": 445,
+      "gpu_syncs": 0,
+      "above_f32_pct": -2.032155218474563,
+      "pass": true
+    },
+    "q4_0": {
+      "label": "q4_0",
+      "count": 255,
+      "sum_nll": 717.7136708345422,
+      "nll_per_token": 2.8145634150374206,
+      "ppl": 16.685889381489744,
+      "gpu_calls": 445,
+      "gpu_syncs": 0,
+      "above_f32_pct": -2.032155218474563,
+      "pass": true
+    }
+  },
+  "pass": true
+}

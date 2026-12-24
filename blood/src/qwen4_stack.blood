@@ -35,6 +35,12 @@ shareable extern service Q4Simd {
     fn q4_accel_head(x: [f32], mut y: [f32], w: [u8], abs_off: u64, rows: u64, cols: u64, q8: [i8], qd: [f32], bs: [i16]) = "q4_accel_head";
     fn q4_accel_warmup() = "q4_accel_warmup";
     fn q4_gpu_gemm_f32(w: [u8], abs_off: u64, rows: u64, cols: u64, ty: u32, x: [f32], batch: u64, mut y: [f32]) = "q4_gpu_gemm_f32";
+    fn q4_gpu_gemm_async(w: [u8], abs_off: u64, rows: u64, cols: u64, ty: u32, x: [f32], batch: u64, mut y: [f32]) -> u64 = "q4_gpu_gemm_async";
+    fn q4_gpu_pipe_sync() -> u64 = "q4_gpu_pipe_sync";
+    fn q4_gpu_pipe_async_count() -> u64 = "q4_gpu_pipe_async_count";
+    fn q4_gpu_pipe_sync_count() -> u64 = "q4_gpu_pipe_sync_count";
+    fn q4_gpu_blocking_readbacks() -> u64 = "q4_gpu_blocking_readbacks";
+    fn q4_gpu_pipe_release() = "q4_gpu_pipe_release";
     fn q4_gpu_decode_f32(w: [u8], abs_off: u64, rows: u64, cols: u64, ty: u32, x: [f32], mut y: [f32]) = "q4_gpu_decode_f32";
     fn q4_gpu_decode_sync() = "q4_gpu_decode_sync";
     fn q4_gpu_warmup() = "q4_gpu_warmup";
@@ -55,6 +61,7 @@ shareable extern service Q4Simd {
     fn q4_prefill_hc_gate(B: u64, hnb: [f32], ga: [f32], mut mixed: [f32]) = "q4_prefill_hc_gate";
     fn q4_prefill_hc_combine(B: u64, mut hc: [f32], lin: [f32], inject: [f32]) = "q4_prefill_hc_combine";
     fn q4_prefill_moe_layer(B: u64, il: u64, w: [u8], w_ginp: u64, w_sginp: u64, w_gate: u64, w_up: u64, w_down: u64, x: [f32], shx: [f32], mut out: [f32]) = "q4_prefill_moe_layer";
+    fn q4_prefill_ppl_score(B: u64, x: [f32], w: [u8], abs_off: u64, rows: u64, cols: u64, ty: u32, targets: [u32]) -> f64 = "q4_prefill_ppl_score";
     fn q4_gpu_cache_entries() -> u64 = "q4_gpu_cache_entries";
     fn q4_gpu_cache_bytes() -> u64 = "q4_gpu_cache_bytes";
     fn q4_gpu_cache_hits() -> u64 = "q4_gpu_cache_hits";
@@ -1073,8 +1080,9 @@ fn prefill_ple_batch(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, id
     let w_ple_val: u64 = tensor_mt(m, all, "blk.1.ple_value.weight").0
     let ple_key_all: Vec<f32> = Vec.filled<f32>(B * 8192u64, 0.0f32)
     let ple_val_all: Vec<f32> = Vec.filled<f32>(B * 2048u64, 0.0f32)
-    Q4Simd.q4_gpu_gemm_f32(all, w_ple_key, 8192u64, 2048u64, bl.model.T_BF16, embv, B, mut ple_key_all)
-    Q4Simd.q4_gpu_gemm_f32(all, w_ple_val, 2048u64, 2048u64, bl.model.T_BF16, embv, B, mut ple_val_all)
+    Q4Simd.q4_gpu_gemm_async(all, w_ple_key, 8192u64, 2048u64, bl.model.T_BF16, embv, B, mut ple_key_all)
+    Q4Simd.q4_gpu_gemm_async(all, w_ple_val, 2048u64, 2048u64, bl.model.T_BF16, embv, B, mut ple_val_all)
+    Q4Simd.q4_gpu_pipe_sync()
     let pka: [f32] = ple_key_all.view_of()
     let pva: [f32] = ple_val_all.view_of()
     let w_nk: u64 = tensor_mt(m, all, "blk.1.ple_norm_key.weight").0
@@ -1143,10 +1151,11 @@ fn prefill_attn_recr(m: bl.model.Model, all: [u8], il: u64, slot: u64, hc_batch:
     let w_ba: str = "blk.$il.ssm_beta_alpha.weight"
     let (qoff, qty) = tensor_mt(m, all, w_qkvz)
     let qkvz_all: Vec<f32> = Vec.filled<f32>(B * 12288u64, 0.0f32)
-    Q4Simd.q4_gpu_gemm_f32(all, qoff, 12288u64, 2048u64, qty, hc_batch, B, mut qkvz_all)
+    Q4Simd.q4_gpu_gemm_async(all, qoff, 12288u64, 2048u64, qty, hc_batch, B, mut qkvz_all)
     let (boff, bty) = tensor_mt(m, all, w_ba)
     let ba_all: Vec<f32> = Vec.filled<f32>(B * 64u64, 0.0f32)
-    Q4Simd.q4_gpu_gemm_f32(all, boff, 64u64, 2048u64, bty, hc_batch, B, mut ba_all)
+    Q4Simd.q4_gpu_gemm_async(all, boff, 64u64, 2048u64, bty, hc_batch, B, mut ba_all)
+    Q4Simd.q4_gpu_pipe_sync()
     let qa: [f32] = qkvz_all.view_of()
     let baa: [f32] = ba_all.view_of()
     let dt_w: u64 = tensor_mt(m, all, "blk.$il.ssm_dt.bias").0
@@ -1167,9 +1176,10 @@ fn prefill_attn_full(m: bl.model.Model, all: [u8], il: u64, slot: u64, start: u6
     let qraw_all: Vec<f32> = Vec.filled<f32>(B * 8192u64, 0.0f32)
     let kraw_all: Vec<f32> = Vec.filled<f32>(B * 512u64, 0.0f32)
     let vraw_all: Vec<f32> = Vec.filled<f32>(B * 512u64, 0.0f32)
-    Q4Simd.q4_gpu_gemm_f32(all, qoff, 8192u64, 2048u64, qty, hc_batch, B, mut qraw_all)
-    Q4Simd.q4_gpu_gemm_f32(all, koff, 512u64, 2048u64, kty, hc_batch, B, mut kraw_all)
-    Q4Simd.q4_gpu_gemm_f32(all, voff, 512u64, 2048u64, vty, hc_batch, B, mut vraw_all)
+    Q4Simd.q4_gpu_gemm_async(all, qoff, 8192u64, 2048u64, qty, hc_batch, B, mut qraw_all)
+    Q4Simd.q4_gpu_gemm_async(all, koff, 512u64, 2048u64, kty, hc_batch, B, mut kraw_all)
+    Q4Simd.q4_gpu_gemm_async(all, voff, 512u64, 2048u64, vty, hc_batch, B, mut vraw_all)
+    Q4Simd.q4_gpu_pipe_sync()
     let qra: [f32] = qraw_all.view_of()
     let kra: [f32] = kraw_all.view_of()
     let vra: [f32] = vraw_all.view_of()
@@ -1267,8 +1277,9 @@ fn prefill_ffn(m: bl.model.Model, all: [u8], il: u64, mixed_batch: [f32], B: u64
     let (uoff, uty) = tensor_mt(m, all, "blk.$il.ffn_up_shexp.weight")
     let sg_all: Vec<f32> = Vec.filled<f32>(B * 512u64, 0.0f32)
     let su_all: Vec<f32> = Vec.filled<f32>(B * 512u64, 0.0f32)
-    Q4Simd.q4_gpu_gemm_f32(all, goff, 512u64, 2048u64, gty, mixed_batch, B, mut sg_all)
-    Q4Simd.q4_gpu_gemm_f32(all, uoff, 512u64, 2048u64, uty, mixed_batch, B, mut su_all)
+    Q4Simd.q4_gpu_gemm_async(all, goff, 512u64, 2048u64, gty, mixed_batch, B, mut sg_all)
+    Q4Simd.q4_gpu_gemm_async(all, uoff, 512u64, 2048u64, uty, mixed_batch, B, mut su_all)
+    Q4Simd.q4_gpu_pipe_sync()
     let sga: [f32] = sg_all.view_of()
     let sua: [f32] = su_all.view_of()
     let shid_all: Vec<f32> = Vec.filled<f32>(B * 512u64, 0.0f32)
@@ -1388,6 +1399,30 @@ fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u6
         Q4Simd.q4_accel_head(rv, mut logits, all, aoff, 248320u64, 2048u64, q8, qd, bs)
     } else {
         mv_q8k(m, all, "output.weight", 248320u64, 2048u64, q8, qd, bs, mut logits)
+    }
+    let ppl_on: bool = match std.sys.Env.var("Q4_PPL") {
+        .Some(v) => v == "1",
+        .None => false,
+    }
+    if ppl_on {
+        let head_x: Vec<f32> = Vec.filled<f32>(B * 2048u64, 0.0f32)
+        let hc_tmp: Vec<f32> = Vec.filled<f32>(8192u64, 0.0f32)
+        let hc_norm_tmp: Vec<f32> = Vec.filled<f32>(8192u64, 0.0f32)
+        let hc_inj_tmp: Vec<f32> = Vec.filled<f32>(4u64, 0.0f32)
+        for t in 0..B {
+            let hoff: u64 = t * 8192u64
+            for i in 0..8192u64 { hc_tmp[i] = hc_batch[hoff + i] }
+            hc_mix(m, all, 0u64, false, true, hc_tmp, mut hc_norm_tmp, mut hc_inj_tmp, "")
+            let nh: [f32] = hc_norm_tmp.view_of()
+            for i in 0..2048u64 { head_x[t * 2048u64 + i] = nh[i] }
+        }
+        let targets: Vec<u32> = Vec.filled<u32>(B, 0u32)
+        for t in 0..B { targets[t] = ids[start + t + 1u64].to_u32() }
+        let (aoff_p, aty_p) = tensor_mt(m, all, "output.weight")
+        let ppl_sum: f64 = Q4Simd.q4_prefill_ppl_score(B, head_x, all, aoff_p, 248320u64, 2048u64, aty_p, targets)
+        let ppl_nll: f64 = ppl_sum / B.to_f64()
+        let ppl_v: f64 = std.f64.exp(ppl_nll)
+        std.sys.Stdio.eprintln("ppl_result: count=$B sum_nll=$ppl_sum nll_per_token=$ppl_nll ppl=$ppl_v")
     }
     if prof {
         let t_head1: u64 = std.perf.now_ns()
@@ -1793,6 +1828,9 @@ fn prefill_prompt_from(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, 
     let g0: u64 = Q4Simd.q4_gpu_gemm_total()
     let gg0: u64 = Q4Simd.q4_gpu_gemm_gpu_count()
     let gc0: u64 = Q4Simd.q4_gpu_gemm_cpu_count()
+    let pa0: u64 = Q4Simd.q4_gpu_pipe_async_count()
+    let ps0: u64 = Q4Simd.q4_gpu_pipe_sync_count()
+    let br0: u64 = Q4Simd.q4_gpu_blocking_readbacks()
     if pbat > 0u64 && np > start_pos {
         let st: u64 = start_pos
         let nchunks: u64 = 0u64
@@ -1828,7 +1866,10 @@ fn prefill_prompt_from(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, 
             let ch: u64 = Q4Simd.q4_gpu_cache_hits()
             let cm: u64 = Q4Simd.q4_gpu_cache_misses()
             let cx: u64 = Q4Simd.q4_gpu_cache_evictions()
-            std.sys.Stdio.eprintln("prefill_profile: mode=batch start=$start_pos np=$np new=$newn pbat=$pbat batches=$nchunks ms=$ms_p us_per_new=$us_new gemm_total=$p_gt gemm_gpu=$p_gg gemm_cpu=$p_gc cache_entries=$ce cache_mb=$cb cache_hits=$ch cache_misses=$cm cache_evictions=$cx")
+            let pa: u64 = Q4Simd.q4_gpu_pipe_async_count() - pa0
+            let ps: u64 = Q4Simd.q4_gpu_pipe_sync_count() - ps0
+            let br: u64 = Q4Simd.q4_gpu_blocking_readbacks() - br0
+            std.sys.Stdio.eprintln("prefill_profile: mode=batch start=$start_pos np=$np new=$newn pbat=$pbat batches=$nchunks ms=$ms_p us_per_new=$us_new gemm_total=$p_gt gemm_gpu=$p_gg gemm_cpu=$p_gc pipe_async=$pa pipe_sync=$ps blocking_readbacks=$br cache_entries=$ce cache_mb=$cb cache_hits=$ch cache_misses=$cm cache_evictions=$cx")
         }
     } else {
         let eos: u64 = 248044u64
@@ -1853,6 +1894,7 @@ fn prefill_prompt_from(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, 
             std.sys.Stdio.eprintln("prefill_profile: mode=serial start=$start_pos np=$np new=$newn pbat=$pbat batches=$newn ms=$ms_p us_per_new=$us_new gemm_total=$p_gt gemm_gpu=$p_gg gemm_cpu=$p_gc")
         }
     }
+    Q4Simd.q4_gpu_pipe_release()
 }
 
 fn prefill_prompt(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, row_bytes: u64, ids: [u64], np: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut logits: Vec<f32>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, Q4Simd } {
@@ -2261,6 +2303,13 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         Vec.with_capacity<u64>(0u64)
     } else if mode == "PERPLEX" || mode == "GEN" {
         read_u32_ids(prefix)
+    } else if mode == "PPL" {
+        let raw: Vec<u8> = read_bytes(prefix)
+        let allids: Vec<u64> = bl.qwen4read.encode_text(raw.view_of(), all, m, t)
+        let want: u64 = if decode_steps < allids.len() - 1u64 { decode_steps + 1u64 } else { allids.len() }
+        let sub: Vec<u64> = Vec.with_capacity<u64>(want)
+        for i in 0..want { sub.push(allids[i]) }
+        sub
     } else {
         encode_prompt(prompt, all, m, t)
     }
@@ -2325,6 +2374,11 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         for s in 0..15u64 {
             out.push("${names[s]}: ${ad[s]} ${ad[20u64 + s]}\n")
         }
+    } else if mode == "PPL" {
+        let nscore: u64 = if ids64.len() > 0u64 { ids64.len() - 1u64 } else { 0u64 }
+        if nscore < 8u64 { std.sys.Stdio.eprintln("qwen4_stack PPL: text too short"); return 1u8 }
+        prefill_prompt(m, all, all2, ple_base, ti, row_bytes, ids64.view_of(), nscore, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits)
+        std.sys.Stdio.eprintln("ppl_done count=$nscore")
     } else if mode == "PERPLEX" {
         let win: u64 = std.num.parse_u64(outdir) ?? 0u64
         let start: u64 = win * 255u64
