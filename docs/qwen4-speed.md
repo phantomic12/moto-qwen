@@ -244,3 +244,34 @@ compute products with NEON and accumulate in double. Rebuilt and reran:
 
 All nine kernel types PASS on the phone. Final `qwen4_stack_android` after
 these fixes is 431,176 bytes.
+
+## Phone step 3: BENCH at 1/2/4/8 threads
+
+Phone: Motorola Edge+ 2023 (`rtwo`, SM8550), Android 16, 7.13 GiB RAM.
+8 online CPUs: 3 little at 2.016 GHz (cpu0-2), 4 big at 2.803 GHz (cpu3-6),
+1 prime at 3.187 GHz (cpu7). CPU governor: `walt`. Affinity was set with
+`taskset ff`; `Cpus_allowed_list: 0-7` was checked. Model files are at
+`/data/local/tmp/qwen4/models/Qwen4-35B-A3B-UD-IQ1_S-0000{1,2}-of-00002.gguf`
+and the token file is `/data/local/tmp/q4android/qwen4_bench_tokens.bin`.
+
+Command per thread count:
+
+```
+Q4_THREADS=$t Q4_EXPERT_CACHE=0 taskset ff \
+  ./qwen4_stack_android "$S1" "$S2" BENCH "$B" /tmp/unused 8
+```
+
+Five passes after one warmup, 8 tokens each; ms/token:
+
+| Threads | PC (cache off) | Phone median | Phone min | Phone max |
+|---:|---:|---:|---:|---:|
+| 1 | 738.0 | 764.4 | 753.1 | 933.5 |
+| 2 | 436.5 | 770.8 | 766.3 | 772.8 |
+| 4 | 279.9 | 576.5 | 490.3 | 725.5 |
+| 8 | 250.4 | 662.9 | 647.8 | 686.5 |
+
+Phone best: **490.3 ms/token at 4 threads**. 1 thread is close to the PC
+1-thread result (764 vs 738 ms/token). Phone scaling stops at 4 threads and
+8 threads is slower than 4 threads. Two of the five 1-thread runs were slower
+(931-934 ms/token) when page cache evicted part of the model; the min/median
+values are the warm-cache path.
