@@ -9,6 +9,7 @@
 #include <stdlib.h>
 #include <pthread.h>
 #include <math.h>
+#include <stdio.h>
 
 #if defined(Q4_FORCE_SCALAR)
 #define Q4_USE_SCALAR 1
@@ -39,6 +40,10 @@
 // no cross-thread reduction, so results are identical for any thread count.
 // ---------------------------------------------------------------------------
 #define Q4_MAX_THREADS 16
+static uint64_t g_q4_matvec_ns = 0;
+static uint64_t g_q4_matvec_calls = 0;
+static uint64_t g_q4_matvec_bytes = 0;
+static inline uint64_t q4_now_ns(void);
 typedef void (*q4_row_fn)(void *ctx, uint64_t r);
 typedef struct {
     pthread_mutex_t mu;
@@ -89,6 +94,7 @@ static int q4_thread_count(void) {
     return n;
 }
 static void q4_parallel_rows(q4_row_fn fn, void *ctx, uint64_t rows) {
+    uint64_t t_start = q4_now_ns();
     int nt = q4_thread_count();
     if (nt > 1 && rows >= 128u) {
         if (!g_q4_pool.initialized) {
@@ -118,10 +124,129 @@ static void q4_parallel_rows(q4_row_fn fn, void *ctx, uint64_t rows) {
             pthread_mutex_lock(&g_q4_pool.mu);
             while (g_q4_pool.done < nt - 1) pthread_cond_wait(&g_q4_pool.cv_done, &g_q4_pool.mu);
             pthread_mutex_unlock(&g_q4_pool.mu);
+            g_q4_matvec_ns += q4_now_ns() - t_start;
+            g_q4_matvec_calls++;
             return;
         }
     }
     for (uint64_t r = 0; r < rows; ++r) fn(ctx, r);
+    g_q4_matvec_ns += q4_now_ns() - t_start;
+    g_q4_matvec_calls++;
+}
+
+// ---------------------------------------------------------------------------
+// Expert pager/cache: copies expert matrices into a bounded LRU heap cache
+// keyed by (offset, rows, cols, op). Hits use the cached copy; misses memcpy
+// from the mapped weights and record load time. Enabled by default with 1024
+// entries; Q4_EXPERT_CACHE=0 disables it, a positive value sets capacity.
+// ---------------------------------------------------------------------------
+typedef struct {
+    uint64_t off, rows, cols;
+    int op;
+    uint64_t *pad;
+    uint8_t *data;
+    size_t size;
+    int valid;
+    int prev, next;
+} Q4CacheEntry;
+typedef struct {
+    int init_done;
+    int enabled;
+    int cap;
+    int count;
+    int head, tail;
+    Q4CacheEntry *entries;
+    uint64_t hits, misses, evictions, bytes_copied, copy_ns;
+} Q4ExpertCache;
+static Q4ExpertCache g_q4_cache;
+
+static inline uint64_t q4_now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
+static void q4_cache_init(void) {
+    if (g_q4_cache.init_done) return;
+    g_q4_cache.init_done = 1;
+    const char *e = getenv("Q4_EXPERT_CACHE");
+    int cap = 1024;
+    if (e && *e) cap = atoi(e);
+    if (cap < 0) cap = 0;
+    if (cap > 65536) cap = 65536;
+    g_q4_cache.cap = cap;
+    g_q4_cache.enabled = cap > 0;
+    g_q4_cache.head = -1;
+    g_q4_cache.tail = -1;
+    if (g_q4_cache.enabled) {
+        g_q4_cache.entries = (Q4CacheEntry *)calloc((size_t)cap, sizeof(Q4CacheEntry));
+        if (!g_q4_cache.entries) {
+            g_q4_cache.enabled = 0;
+            g_q4_cache.cap = 0;
+        }
+    }
+}
+static void q4_cache_detach(Q4CacheEntry *e, int idx) {
+    if (e->prev >= 0) g_q4_cache.entries[e->prev].next = e->next; else g_q4_cache.head = e->next;
+    if (e->next >= 0) g_q4_cache.entries[e->next].prev = e->prev; else g_q4_cache.tail = e->prev;
+    e->prev = -1; e->next = -1;
+}
+static void q4_cache_push_head(int idx) {
+    Q4CacheEntry *e = &g_q4_cache.entries[idx];
+    e->prev = -1;
+    e->next = g_q4_cache.head;
+    if (g_q4_cache.head >= 0) g_q4_cache.entries[g_q4_cache.head].prev = idx;
+    g_q4_cache.head = idx;
+    if (g_q4_cache.tail < 0) g_q4_cache.tail = idx;
+}
+static Q4CacheEntry *q4_cache_get(const uint8_t *w, size_t wlen, uint64_t abs_off, uint64_t rows,
+                                  uint64_t cols, size_t rb, int op) {
+    if (op == 0) return NULL;
+    size_t size = (size_t)(rows * rb);
+    if (size == 0 || abs_off > (uint64_t)wlen || size > (size_t)wlen - (size_t)abs_off) return NULL;
+    for (int i = 0; i < g_q4_cache.count; ++i) {
+        Q4CacheEntry *e = &g_q4_cache.entries[i];
+        if (e->valid && e->off == abs_off && e->rows == rows && e->cols == cols && e->op == op) {
+            g_q4_cache.hits++;
+            q4_cache_detach(e, i);
+            q4_cache_push_head(i);
+            return e;
+        }
+    }
+    g_q4_cache.misses++;
+    int idx;
+    if (g_q4_cache.count < g_q4_cache.cap) {
+        idx = g_q4_cache.count++;
+    } else {
+        idx = g_q4_cache.tail;
+        Q4CacheEntry *old = &g_q4_cache.entries[idx];
+        q4_cache_detach(old, idx);
+        g_q4_cache.evictions++;
+    }
+    Q4CacheEntry *e = &g_q4_cache.entries[idx];
+    if (e->size < size) {
+        uint8_t *nd = (uint8_t *)realloc(e->data, size);
+        if (!nd) {
+            e->valid = 0;
+            e->data = NULL;
+            e->size = 0;
+            // keep list consistent: remove entry from cache if it was counted
+            return NULL;
+        }
+        e->data = nd;
+        e->size = size;
+    }
+    e->valid = 1;
+    e->off = abs_off;
+    e->rows = rows;
+    e->cols = cols;
+    e->op = op;
+    uint64_t t0 = q4_now_ns();
+    memcpy(e->data, w + abs_off, size);
+    uint64_t t1 = q4_now_ns();
+    g_q4_cache.copy_ns += (t1 - t0);
+    g_q4_cache.bytes_copied += (uint64_t)size;
+    q4_cache_push_head(idx);
+    return e;
 }
 
 enum Q4Op {
@@ -159,6 +284,7 @@ Q4_TARGET static float q4_dot_iq2xs_q8_row(const uint8_t *w, uint64_t row_off, u
 
 Q4_TARGET static void q4_run_row(void *vc, uint64_t r) {
     Q4Ctx *c = (Q4Ctx *)vc;
+    if (r == 0u) g_q4_matvec_bytes += c->rows * c->rb;
     uint64_t off = c->abs_off + r * c->rb;
     float v = 0.0f;
     switch (c->op) {
@@ -174,6 +300,18 @@ Q4_TARGET static void q4_run_row(void *vc, uint64_t r) {
         default: break;
     }
     c->y[r] = v;
+}
+
+static void q4_expert_exec(Q4Ctx *c, size_t wlen, int op) {
+    q4_cache_init();
+    if (g_q4_cache.enabled) {
+        Q4CacheEntry *e = q4_cache_get(c->w, wlen, c->abs_off, c->rows, c->cols, (size_t)c->rb, op);
+        if (e) {
+            c->w = e->data;
+            c->abs_off = 0;
+        }
+    }
+    q4_parallel_rows(q4_run_row, c, c->rows);
 }
 
 Q4_TARGET static inline uint16_t q4_ld16(const uint8_t *p) {
@@ -827,4 +965,88 @@ Q4_TARGET void q4_matvec_iq2xs_q8(const uint8_t *w, size_t wlen, uint64_t abs_of
     c.op = Q4_OP_IQ2XS; c.w = w; c.abs_off = abs_off; c.rows = rows; c.cols = cols;
     c.rb = (cols / 256u) * 74u; c.q8 = q8; c.qd = qd; c.bs = bs; c.y = y;
     q4_parallel_rows(q4_run_row, &c, rows);
+}
+
+Q4_TARGET static void q4_expert_iq1s_q8_impl(const uint8_t *w, size_t wlen, uint64_t abs_off, uint64_t rows, uint64_t cols,
+                                             const int8_t *q8, const float *qd, const int16_t *bs, float *y) {
+    Q4Ctx c; memset(&c, 0, sizeof c);
+    c.op = Q4_OP_IQ1S; c.w = w; c.abs_off = abs_off; c.rows = rows; c.cols = cols;
+    c.rb = (cols / 256u) * 50u; c.q8 = q8; c.qd = qd; c.bs = bs; c.y = y;
+    q4_expert_exec(&c, wlen, Q4_OP_IQ1S);
+}
+
+Q4_TARGET void q4_expert_iq1s_q8(const uint8_t *w, size_t wlen, uint64_t abs_off, uint64_t rows, uint64_t cols,
+                                 const int8_t *q8, size_t q8len, const float *qd, size_t qdlen,
+                                 const int16_t *bs, size_t bslen, float *y, size_t ylen) {
+    (void)q8len; (void)qdlen; (void)bslen; (void)ylen;
+    q4_expert_iq1s_q8_impl(w, wlen, abs_off, rows, cols, q8, qd, bs, y);
+}
+
+Q4_TARGET static void q4_expert_iq1m_q8_impl(const uint8_t *w, size_t wlen, uint64_t abs_off, uint64_t rows, uint64_t cols,
+                                             const int8_t *q8, const float *qd, const int16_t *bs, float *y) {
+    Q4Ctx c; memset(&c, 0, sizeof c);
+    c.op = Q4_OP_IQ1M; c.w = w; c.abs_off = abs_off; c.rows = rows; c.cols = cols;
+    c.rb = (cols / 256u) * 56u; c.q8 = q8; c.qd = qd; c.bs = bs; c.y = y;
+    q4_expert_exec(&c, wlen, Q4_OP_IQ1M);
+}
+
+Q4_TARGET void q4_expert_iq1m_q8(const uint8_t *w, size_t wlen, uint64_t abs_off, uint64_t rows, uint64_t cols,
+                                 const int8_t *q8, size_t q8len, const float *qd, size_t qdlen,
+                                 const int16_t *bs, size_t bslen, float *y, size_t ylen) {
+    (void)q8len; (void)qdlen; (void)bslen; (void)ylen;
+    q4_expert_iq1m_q8_impl(w, wlen, abs_off, rows, cols, q8, qd, bs, y);
+}
+
+Q4_TARGET static void q4_expert_iq2xxs_q8_impl(const uint8_t *w, size_t wlen, uint64_t abs_off, uint64_t rows, uint64_t cols,
+                                              const int8_t *q8, const float *qd, const int16_t *bs, float *y) {
+    Q4Ctx c; memset(&c, 0, sizeof c);
+    c.op = Q4_OP_IQ2XXS; c.w = w; c.abs_off = abs_off; c.rows = rows; c.cols = cols;
+    c.rb = (cols / 256u) * 66u; c.q8 = q8; c.qd = qd; c.bs = bs; c.y = y;
+    q4_expert_exec(&c, wlen, Q4_OP_IQ2XXS);
+}
+
+Q4_TARGET void q4_expert_iq2xxs_q8(const uint8_t *w, size_t wlen, uint64_t abs_off, uint64_t rows, uint64_t cols,
+                                   const int8_t *q8, size_t q8len, const float *qd, size_t qdlen,
+                                   const int16_t *bs, size_t bslen, float *y, size_t ylen) {
+    (void)q8len; (void)qdlen; (void)bslen; (void)ylen;
+    q4_expert_iq2xxs_q8_impl(w, wlen, abs_off, rows, cols, q8, qd, bs, y);
+}
+
+Q4_TARGET static void q4_expert_iq2xs_q8_impl(const uint8_t *w, size_t wlen, uint64_t abs_off, uint64_t rows, uint64_t cols,
+                                             const int8_t *q8, const float *qd, const int16_t *bs, float *y) {
+    Q4Ctx c; memset(&c, 0, sizeof c);
+    c.op = Q4_OP_IQ2XS; c.w = w; c.abs_off = abs_off; c.rows = rows; c.cols = cols;
+    c.rb = (cols / 256u) * 74u; c.q8 = q8; c.qd = qd; c.bs = bs; c.y = y;
+    q4_expert_exec(&c, wlen, Q4_OP_IQ2XS);
+}
+
+Q4_TARGET void q4_expert_iq2xs_q8(const uint8_t *w, size_t wlen, uint64_t abs_off, uint64_t rows, uint64_t cols,
+                                  const int8_t *q8, size_t q8len, const float *qd, size_t qdlen,
+                                  const int16_t *bs, size_t bslen, float *y, size_t ylen) {
+    (void)q8len; (void)qdlen; (void)bslen; (void)ylen;
+    q4_expert_iq2xs_q8_impl(w, wlen, abs_off, rows, cols, q8, qd, bs, y);
+}
+
+void q4_expert_cache_report(void) {
+    q4_cache_init();
+    if (!g_q4_cache.enabled) {
+        fprintf(stderr, "expert_cache: disabled matvec_ms %.1f matvec_calls %llu bytes_mb %.1f\n",
+                (double)g_q4_matvec_ns / 1000000.0,
+                (unsigned long long)g_q4_matvec_calls,
+                (double)g_q4_matvec_bytes / (1024.0 * 1024.0));
+        return;
+    }
+    uint64_t total = g_q4_cache.hits + g_q4_cache.misses;
+    double rate = total ? (double)g_q4_cache.hits * 100.0 / (double)total : 0.0;
+    fprintf(stderr, "expert_cache: capacity %d entries hits %llu misses %llu hit_rate %.2f%% evictions %llu copied_mb %.1f copy_ms %.1f matvec_ms %.1f matvec_calls %llu bytes_mb %.1f\n",
+            g_q4_cache.cap,
+            (unsigned long long)g_q4_cache.hits,
+            (unsigned long long)g_q4_cache.misses,
+            rate,
+            (unsigned long long)g_q4_cache.evictions,
+            (double)g_q4_cache.bytes_copied / (1024.0 * 1024.0),
+            (double)g_q4_cache.copy_ns / 1000000.0,
+            (double)g_q4_matvec_ns / 1000000.0,
+            (unsigned long long)g_q4_matvec_calls,
+            (double)g_q4_matvec_bytes / (1024.0 * 1024.0));
 }

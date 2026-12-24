@@ -12,6 +12,11 @@ Package {
             "q4_matvec_iq2xs_q8",
             "q4_matvec_bf16",
             "q4_matvec_f32",
+            "q4_expert_iq1s_q8",
+            "q4_expert_iq1m_q8",
+            "q4_expert_iq2xxs_q8",
+            "q4_expert_iq2xs_q8",
+            "q4_expert_cache_report",
         ]
         common: Link {
             c_sources: ["src/qwen4_simd.c"]

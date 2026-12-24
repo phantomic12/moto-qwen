@@ -14,6 +14,11 @@ shareable extern service Q4Simd {
     fn q4_matvec_iq2xs_q8(w: [u8], abs_off: u64, rows: u64, cols: u64, q8: [i8], qd: [f32], bs: [i16], mut y: [f32]) = "q4_matvec_iq2xs_q8";
     fn q4_matvec_bf16(w: [u8], abs_off: u64, rows: u64, cols: u64, x: [u16], mut y: [f32]) = "q4_matvec_bf16";
     fn q4_matvec_f32(w: [u8], abs_off: u64, rows: u64, cols: u64, x: [f32], mut y: [f32]) = "q4_matvec_f32";
+    fn q4_expert_iq1s_q8(w: [u8], abs_off: u64, rows: u64, cols: u64, q8: [i8], qd: [f32], bs: [i16], mut y: [f32]) = "q4_expert_iq1s_q8";
+    fn q4_expert_iq1m_q8(w: [u8], abs_off: u64, rows: u64, cols: u64, q8: [i8], qd: [f32], bs: [i16], mut y: [f32]) = "q4_expert_iq1m_q8";
+    fn q4_expert_iq2xxs_q8(w: [u8], abs_off: u64, rows: u64, cols: u64, q8: [i8], qd: [f32], bs: [i16], mut y: [f32]) = "q4_expert_iq2xxs_q8";
+    fn q4_expert_iq2xs_q8(w: [u8], abs_off: u64, rows: u64, cols: u64, q8: [i8], qd: [f32], bs: [i16], mut y: [f32]) = "q4_expert_iq2xs_q8";
+    fn q4_expert_cache_report() = "q4_expert_cache_report";
 }
 
 const EPS: f32 = 0.000001f32
@@ -749,16 +754,16 @@ fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<
         let u_out: [f32; 512] = [0.0f32; 512]
         if il < 24u64 {
             let eb: u64 = e * 204800u64
-            Q4Simd.q4_matvec_iq1s_q8(all, w_gate_exps + eb, 512u64, 2048u64, q8_r, qd_r, bs_r, mut g_out)
-            Q4Simd.q4_matvec_iq1s_q8(all, w_up_exps + eb, 512u64, 2048u64, q8_r, qd_r, bs_r, mut u_out)
+            Q4Simd.q4_expert_iq1s_q8(all, w_gate_exps + eb, 512u64, 2048u64, q8_r, qd_r, bs_r, mut g_out)
+            Q4Simd.q4_expert_iq1s_q8(all, w_up_exps + eb, 512u64, 2048u64, q8_r, qd_r, bs_r, mut u_out)
         } else if il < 32u64 {
             let eb: u64 = e * 229376u64
-            Q4Simd.q4_matvec_iq1m_q8(all, w_gate_exps + eb, 512u64, 2048u64, q8_r, qd_r, bs_r, mut g_out)
-            Q4Simd.q4_matvec_iq1m_q8(all, w_up_exps + eb, 512u64, 2048u64, q8_r, qd_r, bs_r, mut u_out)
+            Q4Simd.q4_expert_iq1m_q8(all, w_gate_exps + eb, 512u64, 2048u64, q8_r, qd_r, bs_r, mut g_out)
+            Q4Simd.q4_expert_iq1m_q8(all, w_up_exps + eb, 512u64, 2048u64, q8_r, qd_r, bs_r, mut u_out)
         } else {
             let eb: u64 = e * 270336u64
-            Q4Simd.q4_matvec_iq2xxs_q8(all, w_gate_exps + eb, 512u64, 2048u64, q8_r, qd_r, bs_r, mut g_out)
-            Q4Simd.q4_matvec_iq2xxs_q8(all, w_up_exps + eb, 512u64, 2048u64, q8_r, qd_r, bs_r, mut u_out)
+            Q4Simd.q4_expert_iq2xxs_q8(all, w_gate_exps + eb, 512u64, 2048u64, q8_r, qd_r, bs_r, mut g_out)
+            Q4Simd.q4_expert_iq2xxs_q8(all, w_up_exps + eb, 512u64, 2048u64, q8_r, qd_r, bs_r, mut u_out)
         }
         let hid: [f32; 512] = [0.0f32; 512]
         for i in 0..512u64 {
@@ -773,9 +778,9 @@ fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<
         bl.qwen4kern.quant_q8_k(hid, 0u64, 512u64, mut qd_h, mut q8_h, mut bsh)
         let down: [f32; 2048] = [0.0f32; 2048]
         if il < 32u64 {
-            Q4Simd.q4_matvec_iq2xxs_q8(all, w_down_exps + e * 270336u64, 2048u64, 512u64, q8_h, qd_h, bsh, mut down)
+            Q4Simd.q4_expert_iq2xxs_q8(all, w_down_exps + e * 270336u64, 2048u64, 512u64, q8_h, qd_h, bsh, mut down)
         } else {
-            Q4Simd.q4_matvec_iq2xs_q8(all, w_down_exps + e * 303104u64, 2048u64, 512u64, q8_h, qd_h, bsh, mut down)
+            Q4Simd.q4_expert_iq2xs_q8(all, w_down_exps + e * 303104u64, 2048u64, 512u64, q8_h, qd_h, bsh, mut down)
         }
         for i in 0..2048u64 {
             moe_down_all[k * 2048u64 + i] = down[i]
@@ -1218,6 +1223,7 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             run_token(m, all, all2, ple_base, ti, row_bytes, tok, i, c1, c2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, false, prefix, "", 0u64, mut ldummy, mut adummy)
         }
         let t1: u64 = std.perf.now_ns()
+        Q4Simd.q4_expert_cache_report()
         let total_ms: f64 = (t1 - t0).to_f64() / 1000000.0f64
         let ms_tok: f64 = total_ms / nbench.to_f64()
         out.push("bench threads: $threads tokens: $nbench total_ms: $total_ms ms_per_token: $ms_tok\n")

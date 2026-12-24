@@ -97,3 +97,40 @@ Thread invariance: the 31-token SHORT prompt was run with `Q4_THREADS=1, 2,
 
 Thread step: **0.247 s/token at 8 threads** (24.4x faster than baseline;
 3.0x faster than the 1-thread SIMD path).
+
+## Step 4: expert pager/cache
+
+`blood/src/qwen4_simd.c` now keeps an LRU heap cache of expert matrices
+(IQ1_S, IQ1_M, IQ2_XXS, IQ2_XS gate/up/down) keyed by absolute weight offset,
+rows, cols and type. On a miss it copies the matrix from the mapped shard and
+records copy time; on a hit it reuses the heap copy. Capacity is set by
+`Q4_EXPERT_CACHE` in entries, default 1024; `Q4_EXPERT_CACHE=0` disables it.
+The cache does not alter arithmetic: with cache on, the 31-token SHORT logits
+still have SHA-256 `9165cb741cddd812420350ca55f806d8e67f9490b906a03079d791cf820a1e4e`
+(identical to cache off and to all thread counts above).
+
+Capacity sweep at 8 threads (8-token BENCH):
+
+| Capacity | hit rate | copied MB (8 tok) | copy ms (8 tok) | ms/token |
+|---:|---:|---:|---:|---:|
+| 0 (off) | - | - | - | 246.4 |
+| 256 | 0.00% | 1764.0 | 217.4 | 275.1 |
+| 512 | 0.00% | 1764.0 | 230.4 | 278.5 |
+| 1024 | 38.48% | 1083.5 | 203.4 | 278.7 |
+| 2048 | 49.49% | 888.3 | 264.4 | 290.8 |
+| 4096 | 51.37% | 855.4 | 356.2 | 298.8 |
+
+Default 1024-entry cache cost: **+25 ms/token copy plus about 250 MB heap**, and
+it does **not** speed up the token. The mapped shard is already resident in the
+OS page cache after the first touch; an explicit copy only adds the memcpy and
+cache footprint. BENCH at 8 tokens, cache off vs default cache:
+
+| Threads | cache off ms/token | cache 1024 ms/token | hit rate |
+|---:|---:|---:|---:|
+| 1 | 738.0 | 759.1 | 38.48% |
+| 2 | 436.5 | 469.6 | 38.48% |
+| 4 | 279.9 | 301.3 | 38.48% |
+| 8 | 250.4 | 280.0 | 38.48% |
+
+Use `Q4_EXPERT_CACHE=0` for the faster path; the cache remains available for
+cases where weights are not already in page cache.
