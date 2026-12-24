@@ -1270,3 +1270,33 @@ void q4_expert_cache_report(void) {
             (unsigned long long)g_q4_futex_wakes,
             (double)g_q4_matvec_bytes / (1024.0 * 1024.0));
 }
+
+// ---------------------------------------------------------------------------
+// Decode time breakdown (nanoseconds per slot, reported when Q4_PROFILE=1).
+// ---------------------------------------------------------------------------
+static uint64_t g_q4_prof_ns[10];
+void q4_prof_reset(void) {
+    memset(g_q4_prof_ns, 0, sizeof g_q4_prof_ns);
+}
+void q4_prof_add(uint64_t slot, uint64_t ns) {
+    if (slot < 10u) g_q4_prof_ns[slot] += ns;
+}
+void q4_prof_report(uint64_t tokens) {
+    const char *e = getenv("Q4_PROFILE");
+    if (!e || !*e || *e == '0') return;
+    static const char *names[10] = {
+        "dense_qkvz", "dense_ssm_out", "dense_attn_q", "dense_attn_output",
+        "routed_experts", "attn_ssm_state", "ple_elementwise", "norms_hc",
+        "sampling_head", "other_dense"
+    };
+    uint64_t tot = 0;
+    for (int i = 0; i < 10; ++i) tot += g_q4_prof_ns[i];
+    double tk = tokens ? (double)tokens : 1.0;
+    fprintf(stderr, "decode_profile tokens %llu total_ms_per_token %.3f\n",
+            (unsigned long long)tokens, (double)tot / 1000000.0 / tk);
+    for (int i = 0; i < 10; ++i) {
+        fprintf(stderr, "decode_profile %-18s ms_per_token %.3f share %.1f%%\n",
+                names[i], (double)g_q4_prof_ns[i] / 1000000.0 / tk,
+                tot ? (double)g_q4_prof_ns[i] * 100.0 / (double)tot : 0.0);
+    }
+}
