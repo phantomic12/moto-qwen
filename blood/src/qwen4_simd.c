@@ -6,6 +6,8 @@
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
+#include <stdlib.h>
+#include <pthread.h>
 #include <math.h>
 
 #if defined(Q4_FORCE_SCALAR)
@@ -31,6 +33,148 @@
 #else
 #define Q4_TARGET
 #endif
+
+// ---------------------------------------------------------------------------
+// Persistent row pool. Each output row is computed by one worker; there is
+// no cross-thread reduction, so results are identical for any thread count.
+// ---------------------------------------------------------------------------
+#define Q4_MAX_THREADS 16
+typedef void (*q4_row_fn)(void *ctx, uint64_t r);
+typedef struct {
+    pthread_mutex_t mu;
+    pthread_cond_t cv_work;
+    pthread_cond_t cv_done;
+    pthread_t workers[Q4_MAX_THREADS];
+    int initialized;
+    int nthreads;
+    unsigned long gen;
+    int done;
+    q4_row_fn fn;
+    void *ctx;
+    uint64_t rows;
+} Q4Pool;
+static Q4Pool g_q4_pool = {
+    .mu = PTHREAD_MUTEX_INITIALIZER,
+    .cv_work = PTHREAD_COND_INITIALIZER,
+    .cv_done = PTHREAD_COND_INITIALIZER
+};
+static void *q4_worker_main(void *arg) {
+    int id = (int)(intptr_t)arg;
+    unsigned long seen = 0;
+    for (;;) {
+        pthread_mutex_lock(&g_q4_pool.mu);
+        while (g_q4_pool.gen == seen) pthread_cond_wait(&g_q4_pool.cv_work, &g_q4_pool.mu);
+        seen = g_q4_pool.gen;
+        q4_row_fn fn = g_q4_pool.fn;
+        void *ctx = g_q4_pool.ctx;
+        uint64_t rows = g_q4_pool.rows;
+        int nt = g_q4_pool.nthreads;
+        pthread_mutex_unlock(&g_q4_pool.mu);
+        uint64_t a = (rows * (uint64_t)id) / (uint64_t)nt;
+        uint64_t b = (rows * (uint64_t)(id + 1)) / (uint64_t)nt;
+        for (uint64_t r = a; r < b; ++r) fn(ctx, r);
+        pthread_mutex_lock(&g_q4_pool.mu);
+        g_q4_pool.done++;
+        if (g_q4_pool.done == g_q4_pool.nthreads - 1) pthread_cond_signal(&g_q4_pool.cv_done);
+        pthread_mutex_unlock(&g_q4_pool.mu);
+    }
+    return NULL;
+}
+static int q4_thread_count(void) {
+    const char *e = getenv("Q4_THREADS");
+    if (!e || !*e) return 1;
+    int n = atoi(e);
+    if (n < 1) n = 1;
+    if (n > Q4_MAX_THREADS) n = Q4_MAX_THREADS;
+    return n;
+}
+static void q4_parallel_rows(q4_row_fn fn, void *ctx, uint64_t rows) {
+    int nt = q4_thread_count();
+    if (nt > 1 && rows >= 128u) {
+        if (!g_q4_pool.initialized) {
+            pthread_mutex_lock(&g_q4_pool.mu);
+            if (!g_q4_pool.initialized) {
+                g_q4_pool.nthreads = nt;
+                for (int i = 1; i < nt; ++i) {
+                    pthread_create(&g_q4_pool.workers[i], NULL, q4_worker_main, (void *)(intptr_t)i);
+                }
+                g_q4_pool.initialized = 1;
+            }
+            pthread_mutex_unlock(&g_q4_pool.mu);
+        } else if (g_q4_pool.nthreads != nt) {
+            nt = g_q4_pool.nthreads;
+        }
+        if (nt > 1) {
+            pthread_mutex_lock(&g_q4_pool.mu);
+            g_q4_pool.fn = fn;
+            g_q4_pool.ctx = ctx;
+            g_q4_pool.rows = rows;
+            g_q4_pool.done = 0;
+            g_q4_pool.gen++;
+            pthread_cond_broadcast(&g_q4_pool.cv_work);
+            pthread_mutex_unlock(&g_q4_pool.mu);
+            uint64_t b = rows / (uint64_t)nt;
+            for (uint64_t r = 0; r < b; ++r) fn(ctx, r);
+            pthread_mutex_lock(&g_q4_pool.mu);
+            while (g_q4_pool.done < nt - 1) pthread_cond_wait(&g_q4_pool.cv_done, &g_q4_pool.mu);
+            pthread_mutex_unlock(&g_q4_pool.mu);
+            return;
+        }
+    }
+    for (uint64_t r = 0; r < rows; ++r) fn(ctx, r);
+}
+
+enum Q4Op {
+    Q4_OP_F32 = 1,
+    Q4_OP_BF16,
+    Q4_OP_Q80,
+    Q4_OP_Q4K,
+    Q4_OP_Q5K,
+    Q4_OP_IQ1S,
+    Q4_OP_IQ1M,
+    Q4_OP_IQ2XXS,
+    Q4_OP_IQ2XS
+};
+typedef struct {
+    int op;
+    const uint8_t *w;
+    uint64_t abs_off, rows, cols, rb;
+    const int8_t *q8;
+    const float *qd;
+    const int16_t *bs;
+    const uint16_t *x16;
+    const float *x32;
+    float *y;
+} Q4Ctx;
+
+Q4_TARGET static float q4_dot_f32_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const float *x);
+Q4_TARGET static float q4_dot_bf16_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const uint16_t *x);
+Q4_TARGET static float q4_dot_q8_0_q8_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const int8_t *q8, const float *qd);
+Q4_TARGET static float q4_dot_q4k_q8_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const int8_t *q8, const float *qd, const int16_t *bsum16);
+Q4_TARGET static float q4_dot_q5k_q8_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const int8_t *q8, const float *qd, const int16_t *bsum16);
+Q4_TARGET static float q4_dot_iq1s_q8_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const int8_t *q8, const float *qd, const int16_t *bsum16);
+Q4_TARGET static float q4_dot_iq1m_q8_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const int8_t *q8, const float *qd, const int16_t *bsum16);
+Q4_TARGET static float q4_dot_iq2xxs_q8_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const int8_t *q8, const float *qd, const int16_t *bsum16);
+Q4_TARGET static float q4_dot_iq2xs_q8_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const int8_t *q8, const float *qd, const int16_t *bsum16);
+
+Q4_TARGET static void q4_run_row(void *vc, uint64_t r) {
+    Q4Ctx *c = (Q4Ctx *)vc;
+    uint64_t off = c->abs_off + r * c->rb;
+    float v = 0.0f;
+    switch (c->op) {
+        case Q4_OP_F32: v = q4_dot_f32_row(c->w, off, c->cols, c->x32); break;
+        case Q4_OP_BF16: v = q4_dot_bf16_row(c->w, off, c->cols, c->x16); break;
+        case Q4_OP_Q80: v = q4_dot_q8_0_q8_row(c->w, off, c->cols, c->q8, c->qd); break;
+        case Q4_OP_Q4K: v = q4_dot_q4k_q8_row(c->w, off, c->cols, c->q8, c->qd, c->bs); break;
+        case Q4_OP_Q5K: v = q4_dot_q5k_q8_row(c->w, off, c->cols, c->q8, c->qd, c->bs); break;
+        case Q4_OP_IQ1S: v = q4_dot_iq1s_q8_row(c->w, off, c->cols, c->q8, c->qd, c->bs); break;
+        case Q4_OP_IQ1M: v = q4_dot_iq1m_q8_row(c->w, off, c->cols, c->q8, c->qd, c->bs); break;
+        case Q4_OP_IQ2XXS: v = q4_dot_iq2xxs_q8_row(c->w, off, c->cols, c->q8, c->qd, c->bs); break;
+        case Q4_OP_IQ2XS: v = q4_dot_iq2xs_q8_row(c->w, off, c->cols, c->q8, c->qd, c->bs); break;
+        default: break;
+    }
+    c->y[r] = v;
+}
 
 Q4_TARGET static inline uint16_t q4_ld16(const uint8_t *p) {
     uint16_t v;
@@ -152,41 +296,44 @@ Q4_TARGET static float q4_dot_f32_scalar(const uint8_t *w, uint64_t row_off, uin
     return sum;
 }
 
+Q4_TARGET static float q4_dot_f32_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const float *x) {
+#if defined(Q4_USE_AVX2)
+    __m256 acc = _mm256_setzero_ps();
+    uint64_t i = 0;
+    for (; i + 8u <= cols; i += 8u) {
+        __m256 wv = _mm256_loadu_ps((const float *)(w + row_off + 4u * i));
+        __m256 xv = _mm256_loadu_ps(x + i);
+        acc = _mm256_fmadd_ps(wv, xv, acc);
+    }
+    float tmp[8];
+    _mm256_storeu_ps(tmp, acc);
+    float sum = ((tmp[0] + tmp[4]) + (tmp[1] + tmp[5])) + ((tmp[2] + tmp[6]) + (tmp[3] + tmp[7]));
+    for (; i < cols; ++i) sum += q4_f32_bits(q4_ld32(w + row_off + 4u * i)) * x[i];
+    return sum;
+#elif defined(Q4_USE_NEON)
+    float32x4_t acc0 = vdupq_n_f32(0.0f), acc1 = vdupq_n_f32(0.0f);
+    uint64_t i = 0;
+    for (; i + 8u <= cols; i += 8u) {
+        acc0 = vfmaq_f32(acc0, vld1q_f32((const float *)(w + row_off + 4u * i)), vld1q_f32(x + i));
+        acc1 = vfmaq_f32(acc1, vld1q_f32((const float *)(w + row_off + 4u * i + 32u)), vld1q_f32(x + i + 4u));
+    }
+    float tmp[8];
+    vst1q_f32(tmp, vaddq_f32(acc0, acc1));
+    float sum = ((tmp[0] + tmp[4]) + (tmp[1] + tmp[5])) + ((tmp[2] + tmp[6]) + (tmp[3] + tmp[7]));
+    for (; i < cols; ++i) sum += q4_f32_bits(q4_ld32(w + row_off + 4u * i)) * x[i];
+    return sum;
+#else
+    return q4_dot_f32_scalar(w, row_off, cols, x);
+#endif
+}
+
 Q4_TARGET void q4_matvec_f32(const uint8_t *w, size_t wlen, uint64_t abs_off, uint64_t rows, uint64_t cols,
                    const float *x, size_t xlen, float *y, size_t ylen) {
     (void)wlen; (void)xlen; (void)ylen;
-    uint64_t rb = cols * 4u;
-    for (uint64_t r = 0; r < rows; ++r) {
-        const uint8_t *row = w + abs_off + r * rb;
-#if defined(Q4_USE_AVX2)
-        __m256 acc = _mm256_setzero_ps();
-        uint64_t i = 0;
-        for (; i + 8u <= cols; i += 8u) {
-            __m256 wv = _mm256_loadu_ps((const float *)(row + 4u * i));
-            __m256 xv = _mm256_loadu_ps(x + i);
-            acc = _mm256_fmadd_ps(wv, xv, acc);
-        }
-        float tmp[8];
-        _mm256_storeu_ps(tmp, acc);
-        float sum = ((tmp[0] + tmp[4]) + (tmp[1] + tmp[5])) + ((tmp[2] + tmp[6]) + (tmp[3] + tmp[7]));
-        for (; i < cols; ++i) sum += q4_f32_bits(q4_ld32(row + 4u * i)) * x[i];
-        y[r] = sum;
-#elif defined(Q4_USE_NEON)
-        float32x4_t acc0 = vdupq_n_f32(0.0f), acc1 = vdupq_n_f32(0.0f);
-        uint64_t i = 0;
-        for (; i + 8u <= cols; i += 8u) {
-            acc0 = vfmaq_f32(acc0, vld1q_f32((const float *)(row + 4u * i)), vld1q_f32(x + i));
-            acc1 = vfmaq_f32(acc1, vld1q_f32((const float *)(row + 4u * i + 32u)), vld1q_f32(x + i + 4u));
-        }
-        float tmp[8];
-        vst1q_f32(tmp, vaddq_f32(acc0, acc1));
-        float sum = ((tmp[0] + tmp[4]) + (tmp[1] + tmp[5])) + ((tmp[2] + tmp[6]) + (tmp[3] + tmp[7]));
-        for (; i < cols; ++i) sum += q4_f32_bits(q4_ld32(row + 4u * i)) * x[i];
-        y[r] = sum;
-#else
-        y[r] = q4_dot_f32_scalar(row, 0, cols, x);
-#endif
-    }
+    Q4Ctx c; memset(&c, 0, sizeof c);
+    c.op = Q4_OP_F32; c.w = w; c.abs_off = abs_off; c.rows = rows; c.cols = cols;
+    c.rb = cols * 4u; c.x32 = x; c.y = y;
+    q4_parallel_rows(q4_run_row, &c, rows);
 }
 
 Q4_TARGET static float q4_dot_bf16_scalar(const uint8_t *w, uint64_t row_off, uint64_t cols, const uint16_t *x) {
@@ -199,70 +346,70 @@ Q4_TARGET static float q4_dot_bf16_scalar(const uint8_t *w, uint64_t row_off, ui
     return (float)sum;
 }
 
+Q4_TARGET static float q4_dot_bf16_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const uint16_t *x) {
+#if defined(Q4_USE_AVX2)
+    __m256 acc0 = _mm256_setzero_ps();
+    __m256 acc1 = _mm256_setzero_ps();
+    uint64_t i = 0;
+    for (; i + 16u <= cols; i += 16u) {
+        __m128i wb = _mm_loadu_si128((const __m128i *)(w + row_off + 2u * i));
+        __m128i xb = _mm_loadu_si128((const __m128i *)(x + i));
+        __m256 w0 = _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_cvtepu16_epi32(wb), 16));
+        __m256 x0 = _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_cvtepu16_epi32(xb), 16));
+        __m128i wb1 = _mm_loadu_si128((const __m128i *)(w + row_off + 2u * i + 16u));
+        __m128i xb1 = _mm_loadu_si128((const __m128i *)(x + i + 8u));
+        __m256 w1 = _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_cvtepu16_epi32(wb1), 16));
+        __m256 x1 = _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_cvtepu16_epi32(xb1), 16));
+        acc0 = _mm256_fmadd_ps(w0, x0, acc0);
+        acc1 = _mm256_fmadd_ps(w1, x1, acc1);
+    }
+    float tmp[16];
+    _mm256_storeu_ps(tmp, acc0);
+    _mm256_storeu_ps(tmp + 8, acc1);
+    float sum = 0.0f;
+    for (int k = 0; k < 8; ++k) sum += tmp[k] + tmp[8 + k];
+    for (; i < cols; ++i) {
+        float wf = q4_f32_bits((uint32_t)q4_ld16(w + row_off + 2u * i) << 16);
+        float xf = q4_f32_bits((uint32_t)x[i] << 16);
+        sum += wf * xf;
+    }
+    return sum;
+#elif defined(Q4_USE_NEON)
+    float32x4_t acc0 = vdupq_n_f32(0.0f), acc1 = vdupq_n_f32(0.0f);
+    uint64_t i = 0;
+    for (; i + 8u <= cols; i += 8u) {
+        uint16x8_t wb = vld1q_u16((const uint16_t *)(w + row_off + 2u * i));
+        uint16x8_t xb = vld1q_u16(x + i);
+        uint32x4_t wlo = vshlq_n_u32(vmovl_u16(vget_low_u16(wb)), 16);
+        uint32x4_t xlo = vshlq_n_u32(vmovl_u16(vget_low_u16(xb)), 16);
+        uint32x4_t whi = vshlq_n_u32(vmovl_u16(vget_high_u16(wb)), 16);
+        uint32x4_t xhi = vshlq_n_u32(vmovl_u16(vget_high_u16(xb)), 16);
+        acc0 = vfmaq_f32(acc0, vreinterpretq_f32_u32(wlo), vreinterpretq_f32_u32(xlo));
+        acc1 = vfmaq_f32(acc1, vreinterpretq_f32_u32(whi), vreinterpretq_f32_u32(xhi));
+    }
+    float tmp[8];
+    vst1q_f32(tmp, vaddq_f32(acc0, acc1));
+    float sum = (tmp[0] + tmp[4]) + (tmp[1] + tmp[5]) + (tmp[2] + tmp[6]) + (tmp[3] + tmp[7]);
+    for (; i < cols; ++i) {
+        float wf = q4_f32_bits((uint32_t)q4_ld16(w + row_off + 2u * i) << 16);
+        float xf = q4_f32_bits((uint32_t)x[i] << 16);
+        sum += wf * xf;
+    }
+    return sum;
+#else
+    return q4_dot_bf16_scalar(w, row_off, cols, x);
+#endif
+}
+
 Q4_TARGET void q4_matvec_bf16(const uint8_t *w, size_t wlen, uint64_t abs_off, uint64_t rows, uint64_t cols,
                     const uint16_t *x, size_t xlen, float *y, size_t ylen) {
     (void)wlen; (void)xlen; (void)ylen;
-    uint64_t rb = cols * 2u;
-    for (uint64_t r = 0; r < rows; ++r) {
-        const uint8_t *row = w + abs_off + r * rb;
-#if defined(Q4_USE_AVX2)
-        __m256 acc0 = _mm256_setzero_ps();
-        __m256 acc1 = _mm256_setzero_ps();
-        uint64_t i = 0;
-        for (; i + 16u <= cols; i += 16u) {
-            __m128i wb = _mm_loadu_si128((const __m128i *)(row + 2u * i));
-            __m128i xb = _mm_loadu_si128((const __m128i *)(x + i));
-            __m256 w0 = _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_cvtepu16_epi32(wb), 16));
-            __m256 x0 = _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_cvtepu16_epi32(xb), 16));
-            __m128i wb1 = _mm_loadu_si128((const __m128i *)(row + 2u * i + 16u));
-            __m128i xb1 = _mm_loadu_si128((const __m128i *)(x + i + 8u));
-            __m256 w1 = _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_cvtepu16_epi32(wb1), 16));
-            __m256 x1 = _mm256_castsi256_ps(_mm256_slli_epi32(_mm256_cvtepu16_epi32(xb1), 16));
-            acc0 = _mm256_fmadd_ps(w0, x0, acc0);
-            acc1 = _mm256_fmadd_ps(w1, x1, acc1);
-        }
-        float tmp[16];
-        _mm256_storeu_ps(tmp, acc0);
-        _mm256_storeu_ps(tmp + 8, acc1);
-        float sum = 0.0f;
-        for (int k = 0; k < 8; ++k) sum += tmp[k] + tmp[8 + k];
-        for (; i < cols; ++i) {
-            float wf = q4_f32_bits((uint32_t)q4_ld16(row + 2u * i) << 16);
-            float xf = q4_f32_bits((uint32_t)x[i] << 16);
-            sum += wf * xf;
-        }
-        y[r] = sum;
-#elif defined(Q4_USE_NEON)
-        float32x4_t acc0 = vdupq_n_f32(0.0f), acc1 = vdupq_n_f32(0.0f);
-        uint64_t i = 0;
-        for (; i + 8u <= cols; i += 8u) {
-            uint16x8_t wb = vld1q_u16((const uint16_t *)(row + 2u * i));
-            uint16x8_t xb = vld1q_u16(x + i);
-            uint32x4_t wlo = vshlq_n_u32(vmovl_u16(vget_low_u16(wb)), 16);
-            uint32x4_t xlo = vshlq_n_u32(vmovl_u16(vget_low_u16(xb)), 16);
-            uint32x4_t whi = vshlq_n_u32(vmovl_u16(vget_high_u16(wb)), 16);
-            uint32x4_t xhi = vshlq_n_u32(vmovl_u16(vget_high_u16(xb)), 16);
-            acc0 = vfmaq_f32(acc0, vreinterpretq_f32_u32(wlo), vreinterpretq_f32_u32(xlo));
-            acc1 = vfmaq_f32(acc1, vreinterpretq_f32_u32(whi), vreinterpretq_f32_u32(xhi));
-        }
-        float tmp[8];
-        vst1q_f32(tmp, vaddq_f32(acc0, acc1));
-        float sum = (tmp[0] + tmp[4]) + (tmp[1] + tmp[5]) + (tmp[2] + tmp[6]) + (tmp[3] + tmp[7]);
-        for (; i < cols; ++i) {
-            float wf = q4_f32_bits((uint32_t)q4_ld16(row + 2u * i) << 16);
-            float xf = q4_f32_bits((uint32_t)x[i] << 16);
-            sum += wf * xf;
-        }
-        y[r] = sum;
-#else
-        y[r] = q4_dot_bf16_scalar(row, 0, cols, x);
-#endif
-    }
+    Q4Ctx c; memset(&c, 0, sizeof c);
+    c.op = Q4_OP_BF16; c.w = w; c.abs_off = abs_off; c.rows = rows; c.cols = cols;
+    c.rb = cols * 2u; c.x16 = x; c.y = y;
+    q4_parallel_rows(q4_run_row, &c, rows);
 }
 
-// ---------------------------------------------------------------------------
-// Q8_0 x q8_0 (activations are int8 blocks with f32 d per 32 values)
-// ---------------------------------------------------------------------------
 Q4_TARGET static inline int32_t q4_dot32_i8(const uint8_t *wq, const int8_t *aq) {
 #if defined(Q4_USE_AVX2)
     __m128i wl = _mm_loadu_si128((const __m128i *)wq);
@@ -311,11 +458,10 @@ Q4_TARGET void q4_matvec_q8_0_q8(const uint8_t *w, size_t wlen, uint64_t abs_off
                        const int8_t *q8, size_t q8len, const float *qd, size_t qdlen,
                        float *y, size_t ylen) {
     (void)wlen; (void)q8len; (void)qdlen; (void)ylen;
-    uint64_t blocks = cols / 32u;
-    uint64_t rb = blocks * 34u;
-    for (uint64_t r = 0; r < rows; ++r) {
-        y[r] = q4_dot_q8_0_q8_row(w, abs_off + r * rb, cols, q8, qd);
-    }
+    Q4Ctx c; memset(&c, 0, sizeof c);
+    c.op = Q4_OP_Q80; c.w = w; c.abs_off = abs_off; c.rows = rows; c.cols = cols;
+    c.rb = (cols / 32u) * 34u; c.q8 = q8; c.qd = qd; c.y = y;
+    q4_parallel_rows(q4_run_row, &c, rows);
 }
 
 // ---------------------------------------------------------------------------
@@ -399,11 +545,10 @@ Q4_TARGET void q4_matvec_q4k_q8(const uint8_t *w, size_t wlen, uint64_t abs_off,
                       const int8_t *q8, size_t q8len, const float *qd, size_t qdlen,
                       const int16_t *bs, size_t bslen, float *y, size_t ylen) {
     (void)wlen; (void)q8len; (void)qdlen; (void)bslen; (void)ylen;
-    uint64_t blocks = cols / 256u;
-    uint64_t rb = blocks * 144u;
-    for (uint64_t r = 0; r < rows; ++r) {
-        y[r] = q4_dot_q4k_q8_row(w, abs_off + r * rb, cols, q8, qd, bs);
-    }
+    Q4Ctx c; memset(&c, 0, sizeof c);
+    c.op = Q4_OP_Q4K; c.w = w; c.abs_off = abs_off; c.rows = rows; c.cols = cols;
+    c.rb = (cols / 256u) * 144u; c.q8 = q8; c.qd = qd; c.bs = bs; c.y = y;
+    q4_parallel_rows(q4_run_row, &c, rows);
 }
 
 // ---------------------------------------------------------------------------
@@ -481,11 +626,10 @@ Q4_TARGET void q4_matvec_q5k_q8(const uint8_t *w, size_t wlen, uint64_t abs_off,
                       const int8_t *q8, size_t q8len, const float *qd, size_t qdlen,
                       const int16_t *bs, size_t bslen, float *y, size_t ylen) {
     (void)wlen; (void)q8len; (void)qdlen; (void)bslen; (void)ylen;
-    uint64_t blocks = cols / 256u;
-    uint64_t rb = blocks * 176u;
-    for (uint64_t r = 0; r < rows; ++r) {
-        y[r] = q4_dot_q5k_q8_row(w, abs_off + r * rb, cols, q8, qd, bs);
-    }
+    Q4Ctx c; memset(&c, 0, sizeof c);
+    c.op = Q4_OP_Q5K; c.w = w; c.abs_off = abs_off; c.rows = rows; c.cols = cols;
+    c.rb = (cols / 256u) * 176u; c.q8 = q8; c.qd = qd; c.bs = bs; c.y = y;
+    q4_parallel_rows(q4_run_row, &c, rows);
 }
 
 // ---------------------------------------------------------------------------
@@ -525,14 +669,13 @@ Q4_TARGET static float q4_dot_iq1s_q8_row(const uint8_t *w, uint64_t row_off, ui
 }
 
 Q4_TARGET void q4_matvec_iq1s_q8(const uint8_t *w, size_t wlen, uint64_t abs_off, uint64_t rows, uint64_t cols,
-                       const int8_t *q8, size_t q8len, const float *qd, size_t qdlen,
-                       const int16_t *bs, size_t bslen, float *y, size_t ylen) {
+                      const int8_t *q8, size_t q8len, const float *qd, size_t qdlen,
+                      const int16_t *bs, size_t bslen, float *y, size_t ylen) {
     (void)wlen; (void)q8len; (void)qdlen; (void)bslen; (void)ylen;
-    uint64_t blocks = cols / 256u;
-    uint64_t rb = blocks * 50u;
-    for (uint64_t r = 0; r < rows; ++r) {
-        y[r] = q4_dot_iq1s_q8_row(w, abs_off + r * rb, cols, q8, qd, bs);
-    }
+    Q4Ctx c; memset(&c, 0, sizeof c);
+    c.op = Q4_OP_IQ1S; c.w = w; c.abs_off = abs_off; c.rows = rows; c.cols = cols;
+    c.rb = (cols / 256u) * 50u; c.q8 = q8; c.qd = qd; c.bs = bs; c.y = y;
+    q4_parallel_rows(q4_run_row, &c, rows);
 }
 
 // ---------------------------------------------------------------------------
@@ -590,14 +733,13 @@ Q4_TARGET static float q4_dot_iq1m_q8_row(const uint8_t *w, uint64_t row_off, ui
 }
 
 Q4_TARGET void q4_matvec_iq1m_q8(const uint8_t *w, size_t wlen, uint64_t abs_off, uint64_t rows, uint64_t cols,
-                       const int8_t *q8, size_t q8len, const float *qd, size_t qdlen,
-                       const int16_t *bs, size_t bslen, float *y, size_t ylen) {
+                      const int8_t *q8, size_t q8len, const float *qd, size_t qdlen,
+                      const int16_t *bs, size_t bslen, float *y, size_t ylen) {
     (void)wlen; (void)q8len; (void)qdlen; (void)bslen; (void)ylen;
-    uint64_t blocks = cols / 256u;
-    uint64_t rb = blocks * 56u;
-    for (uint64_t r = 0; r < rows; ++r) {
-        y[r] = q4_dot_iq1m_q8_row(w, abs_off + r * rb, cols, q8, qd, bs);
-    }
+    Q4Ctx c; memset(&c, 0, sizeof c);
+    c.op = Q4_OP_IQ1M; c.w = w; c.abs_off = abs_off; c.rows = rows; c.cols = cols;
+    c.rb = (cols / 256u) * 56u; c.q8 = q8; c.qd = qd; c.bs = bs; c.y = y;
+    q4_parallel_rows(q4_run_row, &c, rows);
 }
 
 // ---------------------------------------------------------------------------
@@ -634,14 +776,13 @@ Q4_TARGET static float q4_dot_iq2xxs_q8_row(const uint8_t *w, uint64_t row_off, 
 }
 
 Q4_TARGET void q4_matvec_iq2xxs_q8(const uint8_t *w, size_t wlen, uint64_t abs_off, uint64_t rows, uint64_t cols,
-                         const int8_t *q8, size_t q8len, const float *qd, size_t qdlen,
-                         const int16_t *bs, size_t bslen, float *y, size_t ylen) {
+                      const int8_t *q8, size_t q8len, const float *qd, size_t qdlen,
+                      const int16_t *bs, size_t bslen, float *y, size_t ylen) {
     (void)wlen; (void)q8len; (void)qdlen; (void)bslen; (void)ylen;
-    uint64_t blocks = cols / 256u;
-    uint64_t rb = blocks * 66u;
-    for (uint64_t r = 0; r < rows; ++r) {
-        y[r] = q4_dot_iq2xxs_q8_row(w, abs_off + r * rb, cols, q8, qd, bs);
-    }
+    Q4Ctx c; memset(&c, 0, sizeof c);
+    c.op = Q4_OP_IQ2XXS; c.w = w; c.abs_off = abs_off; c.rows = rows; c.cols = cols;
+    c.rb = (cols / 256u) * 66u; c.q8 = q8; c.qd = qd; c.bs = bs; c.y = y;
+    q4_parallel_rows(q4_run_row, &c, rows);
 }
 
 // ---------------------------------------------------------------------------
@@ -679,12 +820,11 @@ Q4_TARGET static float q4_dot_iq2xs_q8_row(const uint8_t *w, uint64_t row_off, u
 }
 
 Q4_TARGET void q4_matvec_iq2xs_q8(const uint8_t *w, size_t wlen, uint64_t abs_off, uint64_t rows, uint64_t cols,
-                        const int8_t *q8, size_t q8len, const float *qd, size_t qdlen,
-                        const int16_t *bs, size_t bslen, float *y, size_t ylen) {
+                      const int8_t *q8, size_t q8len, const float *qd, size_t qdlen,
+                      const int16_t *bs, size_t bslen, float *y, size_t ylen) {
     (void)wlen; (void)q8len; (void)qdlen; (void)bslen; (void)ylen;
-    uint64_t blocks = cols / 256u;
-    uint64_t rb = blocks * 74u;
-    for (uint64_t r = 0; r < rows; ++r) {
-        y[r] = q4_dot_iq2xs_q8_row(w, abs_off + r * rb, cols, q8, qd, bs);
-    }
+    Q4Ctx c; memset(&c, 0, sizeof c);
+    c.op = Q4_OP_IQ2XS; c.w = w; c.abs_off = abs_off; c.rows = rows; c.cols = cols;
+    c.rb = (cols / 256u) * 74u; c.q8 = q8; c.qd = qd; c.bs = bs; c.y = y;
+    q4_parallel_rows(q4_run_row, &c, rows);
 }

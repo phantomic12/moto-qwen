@@ -71,3 +71,29 @@ BENCH at 8 tokens, same command as baseline, four runs side by side:
 
 SIMD step: **0.742 s/token** (about 8.1x faster than the 6.035 s/token
 baseline). `Q4_THREADS` still has no effect in this step.
+
+## Step 3: row parallelism
+
+The C kernels now use a persistent pthread row pool selected by `Q4_THREADS`
+(1..16, default 1). Each matvec splits output rows across workers; an output
+row is computed entirely by one worker, so there is no cross-thread reduction
+and no reduction point beyond each output vector. Expert gate/up/down matvecs
+are row-split the same way. Matvecs with fewer than 128 rows stay on the
+calling thread.
+
+BENCH at 8 tokens, same command, sequential runs:
+
+| Threads | total_ms | ms/token | s/token |
+|---:|---:|---:|---:|
+| 1 | 5872.8 | 734.1 | 0.734 |
+| 2 | 3478.0 | 434.8 | 0.435 |
+| 4 | 2138.5 | 267.3 | 0.267 |
+| 8 | 1979.0 | 247.4 | 0.247 |
+
+Thread invariance: the 31-token SHORT prompt was run with `Q4_THREADS=1, 2,
+4, 8` and `Q4_LOGITS_OUT`; all four 248320-logit files had identical SHA-256
+`9165cb741cddd812420350ca55f806d8e67f9490b906a03079d791cf820a1e4e`
+(byte-for-byte equal).
+
+Thread step: **0.247 s/token at 8 threads** (24.4x faster than baseline;
+3.0x faster than the 1-thread SIMD path).

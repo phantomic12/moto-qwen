@@ -15,7 +15,7 @@ Package {
         ]
         common: Link {
             c_sources: ["src/qwen4_simd.c"]
-            c_flags: ["-O3", "-DQ4_SIMD_AVX2"]
+            c_flags: ["-O3", "-DQ4_SIMD_AVX2", "-pthread"]
         }
     }
 }
