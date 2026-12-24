@@ -18,6 +18,7 @@ def msg(role, text):
 
 class Serve:
     def __init__(self, extra=""):
+        extra = (extra + " " + os.environ.get("Q4_EXTRA", "")).strip()
         self.p = subprocess.Popen(["adb", "-s", "192.168.1.147:5555", "shell", SERVE.format(extra=extra)],
                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                   env=dict(os.environ, MSYS_NO_PATHCONV="1"))

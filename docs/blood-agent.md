@@ -52,3 +52,14 @@ f32/q4_0 context ceilings and the 8k quality test were not implemented or
 measured. The 2,500-token session was started as a background job with log
 `bench/agent_2500.log`; the result is not in this report. One round only.
 
+## Partial follow-up (2026-12-24 03:24)
+
+The 2,500-token background job is still running. Its log has turn 1 (36 tokens,
+16.4 s total) and turn 2 (685 tokens, 254.9 s total; about 645 new tokens at
+about 391 ms per new token). Turns 3-5 are not finished.
+
+`bench/agent_session.py` now accepts extra server env flags through `Q4_EXTRA`.
+`bench/prefill_sweep.sh` runs the requested 128/256/512 CPU and GPU TB=4 sweep
+on the 489-new-token suffix, but it was not run yet because the phone was busy.
+No q4_0 KV, context ceiling or 8k quality measurement was done.
+

@@ -590,3 +590,21 @@ The background 2,500-token 5-turn session is started with
 No q4_0 KV is implemented, so no q4_0 context ceiling or 8k quality test was
 measured. f32 MAXSEQ remains 4096, and its 1.5 GB ceiling was not measured.
 
+## Partial follow-up (2026-12-24 03:24)
+
+The 2,500-token session is still running (`bench/agent_2500.log`, one round,
+CPU batched `Q4_PREFILL_BATCH=128`). Finished rows so far:
+
+| Turn | Prompt tokens | Prefill ms | Decode ms | Total ms |
+|---:|---:|---:|---:|---:|
+| 1 | 36 | 13,596.8 | 2,769.2 | 16,419.9 |
+| 2 | 685 | 252,540.3 | 1,781.9 | 254,907.4 |
+
+Turn 2 has about 645 new tokens and takes about 391 ms per new token. The
+remaining turns (targets 1400, 2000, 2500) are not finished. The sweep script
+`bench/prefill_sweep.sh` was added for batch 128/256/512 on CPU and GPU TB=4,
+but it was not run because the 2,500-token job was using the phone. No GPU
+suffix result and no new default batch are claimed. `q4_0 KV`, both context
+ceilings and the 8k quality test are not implemented or measured. CPU remains
+the default; f32 MAXSEQ remains 4096.
+
