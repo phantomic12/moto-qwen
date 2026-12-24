@@ -561,3 +561,39 @@ Rounds 1 and 3 show HC -3.2 to -3.4 s (-8 to -10%) and total -3.4 s; round 2 fol
 8-turn HTTP session on the final binary (`bench/agent_128k.csv`, `.json`, `bench/agent_128k_final_opt.log`): total **353.22 s** vs baseline 363.61 s; prefill **235.12 s** vs 235.31 s; decode **114.61 s** vs 124.65 s; min MemAvailable 1,874-2,314 MiB vs 1,897-2,241 MiB. Small turns (B < 512) keep the serial HC path, so the session is not regressed. Note: an earlier session run during hot phone state (load average 3.7 from an interrupted request) gave 380+ s with all phases slower; after killing the server and cooling to 39 C it returned to the numbers above.
 
 Accuracy gate on the final binary (`bench/accuracy_gate_opt.json`, `bench/accuracy_gate_opt.log`): PASS. f32 PPL 17.0320; default and q4_0 PPL 16.8218 (-1.23% vs f32, inside 1.5%). The saved 64-token reply changed wording (sequence ratio 0.036 vs f32) but stays coherent: it lists the same 3 failures with the same `test_parse_manifest`/`version` vs `ver` diagnosis. Follow-ups: profiling/retest files are in `bench/`.
+
+### Routed MoE CPU prefill profile and dynamic row pool (2026-12-24, step 20)
+
+Profile at 1,008 fresh tokens, default flags (`bench/moe8_base_prof.log`, `bench/dyn_before_*.log`). Routed MoE ffn was 62.2-71.2 s of 140-163 s total. Detail per full prefill (median of 3 before runs):
+
+| MoE part | Before median ms | After dynamic pool median ms | Notes |
+|---|---:|---:|---|
+| route + shared gate + activation q8_K | 3,861 | 3,855 | single-threaded per token |
+| expert grouping (top-8, offsets, scatter rows) | 3.2 | 3.2 | negligible |
+| token pointer gather + frees | 194 | 222 | negligible |
+| swiglu + hidden q8_K quant | 1,357 | 1,480 | ~1.5-2% of ffn |
+| gate/up matvec (parallel rows) | 34,620 | 29,752 | includes pool tail wait |
+| down matvec (parallel rows) | 22,706 | 19,924 | includes pool tail wait |
+| pool spin inside gate/up | 14,913 | 0,469 | static row split tail |
+| pool spin inside down | 10,329 | 0,296 | static row split tail |
+| ffn total | 70,508 | 62,811 | -7.7 s median |
+
+The routed MoE path already processes one expert at a time and shares each weight block over 4 token rows (`q4_dot4_iq1s/iq1m/iq2xxs/iq2xs`; all Qwen4 expert types are covered). Weight reads were not the cost. The large cost was the row pool barrier: static row blocks made the main thread wait for slower worker blocks for 25 s total (sum of gate and down spin). The expert matrices are small (512 gate rows, 2048 down rows) and calls happen about 6,000 times per prefill, so every call paid a slow-thread tail.
+
+Change: `q4_parallel_rows_min_mode` can schedule row pairs (`chunk=2`) with an atomic counter shared by the main thread and workers. The MoE gate/up and down calls use this dynamic mode (`Q4_POOL_DYN=0` disables it). Each output row is still computed by one thread in the same arithmetic order, so results are bit-identical. Decode and other matvecs stay on the old static path: dynamic scheduling made decode slower (8-turn decode 112.9 before fix vs 124+ with global dynamic) due to interleaved row memory access, so dynamic is limited to MoE prefill.
+
+Interleaved fresh-1,008 A/B, 3 rounds, static (`Q4_POOL_DYN=0`) vs dynamic (`Q4_POOL_DYN=1`), default `Q4_MOE_DOT8=0` (`bench/dyn_ab.log`, `bench/dyn_before_*.log`, `bench/dyn_after_*.log`):
+
+| Round | ffn before s | ffn after s | ffn delta | Total before s | Total after s | Total delta |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 62.37 | 59.00 | -3.36 | 140.29 | 139.39 | -0.90 (after ran hotter) |
+| 2 | 71.21 | 62.60 | -8.62 | 163.26 | 153.92 | -9.35 |
+| 3 | 70.51 | 62.81 | -7.70 | 162.14 | 154.12 | -8.01 |
+
+Median ffn delta **-7.70 s**; paired total deltas -0.90, -9.35, -8.01 s (median -8.01 s). Pool spin fell from 25.2 s to 0.76 s (sum of gate and down) in the same rounds.
+
+Rejected: 8-token weight sharing (`q4_dot8_iq1s/iq1m/iq2xxs/iq2xs`, flag `Q4_MOE_DOT8=1`, default off). It kept the same sum order per token but was slower: paired ffn changed +1.3%, +6.9%, +6.4% after normalizing for phone heat (`bench/moe8_before_*.log`, `bench/moe8_after_*.log`, `bench/moe8_ab.log`). Register pressure (up to 16 NEON accumulators in IQ2_XS) outweighed the saved grid loads. 4 tokens per block stays the default.
+
+8-turn HTTP session on the final binary (`bench/agent_128k.csv`, `.json`, `bench/agent_128k_dyn2.log`), phone killed and cooled to 35-39 C before start: total **350.25 s** vs 353.22 s baseline; prefill **233.84 s** vs 235.12 s; decode **112.94 s** vs 114.61 s; min MemAvailable 1,978-2,062 MiB vs 1,874-2,314 MiB. No regression.
+
+Accuracy gate on the final binary (`bench/accuracy_gate_moe.json`, `bench/accuracy_gate_moe.log`): PASS. f32 PPL 17.0320; default and q4_0 PPL 16.8218 (-1.23% vs f32, inside 1.5%). Saved 64-token replies are unchanged from the previous gate (sequence ratio 0.036 vs f32) and coherent: same 3 failures with the `test_parse_manifest`/`version` vs `ver` diagnosis.

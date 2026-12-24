@@ -1,0 +1,8 @@
+done before_1 flag=0 ffn_ms=62367 tot_ms=140289
+done after_1 flag=1 ffn_ms=59003 tot_ms=139388
+done before_2 flag=0 ffn_ms=71211 tot_ms=163264
+done after_2 flag=1 ffn_ms=62596 tot_ms=153919
+done before_3 flag=0 ffn_ms=70508 tot_ms=162136
+done after_3 flag=1 ffn_ms=62811 tot_ms=154123
+ALLDONE
+ABDONE
