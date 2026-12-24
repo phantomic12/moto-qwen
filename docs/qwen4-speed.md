@@ -684,9 +684,13 @@ Fallback to the previous f32 16k path (MAXSEQ=16384, CPU exact):
 
 ```
 QWEN4_CHAT_BLOOD=/data/local/tmp/qwen4chat/bin/qwen4_stack_16k \
-  Q4_KV= Q4_ACCEL=off Q4_PREFILL_BATCH=128 \
+  Q4_KV= Q4_ACCEL=off Q4_PREFILL_BATCH=128 LLAMA_CTX=16384 \
   sh /data/local/tmp/qwen4chat/start.sh
 ```
+
+The expert copy cache is disabled by default again (`Q4_EXPERT_CACHE` unset);
+the old default of 1024 entries thrashed the 1080-matrix decode working set
+and cost about 0.5 s/token. Leave it unset unless you are testing it.
 
 The 8-turn HTTP agent session on the 128k path (`bench/agent_http.py`) is in
 `docs/blood-agent.md`.

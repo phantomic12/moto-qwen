@@ -213,7 +213,68 @@ from 1.21 s (turn 1) to 1.40 s (turn 8) as the q4_0 attention loop scans more
 cached positions; with a 300-token reply that decode cost would dominate a
 turn at the end (about 7 min vs about 1.2 min prefill for 185 new tokens).
 The slowest part of a turn at the end of this session is generated-token
-decode, not prompt prefill.
+decode, not prompt prefill. These numbers were measured with the old default
+expert cache (1024 entries); see the fix below: steady short-context decode
+is now 0.44-0.46 s/token. The 8-turn session was not rerun.
+
+## Decode A/B and expert-cache fix (2026-12-24)
+
+Short-context A/B, same 108-token prompt, 24 reply tokens, warm request before
+the measured one (`bench/decode_ab.py`):
+
+| Server | Before decode s/token | Before decode s | After decode s/token | After decode s |
+|---|---:|---:|---:|---:|
+| f32 16k (`qwen4_stack_16k`, CPU off) | 1.096 | 26.30 | 0.464 | 11.13 |
+| q4_0 128k (`qwen4_stack_128k`) | 1.217 | 29.21 | 0.443 | 10.62 |
+
+q4_0 cost +0.121 s/token over f32 before the fix (not 0.75), and -0.021 s
+after (within noise). The q4_0 KV read was not the short-context fault; both
+servers were slow because of the default expert cache.
+
+`Q4_PROFILE` now splits full attention into scores, softmax and value and
+adds a q4 KV read counter (dot + axpy inside `q4_kv.c`; it is a subset of
+scores + value). SERVE resets the profile after prefill and reports per
+decode step. The 108-token rows are 7-step averages (8-token request). The
+8,000-token rows use `Q4_PROFILE_POS=8000` after a 108-token prefill, so the
+KV rows beyond 108 are zero but the packed q4_0 read loop does the same
+8,000-position work per step; hidden state/routing therefore differs from a
+real 8k prompt. Numbers are ms per decode step:
+
+| Context | Part | Before | After |
+|---:|---|---:|---:|
+| 108 | total profile | 1275.6 | 661.5 |
+| 108 | MoE experts | 689.9 | 281.8 |
+| 108 | dense layers | 452.1 | 260.3 |
+| 108 | attention scores | 5.71 | 6.18 |
+| 108 | attention softmax | 0.09 | 0.08 |
+| 108 | attention value | 6.45 | 5.71 |
+| 108 | attn linear state | 46.2 | 45.9 |
+| 108 | q4 KV read (subset) | 9.67 | 9.25 |
+| 8000 | total profile | 2561.5 | 2025.3 |
+| 8000 | MoE experts | 970.6 | 588.5 |
+| 8000 | dense layers | 625.9 | 514.2 |
+| 8000 | attention scores | 453.0 | 441.7 |
+| 8000 | attention softmax | 4.39 | 4.12 |
+| 8000 | attention value | 383.4 | 358.5 |
+| 8000 | attn linear state | 54.8 | 48.0 |
+| 8000 | q4 KV read (subset) | 653.2 | 621.6 |
+
+Before the fix the largest part at both lengths was routed experts
+(689.9 ms of 1275.6 at 108; 970.6 ms of 2561.5 at 8000). A BENCH run with
+the old default showed the cause: capacity 1024 entries, 2994 hits, 4686
+misses (39% hit), 1074.6 MB copied in 8 tokens, copy_ms 3999 (about 500 ms
+per token), decode 1342 ms/token; with `Q4_EXPERT_CACHE=0` the same BENCH
+was 567 ms/token (routed experts 278 ms). The decode working set is 1080
+expert/shared-expert matrices, so the cache thrashed every step.
+
+Fix: `blood/src/qwen4_simd.c` now defaults the expert copy cache to capacity
+0 (disabled); `Q4_EXPERT_CACHE=N` still enables it for experiments. Decode
+short-context total drops by about half, and the 8k step by 21%. After the
+fix, at 8000 tokens attention is the largest section (scores + softmax +
+value + linear state = 852.3 ms) and the q4 KV read is 621.6 ms (31% of the
+step, slightly above MoE 588.5 ms); the packed KV path was left unchanged
+here because before the fix it was not the dominant part. It is the next
+thing to optimize if 8k decode cost is lowered further.
 
 ## Turn cost (measured, 2026-12-24)
 

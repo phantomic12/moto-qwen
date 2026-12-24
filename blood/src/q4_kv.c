@@ -3,6 +3,23 @@
 #include <stddef.h>
 #include <string.h>
 #include <math.h>
+#include <stdlib.h>
+#include <time.h>
+
+extern void q4_prof_add(uint64_t slot, uint64_t ns);
+static int q4kv_prof_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("Q4_PROFILE");
+        on = (e && *e && *e != '0') ? 1 : 0;
+    }
+    return on;
+}
+static uint64_t q4kv_now_ns(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+}
 
 static uint16_t f32_to_fp16(float f) {
     uint32_t x; memcpy(&x, &f, 4);
@@ -75,6 +92,8 @@ void q4_kv_unpack_q4_0(const uint8_t *src, float *dst, size_t n) {
 }
 
 float q4_kv_dot_q4_0(const float *q, const uint8_t *src, size_t n) {
+    int pf = q4kv_prof_on();
+    uint64_t pt0 = pf ? q4kv_now_ns() : 0ULL;
     float acc = 0.0f;
     size_t blocks = n / 32;
     for (size_t b = 0; b < blocks; b++) {
@@ -87,10 +106,13 @@ float q4_kv_dot_q4_0(const float *q, const uint8_t *src, size_t n) {
             acc += qp[2 * j + 1] * d * (float)((int)(qv >> 4) - 8);
         }
     }
+    if (pf) q4_prof_add(13u, q4kv_now_ns() - pt0);
     return acc;
 }
 
 void q4_kv_axpy_q4_0(float p, const uint8_t *src, float *acc, size_t n) {
+    int pf = q4kv_prof_on();
+    uint64_t pt0 = pf ? q4kv_now_ns() : 0ULL;
     size_t blocks = n / 32;
     for (size_t b = 0; b < blocks; b++) {
         uint16_t dh = (uint16_t)src[b * 18] | ((uint16_t)src[b * 18 + 1] << 8);
@@ -102,9 +124,9 @@ void q4_kv_axpy_q4_0(float p, const uint8_t *src, float *acc, size_t n) {
             ap[2 * j + 1] += d * (float)((int)(qv >> 4) - 8);
         }
     }
+    if (pf) q4_prof_add(13u, q4kv_now_ns() - pt0);
 }
 
-#include <stdlib.h>
 static uint8_t *g_kq=NULL,*g_vq=NULL; static uint64_t g_maxseq=0;
 void q4_kv_cache_init(uint64_t nslots,uint64_t maxseq){size_t nb=(size_t)nslots*2u*256u/32u;g_maxseq=maxseq;g_kq=(uint8_t*)calloc(nb*(size_t)maxseq*18u,1);g_vq=(uint8_t*)calloc(nb*(size_t)maxseq*18u,1);}
 static size_t po(uint64_t slot,uint64_t kvh,uint64_t pos,uint64_t nb){return (((size_t)(slot*2u+kvh)*(size_t)g_maxseq+(size_t)pos)*(size_t)nb)*18u;}

@@ -1,0 +1,10 @@
+{
+  "label": "q4_0_128k_after",
+  "prompt_tokens": 108,
+  "reply_tokens": 24,
+  "prefill_s": 31.14,
+  "decode_s": 10.62,
+  "decode_s_per_token": 0.443,
+  "total_s": 41.82,
+  "reply_head": "<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b>"
+}

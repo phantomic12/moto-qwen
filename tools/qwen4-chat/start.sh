@@ -5,7 +5,7 @@
 # Real path: qwen4_stack_128k (MAXSEQ=131072) with q4_0 KV and GPU prefill.
 # Fallback (f32, 16k MAXSEQ):
 #   QWEN4_CHAT_BLOOD=$DIR/bin/qwen4_stack_16k Q4_KV= Q4_ACCEL=off \
-#   Q4_PREFILL_BATCH=128 QWEN4_CHAT_PORT=8090 sh $DIR/start.sh
+#   Q4_PREFILL_BATCH=128 LLAMA_CTX=16384 QWEN4_CHAT_PORT=8090 sh $DIR/start.sh
 set -eu
 DIR=/data/local/tmp/qwen4chat
 PORT="${QWEN4_CHAT_PORT:-8090}"

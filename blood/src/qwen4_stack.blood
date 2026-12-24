@@ -676,6 +676,7 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
     for h in 0..16u64 {
         let kvh: u64 = h / 8u64
         let mx: f32 = -1e30f32
+        let t_s0: u64 = std.perf.now_ns()
         for j in 0..pos + 1u64 {
             let dot: f32 = if q4kv { Q4Simd.q4_kv_cache_dot_k(slot, kvh, j, qn, h * 256u64, 256u64) } else {
                 let ds: f32 = 0.0f32
@@ -686,6 +687,7 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
             scores[j] = sv
             if sv > mx { mx = sv }
         }
+        let t_s1: u64 = std.perf.now_ns()
         let sum: f32 = 0.0f32
         for j in 0..pos + 1u64 {
             let ev: f32 = std.f32.exp(scores[j] - mx)
@@ -698,6 +700,7 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
             let pv: f32 = scores[j] * inv
             scores[j] = pv
         }
+        let t_s2: u64 = std.perf.now_ns()
         if q4kv {
             let accv: [f32; 256] = [0.0f32; 256]
             for j in 0..pos + 1u64 { Q4Simd.q4_kv_cache_axpy_v(slot, kvh, j, scores[j], mut accv, 0u64, 256u64) }
@@ -713,9 +716,12 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
                 gated[h * 256u64 + d] = acc * bl.qwen4kern.sigmoid(gate[h * 256u64 + d])
             }
         }
+        let t_s3: u64 = std.perf.now_ns()
+        Q4Simd.q4_prof_add(10u64, t_s1 - t_s0)
+        Q4Simd.q4_prof_add(11u64, t_s2 - t_s1)
+        Q4Simd.q4_prof_add(12u64, t_s3 - t_s2)
     }
     let t_f2: u64 = std.perf.now_ns()
-    Q4Simd.q4_prof_add(5u64, t_f2 - t_f1)
     let qd1: [f32; 16] = [0.0f32; 16]
     let q8k1: [i8; 4096] = [0i8; 4096]
     let bs1: [i16; 256] = [0i16; 256]
@@ -2284,10 +2290,19 @@ fn serve_loop(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, 
         prefill_prompt_from(m, all, all2, ple_base, ti, row_bytes, ids.view_of(), prefill_start, np, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits)
         let t_prefill: u64 = std.perf.now_ns()
         let pos_after: u64 = np
+        match std.sys.Env.var("Q4_PROFILE_POS") {
+            .Some(v) => {
+                let pv: u64 = std.num.parse_u64(v) ?? 0u64
+                if pv > pos_after { pos_after = pv }
+            }
+            .None => {}
+        }
         let emitted: Vec<u64> = Vec.with_capacity<u64>(cap)
         let chosen0: u64 = argmax_v(logits.view_of(), nv)
         let is_stop: bool = false
         if contains_id(stop_ids.view_of(), chosen0) { is_stop = true } else { emitted.push(chosen0) }
+        Q4Simd.q4_prof_reset()
+        let prof_steps: u64 = 0u64
         while emitted.len() < cap && !is_stop {
             let k: u64 = emitted.len() - 1u64
             let curtok: u64 = emitted[k]
@@ -2300,10 +2315,12 @@ fn serve_loop(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, 
                 if np >= 1u64 { ids[np - 1u64] } else { eos }
             } else { emitted[k - 2u64] }
             run_token(m, all, all2, ple_base, ti, row_bytes, curtok, pos_after, c1, c2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, false, "", "", 0u64, mut ldummy, mut adummy)
+            prof_steps += 1u64
             pos_after += 1u64
             let chosen: u64 = argmax_v(logits.view_of(), nv)
             if contains_id(stop_ids.view_of(), chosen) { is_stop = true } else { emitted.push(chosen) }
         }
+        Q4Simd.q4_prof_report(prof_steps)
         let t_end: u64 = std.perf.now_ns()
         let rtok: u64 = emitted.len()
         cached_ids.clear()

@@ -1,0 +1,10 @@
+{
+  "label": "f32_16k_after",
+  "prompt_tokens": 108,
+  "reply_tokens": 24,
+  "prefill_s": 35.63,
+  "decode_s": 11.13,
+  "decode_s_per_token": 0.464,
+  "total_s": 46.83,
+  "reply_head": "<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b>"
+}

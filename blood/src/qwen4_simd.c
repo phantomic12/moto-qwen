@@ -170,8 +170,10 @@ static void q4_parallel_rows(q4_row_fn fn, void *ctx, uint64_t rows) {
 // ---------------------------------------------------------------------------
 // Expert pager/cache: copies expert matrices into a bounded LRU heap cache
 // keyed by (offset, rows, cols, op). Hits use the cached copy; misses memcpy
-// from the mapped weights and record load time. Enabled by default with 1024
-// entries; Q4_EXPERT_CACHE=0 disables it, a positive value sets capacity.
+// from the mapped weights and record load time. Disabled by default: the
+// decode working set is 1080 expert/shared-expert matrices (1024 entries
+// thrashed it and copied ~134 MB/token, ~500 ms/token). Q4_EXPERT_CACHE=N
+// with N > 0 enables it for experiments.
 // ---------------------------------------------------------------------------
 typedef struct {
     uint64_t off, rows, cols;
@@ -202,7 +204,7 @@ static void q4_cache_init(void) {
     if (g_q4_cache.init_done) return;
     g_q4_cache.init_done = 1;
     const char *e = getenv("Q4_EXPERT_CACHE");
-    int cap = 1024;
+    int cap = 0;
     if (e && *e) cap = atoi(e);
     if (cap < 0) cap = 0;
     if (cap > 65536) cap = 65536;
@@ -1274,29 +1276,45 @@ void q4_expert_cache_report(void) {
 // ---------------------------------------------------------------------------
 // Decode time breakdown (nanoseconds per slot, reported when Q4_PROFILE=1).
 // ---------------------------------------------------------------------------
-static uint64_t g_q4_prof_ns[10];
+#define Q4_PROF_SLOTS 20
+static uint64_t g_q4_prof_ns[Q4_PROF_SLOTS];
 void q4_prof_reset(void) {
     memset(g_q4_prof_ns, 0, sizeof g_q4_prof_ns);
 }
 void q4_prof_add(uint64_t slot, uint64_t ns) {
-    if (slot < 10u) g_q4_prof_ns[slot] += ns;
+    if (slot < Q4_PROF_SLOTS) g_q4_prof_ns[slot] += ns;
 }
 void q4_prof_report(uint64_t tokens) {
     const char *e = getenv("Q4_PROFILE");
     if (!e || !*e || *e == '0') return;
-    static const char *names[10] = {
+    static const char *names[Q4_PROF_SLOTS] = {
         "dense_qkvz", "dense_ssm_out", "dense_attn_q", "dense_attn_output",
-        "routed_experts", "attn_ssm_state", "ple_elementwise", "norms_hc",
-        "sampling_head", "other_dense"
+        "routed_experts", "attn_linear_state", "ple_ffn_elem_emb", "norms_hc",
+        "sampling_head", "other_dense",
+        "attn_scores", "attn_softmax", "attn_value", "kv_read_q4",
+        "", "", "", "", "", ""
     };
     uint64_t tot = 0;
-    for (int i = 0; i < 10; ++i) tot += g_q4_prof_ns[i];
+    for (int i = 0; i < Q4_PROF_SLOTS; ++i) tot += g_q4_prof_ns[i];
     double tk = tokens ? (double)tokens : 1.0;
     fprintf(stderr, "decode_profile tokens %llu total_ms_per_token %.3f\n",
             (unsigned long long)tokens, (double)tot / 1000000.0 / tk);
-    for (int i = 0; i < 10; ++i) {
+    for (int i = 0; i < Q4_PROF_SLOTS; ++i) {
+        if (!names[i][0]) continue;
         fprintf(stderr, "decode_profile %-18s ms_per_token %.3f share %.1f%%\n",
                 names[i], (double)g_q4_prof_ns[i] / 1000000.0 / tk,
                 tot ? (double)g_q4_prof_ns[i] * 100.0 / (double)tot : 0.0);
     }
+    uint64_t dense = g_q4_prof_ns[0] + g_q4_prof_ns[1] + g_q4_prof_ns[2]
+                   + g_q4_prof_ns[3] + g_q4_prof_ns[9];
+    uint64_t attn = g_q4_prof_ns[5] + g_q4_prof_ns[10] + g_q4_prof_ns[11] + g_q4_prof_ns[12];
+    fprintf(stderr, "decode_profile SUMMARY moe_experts_ms %.3f dense_layers_ms %.3f attn_all_ms %.3f attn_scores_ms %.3f attn_softmax_ms %.3f attn_value_ms %.3f attn_linear_state_ms %.3f kv_read_q4_ms %.3f\n",
+            (double)g_q4_prof_ns[4] / 1000000.0 / tk,
+            (double)dense / 1000000.0 / tk,
+            (double)attn / 1000000.0 / tk,
+            (double)g_q4_prof_ns[10] / 1000000.0 / tk,
+            (double)g_q4_prof_ns[11] / 1000000.0 / tk,
+            (double)g_q4_prof_ns[12] / 1000000.0 / tk,
+            (double)g_q4_prof_ns[5] / 1000000.0 / tk,
+            (double)g_q4_prof_ns[13] / 1000000.0 / tk);
 }
