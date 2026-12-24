@@ -27,6 +27,8 @@ shareable extern service Q4Simd {
     fn q4_accel_head(x: [f32], mut y: [f32], w: [u8], abs_off: u64, rows: u64, cols: u64, q8: [i8], qd: [f32], bs: [i16]) = "q4_accel_head";
     fn q4_accel_warmup() = "q4_accel_warmup";
     fn q4_gpu_gemm_f32(w: [u8], abs_off: u64, rows: u64, cols: u64, ty: u32, x: [f32], batch: u64, mut y: [f32]) = "q4_gpu_gemm_f32";
+    fn q4_gpu_decode_f32(w: [u8], abs_off: u64, rows: u64, cols: u64, ty: u32, x: [f32], mut y: [f32]) = "q4_gpu_decode_f32";
+    fn q4_gpu_decode_sync() = "q4_gpu_decode_sync";
     fn q4_gpu_warmup() = "q4_gpu_warmup";
 }
 
@@ -365,13 +367,15 @@ fn run_recr_attn(m: bl.model.Model, all: [u8], il: u64, slot: u64, x: Vec<f32>, 
     let bs2: [i16; 128] = [0i16; 128]
     bl.qwen4kern.quant_q8_k(xv, 0u64, 2048u64, mut qd2, mut q8k2, mut bs2)
     let qkvz: [f32; 12288] = [0.0f32; 12288]
-    mv_q8k(m, all, w_qkvz, 12288u64, 2048u64, q8k2, qd2, bs2, mut qkvz)
+    let (qoff, qty) = tensor_mt(m, all, w_qkvz)
+    Q4Simd.q4_gpu_decode_f32(all, qoff, 12288u64, 2048u64, qty, xv, mut qkvz)
     if do_dump { dump_f32("$sdir/l${il}_qkvz.bin", qkvz, 12288u64) }
     let qd3: [f32; 64] = [0.0f32; 64]
     let q80_3: [i8; 2048] = [0i8; 2048]
     bl.qwen4kern.quant_q8_0(xv, 0u64, 2048u64, mut qd3, mut q80_3)
     let ba: [f32; 64] = [0.0f32; 64]
     mv_q80(m, all, w_ba, 64u64, 2048u64, q80_3, qd3, mut ba)
+    Q4Simd.q4_gpu_decode_sync()
     if do_dump { dump_f32("$sdir/l${il}_beta_alpha.bin", ba, 64u64) }
     let beta_raw: [f32; 32] = [0.0f32; 32]
     let alpha_raw: [f32; 32] = [0.0f32; 32]
@@ -518,7 +522,9 @@ fn run_recr_attn(m: bl.model.Model, all: [u8], il: u64, slot: u64, x: Vec<f32>, 
     let bs4: [i16; 256] = [0i16; 256]
     bl.qwen4kern.quant_q8_k(final_out, 0u64, 4096u64, mut qd4, mut q8k4, mut bs4)
     let w_ssmout: str = "blk.$il.ssm_out.weight"
-    mv_q8k(m, all, w_ssmout, 2048u64, 4096u64, q8k4, qd4, bs4, mut lin_out)
+    let (soff, sty) = tensor_mt(m, all, w_ssmout)
+    Q4Simd.q4_gpu_decode_f32(all, soff, 2048u64, 4096u64, sty, final_out, mut lin_out)
+    Q4Simd.q4_gpu_decode_sync()
     if do_dump {
         let lv: [f32] = lin_out.view_of()
         dump_f32("$sdir/l${il}_linear_attn_out.bin", lv, 2048u64)
@@ -561,9 +567,11 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
     let qraw: [f32; 8192] = [0.0f32; 8192]
     let kraw: [f32; 512] = [0.0f32; 512]
     let vraw: [f32; 512] = [0.0f32; 512]
-    mv_q8k(m, all, "blk.$il.attn_q.weight", 8192u64, 2048u64, q8k0, qd0, bs0, mut qraw)
+    let (aqoff, aqty) = tensor_mt(m, all, "blk.$il.attn_q.weight")
+    Q4Simd.q4_gpu_decode_f32(all, aqoff, 8192u64, 2048u64, aqty, xv, mut qraw)
     mv_q8k(m, all, "blk.$il.attn_k.weight", 512u64, 2048u64, q8k0, qd0, bs0, mut kraw)
     mv_q8k(m, all, "blk.$il.attn_v.weight", 512u64, 2048u64, q8k0, qd0, bs0, mut vraw)
+    Q4Simd.q4_gpu_decode_sync()
     let wqn: u64 = tensor_mt(m, all, "blk.$il.attn_q_norm.weight").0
     let wkn: u64 = tensor_mt(m, all, "blk.$il.attn_k_norm.weight").0
     let qn: [f32; 4096] = [0.0f32; 4096]
@@ -656,7 +664,9 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
     let q8k1: [i8; 4096] = [0i8; 4096]
     let bs1: [i16; 256] = [0i16; 256]
     bl.qwen4kern.quant_q8_k(gated, 0u64, 4096u64, mut qd1, mut q8k1, mut bs1)
-    mv_q8k(m, all, "blk.$il.attn_output.weight", 2048u64, 4096u64, q8k1, qd1, bs1, mut lin_out)
+    let (aoff, aty) = tensor_mt(m, all, "blk.$il.attn_output.weight")
+    Q4Simd.q4_gpu_decode_f32(all, aoff, 2048u64, 4096u64, aty, gated, mut lin_out)
+    Q4Simd.q4_gpu_decode_sync()
     if dump && il == 3u64 {
         let base: u64 = tokstep * 20u64
         let tb: str = "$dumpdir/t$tokstep"

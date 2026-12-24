@@ -25,6 +25,8 @@ Package {
             "q4_accel_head",
             "q4_accel_warmup",
             "q4_gpu_gemm_f32",
+            "q4_gpu_decode_f32",
+            "q4_gpu_decode_sync",
             "q4_gpu_warmup",
         ]
         common: Link {

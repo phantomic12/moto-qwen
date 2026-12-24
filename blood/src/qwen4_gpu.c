@@ -119,7 +119,7 @@ typedef struct {
     int cache_count, cache_cap;
     uint64_t cache_bytes, cache_max_bytes;
     uint64_t use_clock;
-    uint64_t calls;
+    uint64_t calls, sync_calls;
     uint64_t traffic_bytes;
     double gpu_ns;
     uint64_t type_calls[4], type_bytes[4];
@@ -174,8 +174,8 @@ static void gpu_report(void) {
     if (g_gpu.calls > 0 || g_gpu.cache_count > 0 || g_gpu.disabled || g_gpu.cpu_ns > 0.0) {
         double ms = g_gpu.gpu_ns / 1e6;
         double gbs = g_gpu.gpu_ns > 0.0 ? (double)g_gpu.traffic_bytes / g_gpu.gpu_ns : 0.0;
-        fprintf(stderr, "q4_gpu: calls=%llu gpu_ms=%.3f avg_ms=%.3f traffic_mb=%.1f gbs=%.2f cache=%d entries=%.1fMB disabled=%d rss_kb=%llu memavail_kb=%llu\n",
-                (unsigned long long)g_gpu.calls, ms,
+        fprintf(stderr, "q4_gpu: calls=%llu syncs=%llu gpu_ms=%.3f avg_ms=%.3f traffic_mb=%.1f gbs=%.2f cache=%d entries=%.1fMB disabled=%d rss_kb=%llu memavail_kb=%llu\n",
+                (unsigned long long)g_gpu.calls, (unsigned long long)g_gpu.sync_calls, ms,
                 g_gpu.calls ? ms / (double)g_gpu.calls : 0.0,
                 (double)g_gpu.traffic_bytes / (1024.0 * 1024.0), gbs,
                 g_gpu.cache_count, (double)g_gpu.cache_bytes / (1024.0 * 1024.0),
@@ -619,15 +619,6 @@ void q4_gpu_gemm_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
             return;
         }
     }
-    if (0) {
-        if (gpu_env_is("Q4_ACCEL", "gpu") && (type == T_Q8_0 && B >= 256u)) {
-            // Documented benchmark result: Q8_0 at large batches is slower on GPU.
-        }
-        if (gpu_cpu_fallback(type, w, wlen, abs_off, rows, cols, x, B, y) != 0) {
-            for (size_t i = 0; i < ylen; ++i) y[i] = 0.0f;
-        }
-        return;
-    }
     if (g_gpu.state == 0 && gpu_init() != 0) {
         if (gpu_cpu_fallback(type, w, wlen, abs_off, rows, cols, x, B, y) != 0)
             for (size_t i = 0; i < ylen; ++i) y[i] = 0.0f;
@@ -798,4 +789,177 @@ void q4_gpu_gemm_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
 cpu_fallback:
     if (gpu_cpu_fallback(type, w, wlen, abs_off, rows, cols, x, B, y) != 0)
         for (size_t i = 0; i < ylen; ++i) y[i] = 0.0f;
+}
+
+/* ---- Async decode dispatch ------------------------------------------------
+ * Decode matvecs for the big shapes are queued into per-slot buffers without
+ * clFinish per call.  q4_gpu_decode_sync() does one clFinish for all queued
+ * calls, then reads each output back.  Small shapes and BF16 stay CPU, and
+ * Q4_ACCEL=off keeps the exact CPU fallback path. */
+#define Q4_GPU_ASYNC_SLOTS 8
+typedef struct {
+    int used;
+    uint32_t type;
+    uint64_t abs_off, rows, cols, bytes;
+    const uint8_t *w;
+    size_t wlen;
+    const float *x;
+    size_t xlen;
+    float *y;
+    size_t ylen;
+    cl_mem aq, qd, bs, out;
+    size_t aq_sz, qd_sz, bs_sz, out_sz;
+    int8_t *h_aq;
+    size_t h_aq_sz;
+    float *h_qd;
+    size_t h_qd_sz;
+    int16_t *h_bs;
+    size_t h_bs_sz;
+    double t0;
+} AsyncSlot;
+static AsyncSlot g_as[Q4_GPU_ASYNC_SLOTS];
+
+void q4_gpu_decode_sync(void);
+
+static int gpu_async_enqueue(const uint8_t *w, size_t wlen, uint64_t abs_off,
+                             uint64_t rows, uint64_t cols, uint32_t type,
+                             const float *x, size_t xlen, float *y, size_t ylen) {
+    if (ylen < rows || xlen < cols) return 0;
+    if (type != T_Q4_K && type != T_Q5_K && type != T_Q8_0) return 0;
+    if (!gpu_env_is("Q4_ACCEL", "gpu") || !gpu_env_is("Q4_GPU_ASYNC", "1")) return 0;
+    uint32_t bit = type == T_Q4_K ? 1u : type == T_Q5_K ? 2u : 4u;
+    if (g_gpu.skip_mask & bit) return 0;
+    const char *at = getenv("Q4_GPU_ASYNC_TYPES");
+    uint32_t allow = at && *at ? (uint32_t)strtoul(at, NULL, 0) : 7u;
+    if (!(allow & bit)) return 0;
+    if (g_gpu.disabled) return 0;
+    if (g_gpu.state == 0 && gpu_init() != 0) return 0;
+    if (g_gpu.state != 1) return 0;
+    int si = -1;
+    for (int i = 0; i < Q4_GPU_ASYNC_SLOTS; ++i) {
+        if (!g_as[i].used) { si = i; break; }
+    }
+    if (si < 0) { q4_gpu_decode_sync(); si = 0; }
+    AsyncSlot *s = &g_as[si];
+    size_t rb = gpu_row_bytes(type, cols);
+    uint64_t bytes = (uint64_t)rb * rows;
+    int werr = 0;
+    cl_mem wb = gpu_weight_buffer(w, wlen, abs_off, type, (uint32_t)rows, cols, bytes, &werr);
+    if (!wb) return 0;
+    uint64_t blocks = gpu_blocks(type, cols);
+    size_t aq_need = (size_t)cols;
+    size_t qd_need = (size_t)blocks * sizeof(float);
+    size_t bs_need = (type == T_Q8_0) ? 0 : (size_t)blocks * 16u * sizeof(int16_t);
+    size_t out_need = (size_t)rows * sizeof(float);
+    if (s->h_aq_sz < aq_need) {
+        int8_t *p = (int8_t *)realloc(s->h_aq, aq_need);
+        if (!p) return 0;
+        s->h_aq = p; s->h_aq_sz = aq_need;
+    }
+    if (s->h_qd_sz < qd_need) {
+        float *p = (float *)realloc(s->h_qd, qd_need);
+        if (!p) return 0;
+        s->h_qd = p; s->h_qd_sz = qd_need;
+    }
+    if (bs_need && s->h_bs_sz < bs_need) {
+        int16_t *p = (int16_t *)realloc(s->h_bs, bs_need);
+        if (!p) return 0;
+        s->h_bs = p; s->h_bs_sz = bs_need;
+    }
+    double tq0 = gpu_now_ns();
+    if (type == T_Q8_0) gpu_quant_q80(x, cols, s->h_aq, s->h_qd);
+    else gpu_quant_q8k(x, cols, s->h_aq, s->h_qd, s->h_bs);
+    g_gpu.quant_ns += gpu_now_ns() - tq0;
+    if (gpu_ensure_buf(&s->aq, &s->aq_sz, aq_need, CL_MEM_READ_WRITE, NULL) != 0) return 0;
+    if (gpu_ensure_buf(&s->qd, &s->qd_sz, qd_need, CL_MEM_READ_WRITE, NULL) != 0) return 0;
+    if (bs_need && gpu_ensure_buf(&s->bs, &s->bs_sz, bs_need, CL_MEM_READ_WRITE, NULL) != 0) return 0;
+    if (gpu_ensure_buf(&s->out, &s->out_sz, out_need, CL_MEM_READ_WRITE, NULL) != 0) return 0;
+    cl_int err = CL_SUCCESS;
+    int rows_i = (int)rows, cols_i = (int)cols, B_i = 1;
+    cl_kernel k = type == T_Q4_K ? g_gpu.k_q4k[0] : type == T_Q5_K ? g_gpu.k_q5k[0] : g_gpu.k_q80[0];
+    double t0 = gpu_now_ns();
+    err = g_gpu.cl.EnqueueWriteBuffer(g_gpu.q, s->aq, 0, 0, aq_need, s->h_aq, 0, NULL, NULL);
+    if (err == CL_SUCCESS)
+        err = g_gpu.cl.EnqueueWriteBuffer(g_gpu.q, s->qd, 0, 0, qd_need, s->h_qd, 0, NULL, NULL);
+    if (err == CL_SUCCESS && bs_need)
+        err = g_gpu.cl.EnqueueWriteBuffer(g_gpu.q, s->bs, 0, 0, bs_need, s->h_bs, 0, NULL, NULL);
+    if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(k, 0, sizeof(cl_mem), &wb);
+    if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(k, 1, sizeof(cl_mem), &s->aq);
+    if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(k, 2, sizeof(cl_mem), &s->qd);
+    int arg = 3;
+    if (type != T_Q8_0) {
+        if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(k, arg++, sizeof(cl_mem), &s->bs);
+    }
+    if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(k, arg++, sizeof(cl_mem), &s->out);
+    if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(k, arg++, sizeof(int), &rows_i);
+    if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(k, arg++, sizeof(int), &cols_i);
+    if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(k, arg++, sizeof(int), &B_i);
+    if (err == CL_SUCCESS) {
+        size_t g[2] = {(size_t)rows, 1};
+        size_t l[2] = {64, 1};
+        size_t *lp = ((size_t)rows % 64u == 0u) ? l : NULL;
+        err = g_gpu.cl.EnqueueNDRangeKernel(g_gpu.q, k, 2, NULL, g, lp, 0, NULL, NULL);
+    }
+    if (err != CL_SUCCESS) {
+        fprintf(stderr, "q4_gpu: async enqueue failed err=%d type=%u rows=%llu cols=%llu; CPU fallback\n",
+                (int)err, type, (unsigned long long)rows, (unsigned long long)cols);
+        return 0;
+    }
+    s->used = 1;
+    s->type = type;
+    s->abs_off = abs_off; s->rows = rows; s->cols = cols; s->bytes = bytes;
+    s->w = w; s->wlen = wlen; s->x = x; s->xlen = xlen; s->y = y; s->ylen = ylen;
+    s->t0 = t0;
+    return 1;
+}
+
+void q4_gpu_decode_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
+                       uint64_t rows, uint64_t cols, uint32_t type,
+                       const float *x, size_t xlen, float *y, size_t ylen) {
+    if (gpu_async_enqueue(w, wlen, abs_off, rows, cols, type, x, xlen, y, ylen)) return;
+    if (gpu_cpu_fallback(type, w, wlen, abs_off, rows, cols, x, 1u, y) != 0)
+        for (size_t j = 0; j < rows; ++j) y[j] = 0.0f;
+}
+
+void q4_gpu_decode_sync(void) {
+    int any = 0;
+    double t0 = 0.0;
+    uint64_t total_bytes = 0;
+    for (int i = 0; i < Q4_GPU_ASYNC_SLOTS; ++i) {
+        if (g_as[i].used) {
+            if (!any || g_as[i].t0 < t0) t0 = g_as[i].t0;
+            total_bytes += g_as[i].bytes;
+            any = 1;
+        }
+    }
+    if (!any) return;
+    cl_int err = g_gpu.cl.Finish(g_gpu.q);
+    uint64_t tb[4] = {0, 0, 0, 0};
+    for (int i = 0; i < Q4_GPU_ASYNC_SLOTS; ++i) {
+        AsyncSlot *s = &g_as[i];
+        if (!s->used) continue;
+        if (err == CL_SUCCESS)
+            err = g_gpu.cl.EnqueueReadBuffer(g_gpu.q, s->out, 1, 0, (size_t)s->rows * sizeof(float), s->y, 0, NULL, NULL);
+        if (err != CL_SUCCESS) {
+            if (gpu_cpu_fallback(s->type, s->w, s->wlen, s->abs_off, s->rows, s->cols, s->x, 1u, s->y) != 0)
+                for (size_t j = 0; j < s->rows; ++j) s->y[j] = 0.0f;
+        } else {
+            g_gpu.calls++;
+            g_gpu.traffic_bytes += s->bytes;
+            int ti = s->type == T_Q4_K ? 0 : s->type == T_Q5_K ? 1 : 2;
+            g_gpu.type_calls[ti]++;
+            g_gpu.type_bytes[ti] += s->bytes;
+            tb[ti] += s->bytes;
+        }
+        s->used = 0;
+    }
+    double wall = gpu_now_ns() - t0;
+    g_gpu.gpu_ns += wall;
+    g_gpu.sync_calls++;
+    if (total_bytes > 0) {
+        for (int ti = 0; ti < 4; ++ti) {
+            if (tb[ti] > 0)
+                g_gpu.type_ns[ti] += wall * (double)tb[ti] / (double)total_bytes;
+        }
+    }
 }
