@@ -67,6 +67,8 @@ Package {
             "q4_gpu_pipe_async_count",
             "q4_gpu_pipe_sync_count",
             "q4_gpu_blocking_readbacks",
+            "q4_gpu_shape_prof_reset",
+            "q4_gpu_shape_prof_print",
             "q4_gpu_pipe_release",
             "q4_gpu_cache_release",
             "q4_moe_pref_stats_reset",

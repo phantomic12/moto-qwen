@@ -40,6 +40,8 @@ shareable extern service Q4Simd {
     fn q4_gpu_pipe_async_count() -> u64 = "q4_gpu_pipe_async_count";
     fn q4_gpu_pipe_sync_count() -> u64 = "q4_gpu_pipe_sync_count";
     fn q4_gpu_blocking_readbacks() -> u64 = "q4_gpu_blocking_readbacks";
+    fn q4_gpu_shape_prof_reset() = "q4_gpu_shape_prof_reset";
+    fn q4_gpu_shape_prof_print() = "q4_gpu_shape_prof_print";
     fn q4_gpu_pipe_release() = "q4_gpu_pipe_release";
     fn q4_gpu_cache_release() = "q4_gpu_cache_release";
     fn q4_gpu_decode_f32(w: [u8], abs_off: u64, rows: u64, cols: u64, ty: u32, x: [f32], mut y: [f32]) = "q4_gpu_decode_f32";
@@ -1347,6 +1349,7 @@ fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u6
     let t_emb0: u64 = std.perf.now_ns()
     Q4Simd.q4_moe_pref_stats_reset()
     Q4Simd.q4_pref_prof_reset()
+    if prof { Q4Simd.q4_gpu_shape_prof_reset() }
     let hc_gpu_ns: u64 = 0u64
     let hc_gpu_b: u64 = 0u64
     let recr_gpu_ns: u64 = 0u64
@@ -1510,6 +1513,7 @@ fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u6
         let d_full_attn: u64 = Q4Simd.q4_pref_full_attn_ns() / 1000000u64
         let d_kv_mb: u64 = Q4Simd.q4_kv_prof_bytes() / 1048576u64
         std.sys.Stdio.eprintln("prefill_detail: hc_gpu_ms=$d_hc_gpu hc_gpu_mb=$d_hc_gb hc_norm_ms=$d_hc_norm hc_gate_ms=$d_hc_gate hc_comb_ms=$d_hc_comb recr_gpu_ms=$d_recr_gpu recr_gpu_mb=$d_recr_gb recr_layer_ms=$d_recr_layer recr_pool_ms=$d_recr_pool recr_spin_ms=$d_recr_spin recr_barriers=$recr_barriers full_gpu_ms=$d_full_gpu full_gpu_mb=$d_full_gb full_attn_ms=$d_full_attn kv_mb=$d_kv_mb")
+        if prof { Q4Simd.q4_gpu_shape_prof_print() }
     }
 }
 

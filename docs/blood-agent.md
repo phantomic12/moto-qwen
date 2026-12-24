@@ -645,3 +645,40 @@ Accuracy gate on the final binary (`bench/accuracy_gate_attn.json`, `bench/accur
 | Min MemAvailable | 1,978-2,062 MiB | 1,950-2,260 MiB |
 
 Total is 34.9 s faster (-10.0%), prefill 28.7 s faster (-12.3%). Decode did not get slower. Pool scheduling for these changes is limited to prefill functions; decode stays on the static path. Rejected/unchanged: no GPU pipeline or GPU MoE grouping was enabled; blocking GPU readbacks stay 413 per fresh prefill.
+
+### HC mix GPU work-group padding (2026-12-24, step 22)
+
+Profile at 1,008 fresh tokens, default before the change (`bench/hc_base_1..3.log`; run 1 cool, runs 2-3 hot). HC has two dense gemms per mix, 2 mixes per layer x 40 layers = 80 calls each shape:
+
+| HC sub-step | Shape / type | Calls | Logical weight GB | Baseline ms (median) | Baseline GB/s | After ms (median) | After GB/s |
+|---|---|---:|---:|---:|---:|---:|---:|
+| HC norm (4-thread pool) | CPU | 80 | - | 1,209 | - | 1,355 | - |
+| Low-rank down gemm | Q8_0 rows260 cols8192 | 80 | 182.49 | 19,036 | 9.59 | 12,751 | 14.31 |
+| - of which quantize input | CPU q8_K | 80 | - | 2,229 | - | 2,492 | - |
+| - of which launch | OpenCL | 80 | - | ~64 | - | ~72 | - |
+| - of which blocking readback + kernel | OpenCL | 80 | - | 16,748 | - | 10,187 | - |
+| Low-rank up gemm | Q4_K rows8192 cols256 | 80 | 95.13 | 5,214 | 18.24 | 5,524 | 17.22 |
+| HC gate (4-thread pool) | CPU | 80 | - | 1,205 | - | 1,306 | - |
+| HC combine (4-thread pool) | CPU | 80 | - | 232 | - | 253 | - |
+| zero/alloc + lo C kernel + other | CPU | 80 | - | 4,724 | - | 5,692 (heat-dependent) | - |
+| HC phase total | - | - | 264.76 | 31,615 | 12.95 original detail | 27,121 | - |
+
+Why the low-rank down gemm was slow: `rows=260` is not divisible by the requested local work-group size 64, and the token-block count (252) is not divisible by 64 either. The launcher fell back to no local size (`lws=NULL`), so the Q8_0 token-blocked kernel ran without its 64-wide work-group. Work-items also share each weight block across `TB=4` tokens already; the weight stream was not re-read per token, but the activation rows were read per output row.
+
+Change: when no local shape matches, pad grid dim 0 up to a multiple of the local size 64 and use `l[0]=64`. The kernel already guards `row >= rows`, so extra work-items return at once and results are bit-identical. Controlled by `Q4_GPU_LWS_PAD` (default on, `0` disables). The padding is only in synchronous prefill gemms; decode uses the async path and was not changed. Q4_K up shape 8192x256 already had lws=64 and did not change. Full-attention/attention/MoE shapes already divisible by 64 or unaffected.
+
+Interleaved fresh-1,008 A/B, 3 rounds (`bench/hcpad_ab.log`, `bench/hcpad_before_*.log`, `bench/hcpad_after_*.log`):
+
+| Round | HC before s | HC after s | down gemm before / after ms | HC GB/s down before / after | Total before s | Total after s |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 31.74 | 27.12 | 19,099 / 12,694 | 9.56 / 14.38 | 132.82 | 140.15 (after hotter) |
+| 2 | 36.64 | 26.66 | 22,569 / 12,751 | 8.09 / 14.31 | 148.95 | 139.13 |
+| 3 | 37.13 | 27.32 | 22,624 / 13,163 | 8.07 / 13.86 | 149.63 | 141.19 |
+
+HC phase paired deltas: -4.62, -9.98, -9.81 s (median **-9.81 s**). Down gemm bandwidth improved 8.1 -> 14.3 GB/s even on hot after runs (+77%). Paired total deltas +7.34 s (after ran 12% hotter), -9.82 s, -8.44 s. Accepted.
+
+Rejected/unchanged: no shape was moved to CPU (up gemm 8192x256 already runs at 17-19 GB/s on GPU; down is now 14 GB/s and still faster than a CPU fallback estimate); GPU blocking readbacks per prefill stay 413 because each HC mix still needs one down gemm, one up gemm and two blocking outputs. `TB=8` and pipelining were not enabled (already measured slower in earlier steps).
+
+Accuracy gate on the final binary (`bench/accuracy_gate_hc.json`, `bench/accuracy_gate_hc.log`): PASS. f32 PPL 17.0320; default and q4_0 16.8218 (-1.23% vs f32). Saved replies are unchanged and coherent.
+
+8-turn HTTP session on the final binary (`bench/agent_128k.csv`, `.json`, `bench/agent_128k_hc.log`). Server was killed and phone cooled to 35.2-37.8 C before the run: total **314.78 s** vs 315.32 s baseline; prefill **201.42 s** vs 205.10 s; decode **109.99 s** vs 107.06 s; min MemAvailable 1,956-2,249 MiB vs 1,950-2,260 MiB. Total holds (0.5 s better); prefill is 3.7 s faster. A first session run in hotter phone state gave 322.52 s (prefill 202.67 s, decode 116.38 s); server was killed and the phone cooled again before the final run. Decode code path was not changed; decode variation is phone heat.

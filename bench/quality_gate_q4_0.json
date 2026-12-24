@@ -2,8 +2,8 @@
   "label": "q4_0",
   "prompt_tokens": 202,
   "reply_tokens": 64,
-  "prefill_ms": 45145.115,
-  "total_ms": 81974.07,
+  "prefill_ms": 43861.908,
+  "total_ms": 80175.608,
   "reply": "**3 failures — fix in this order:**\r\n\r\n1. **`test_parse_manifest`** — Your edit changed the manifest key from `\"version\"` to `\"ver\"`. Either rename it back to `\"version\"` in `src/cache.blood`, or update the test to expect `\"ver\"`. The test is t",
   "ratio_vs_f32": 0.03643724696356275,
   "same_as_f32": false

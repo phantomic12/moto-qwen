@@ -1,0 +1,5 @@
+done bench/hc_base_1.log tot_ms=124638 hc_ms=29636
+done bench/hc_base_2.log tot_ms=132676 hc_ms=31615
+done bench/hc_base_3.log tot_ms=149538 hc_ms=36793
+HCBASEDONE
+HCALLDONE

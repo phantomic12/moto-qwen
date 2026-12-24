@@ -198,6 +198,46 @@ uint64_t q4_gpu_gemm_gpu_count(void) { return g_gemm_gpu; }
 uint64_t q4_gpu_gemm_cpu_count(void) { return g_gemm_cpu; }
 uint64_t q4_gpu_prof_ns(void) { return (uint64_t)g_gpu.gpu_ns; }
 uint64_t q4_gpu_prof_bytes(void) { return g_gpu.traffic_bytes; }
+typedef struct {
+    uint32_t type;
+    uint64_t rows, cols, calls, bytes;
+    double quant_ns, launch_ns, read_ns;
+} GpuShapeStat;
+static GpuShapeStat g_shape[64];
+static int g_shape_n = 0;
+void q4_gpu_shape_prof_reset(void) {
+    memset(g_shape, 0, sizeof g_shape);
+    g_shape_n = 0;
+}
+static void q4_gpu_shape_add(uint32_t type, uint64_t rows, uint64_t cols, uint64_t bytes,
+                             double quant_ns, double launch_ns, double read_ns) {
+    for (int i = 0; i < g_shape_n; ++i) {
+        if (g_shape[i].type == type && g_shape[i].rows == rows && g_shape[i].cols == cols) {
+            g_shape[i].calls++; g_shape[i].bytes += bytes;
+            g_shape[i].quant_ns += quant_ns; g_shape[i].launch_ns += launch_ns;
+            g_shape[i].read_ns += read_ns;
+            return;
+        }
+    }
+    if (g_shape_n < 64) {
+        GpuShapeStat *st = &g_shape[g_shape_n++];
+        st->type = type; st->rows = rows; st->cols = cols; st->calls = 1; st->bytes = bytes;
+        st->quant_ns = quant_ns; st->launch_ns = launch_ns; st->read_ns = read_ns;
+    }
+}
+void q4_gpu_shape_prof_print(void) {
+    for (int i = 0; i < g_shape_n; ++i) {
+        GpuShapeStat *st = &g_shape[i];
+        double tot = st->quant_ns + st->launch_ns + st->read_ns;
+        double gb = st->bytes / 1e9;
+        double gbs = tot > 0.0 ? (double)st->bytes / tot : 0.0;
+        fprintf(stderr, "gpu_shape: type=%u rows=%llu cols=%llu calls=%llu logical_gb=%.2f total_ms=%.1f quant_ms=%.1f launch_ms=%.1f read_ms=%.1f gbs=%.2f\n",
+                (unsigned)st->type, (unsigned long long)st->rows, (unsigned long long)st->cols,
+                (unsigned long long)st->calls, gb, tot / 1e6, st->quant_ns / 1e6,
+                st->launch_ns / 1e6, st->read_ns / 1e6, gbs);
+    }
+    fflush(stderr);
+}
 
 static long gpu_memavail_kb(void);
 
@@ -205,6 +245,14 @@ static double gpu_now_ns(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
     return (double)ts.tv_sec * 1e9 + (double)ts.tv_nsec;
+}
+static int gpu_lws_pad_enabled(void) {
+    static int mode = -1;
+    if (mode < 0) {
+        const char *e = getenv("Q4_GPU_LWS_PAD");
+        mode = (e && e[0] == '0') ? 0 : 1;
+    }
+    return mode;
 }
 static int gpu_env_is(const char *name, const char *val) {
     const char *e = getenv(name);
@@ -843,7 +891,8 @@ void q4_gpu_gemm_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
                           g_gpu.h_bs + t * blocks * 16u);
         }
     }
-    g_gpu.quant_ns += gpu_now_ns() - tq0;
+    double tq1 = gpu_now_ns();
+    g_gpu.quant_ns += tq1 - tq0;
     if (type != T_BF16) {
         if (gpu_ensure_buf(&g_gpu.in_aq, &g_gpu.in_aq_sz, aq_need, CL_MEM_READ_WRITE, NULL) != 0) goto cpu_fallback;
         if (gpu_ensure_buf(&g_gpu.in_qd, &g_gpu.in_qd_sz, qd_need, CL_MEM_READ_WRITE, NULL) != 0) goto cpu_fallback;
@@ -916,9 +965,14 @@ void q4_gpu_gemm_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
                 if ((size_t)rows % (size_t)lws == 0) { l[0] = (size_t)lws; l[1] = 1; lp = l; }
                 else if (ntb % (size_t)lws == 0) { l[0] = 1; l[1] = (size_t)lws; lp = l; }
             }
+            if (!lp && lws > 0 && gpu_lws_pad_enabled()) {
+                l[0] = (size_t)lws; l[1] = 1; lp = l;
+                g[0] = ((size_t)rows + (size_t)lws - 1u) / (size_t)lws * (size_t)lws;
+            }
         }
         err = g_gpu.cl.EnqueueNDRangeKernel(g_gpu.q, k, 2, NULL, g, lp, 0, NULL, NULL);
     }
+    double tmid = gpu_now_ns();
     if (err == CL_SUCCESS)
         err = g_gpu.cl.EnqueueReadBuffer(g_gpu.q, g_gpu.out_buf, CL_TRUE, 0, y_need, y, 0, NULL, NULL);
     if (wtemp) g_gpu.cl.ReleaseMemObject(wb);
@@ -933,6 +987,7 @@ void q4_gpu_gemm_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
     g_gpu.calls++;
     g_gpu.traffic_bytes += bytes * B;
     g_gpu.gpu_ns += (t1 - t0);
+    q4_gpu_shape_add(type, rows, cols, bytes * B, tq1 - tq0, tmid - t0, t1 - tmid);
     {
         int ti = type == T_Q4_K ? 0 : type == T_Q5_K ? 1 : type == T_Q8_0 ? 2 : 3;
         g_gpu.type_calls[ti]++;

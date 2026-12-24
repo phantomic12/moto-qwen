@@ -1,0 +1,23 @@
+{"prompt_tokens": 1008, "tokens": 1, "prefill_ms": 132798.454, "first_token_ms": 133523.093, "ms": 133523.938}
+prefix: {'cached': 0, 'lcp': 0, 'reuse': False, 'start': 0, 'np': 1008}
+--- fresh words=980 ---
+prefill_phase: start=0 B=1008 tot_ms=132676.732 emb_ms=38 ple_ms=2989 hc_ms=31615 attn_recr_ms=28131 attn_full_ms=12080 ffn_ms=57314 head_ms=441
+prefill_moe_profile: new=1008 experts=6033 bytes=4402323456 bytes_per_tok=4367384.4 (4.367 MB) moe_ms=49764.1 floor_ms_at_7.9GBps=557.3 floor_ms_per_tok=0.553
+prefill_moe_detail: route_quant_ms=3768.4 group_ms=3.9 gather_ms=197.0 hquant_ms=1241.8 gateup_ms=26849.3 down_ms=17700.2 gate_spin_ms=394.6 down_spin_ms=227.5 flags=6033/6033
+prefill_detail: hc_gpu_ms=21931 hc_gpu_mb=264757 hc_norm_ms=1209 hc_gate_ms=1205 hc_comb_ms=227 recr_gpu_ms=20986 recr_gpu_mb=548336 recr_layer_ms=3507 recr_pool_ms=3398 recr_spin_ms=536 recr_barriers=60 full_gpu_ms=7687 full_gpu_mb=180180 full_attn_ms=1681 kv_mb=700
+prefill_chunk: mode=batch start=0 B=1008 ms=132682 gemm_total=413 gemm_gpu=413 gemm_cpu=0
+prefill_profile: mode=batch start=0 np=1008 new=1008 pbat=1024 batches=1 ms=132682 us_per_new=131629 gemm_total=413 gemm_gpu=413 gemm_cpu=0 pipe_async=0 pipe_sync=0 blocking_readbacks=413 cache_entries=413 cache_mb=1380 cache_hits=0 cache_misses=413 cache_evictions=0
+prefill_phase: start=0 B=1008 tot_ms=132676.732 emb_ms=38 ple_ms=2989 hc_ms=31615 attn_recr_ms=28131 attn_full_ms=12080 ffn_ms=57314 head_ms=441
+prefill_detail: hc_gpu_ms=21931 hc_gpu_mb=264757 hc_norm_ms=1209 hc_gate_ms=1205 hc_comb_ms=227 recr_gpu_ms=20986 recr_gpu_mb=548336 recr_layer_ms=3507 recr_pool_ms=3398 recr_spin_ms=536 recr_barriers=60 full_gpu_ms=7687 full_gpu_mb=180180 full_attn_ms=1681 kv_mb=700
+gpu_shape: type=8 rows=260 cols=8192 calls=80 logical_gb=182.49 total_ms=19036.3 quant_ms=2229.2 launch_ms=58.9 read_ms=16748.2 gbs=9.59
+gpu_shape: type=12 rows=8192 cols=256 calls=80 logical_gb=95.13 total_ms=5214.1 quant_ms=89.8 launch_ms=11.6 read_ms=5112.6 gbs=18.24
+gpu_shape: type=12 rows=12288 cols=2048 calls=30 logical_gb=428.07 total_ms=15717.2 quant_ms=187.6 launch_ms=10.0 read_ms=15519.6 gbs=27.24
+gpu_shape: type=8 rows=64 cols=2048 calls=30 logical_gb=4.21 total_ms=358.4 quant_ms=223.5 launch_ms=7.8 read_ms=127.1 gbs=11.75
+gpu_shape: type=12 rows=2048 cols=4096 calls=30 logical_gb=142.69 total_ms=5678.7 quant_ms=356.8 launch_ms=11.3 read_ms=5310.5 gbs=25.13
+gpu_shape: type=13 rows=512 cols=2048 calls=100 logical_gb=72.67 total_ms=4172.5 quant_ms=1232.0 launch_ms=38.5 read_ms=2901.9 gbs=17.42
+gpu_shape: type=13 rows=2048 cols=512 calls=40 logical_gb=29.07 total_ms=1858.6 quant_ms=172.4 launch_ms=9.5 read_ms=1676.7 gbs=15.64
+gpu_shape: type=30 rows=8192 cols=2048 calls=1 logical_gb=33.82 total_ms=1909.8 quant_ms=3.0 launch_ms=1.2 read_ms=1905.6 gbs=17.71
+gpu_shape: type=30 rows=2048 cols=2048 calls=1 logical_gb=8.46 total_ms=453.7 quant_ms=5.0 launch_ms=1.9 read_ms=446.9 gbs=18.64
+gpu_shape: type=13 rows=8192 cols=2048 calls=10 logical_gb=116.27 total_ms=4809.0 quant_ms=56.6 launch_ms=4.4 read_ms=4748.0 gbs=24.18
+gpu_shape: type=13 rows=2048 cols=4096 calls=10 logical_gb=58.13 total_ms=2476.2 quant_ms=119.5 launch_ms=6.1 read_ms=2350.6 gbs=23.48
+gpu_shape: type=12 rows=248320 cols=2048 calls=1 logical_gb=0.29 total_ms=40.7 quant_ms=0.0 launch_ms=0.1 read_ms=40.6 gbs=7.03

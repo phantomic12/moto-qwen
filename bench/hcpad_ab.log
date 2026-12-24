@@ -1,0 +1,8 @@
+done bench/hcpad_before_1.log tot_ms=132816 hc_ms=31744
+done bench/hcpad_after_1.log tot_ms=140151 hc_ms=27121
+done bench/hcpad_before_2.log tot_ms=148950 hc_ms=36639
+done bench/hcpad_after_2.log tot_ms=139134 hc_ms=26662
+done bench/hcpad_before_3.log tot_ms=149629 hc_ms=37130
+done bench/hcpad_after_3.log tot_ms=141185 hc_ms=27317
+HCPADDONE
+HCPADALLDONE
