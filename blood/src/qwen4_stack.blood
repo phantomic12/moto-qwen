@@ -24,6 +24,8 @@ shareable extern service Q4Simd {
     fn q4_expert_down_iq2xxs_q8(w: [u8], offs: [u64], q8: [i8], qd: [f32], bs: [i16], rows: u64, cols: u64, mut down: [f32]) = "q4_expert_down_iq2xxs_q8";
     fn q4_expert_down_iq2xs_q8(w: [u8], offs: [u64], q8: [i8], qd: [f32], bs: [i16], rows: u64, cols: u64, mut down: [f32]) = "q4_expert_down_iq2xs_q8";
     fn q4_expert_cache_report() = "q4_expert_cache_report";
+    fn q4_accel_head(x: [f32], mut y: [f32], w: [u8], abs_off: u64, rows: u64, cols: u64, q8: [i8], qd: [f32], bs: [i16]) = "q4_accel_head";
+    fn q4_accel_warmup() = "q4_accel_warmup";
 }
 
 const EPS: f32 = 0.000001f32
@@ -941,7 +943,12 @@ fn run_token(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, r
     let q8: [i8; 2048] = [0i8; 2048]
     let bs: [i16; 128] = [0i16; 128]
     bl.qwen4kern.quant_q8_k(rv, 0u64, 2048u64, mut qd, mut q8, mut bs)
-    mv_q8k(m, all, "output.weight", 248320u64, 2048u64, q8, qd, bs, mut logits)
+    let (aoff, aty) = tensor_mt(m, all, "output.weight")
+    if aty == bl.model.T_Q4_K {
+        Q4Simd.q4_accel_head(rv, mut logits, all, aoff, 248320u64, 2048u64, q8, qd, bs)
+    } else {
+        mv_q8k(m, all, "output.weight", 248320u64, 2048u64, q8, qd, bs, mut logits)
+    }
 }
 
 fn read_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } {
@@ -1558,6 +1565,7 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
         let ldummy: [f32; 80] = [0.0f32; 80]
         let adummy: [f32; 40] = [0.0f32; 40]
+        Q4Simd.q4_accel_warmup()
         let t0: u64 = std.perf.now_ns()
         for i in 0..nbench {
             let tok: u64 = ids64[i]
@@ -1570,6 +1578,10 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         let total_ms: f64 = (t1 - t0).to_f64() / 1000000.0f64
         let ms_tok: f64 = total_ms / nbench.to_f64()
         out.push("bench threads: $threads tokens: $nbench total_ms: $total_ms ms_per_token: $ms_tok\n")
+        let blpath: str = match std.sys.Env.var("Q4_LOGITS_OUT") { .Some(v) => v, .None => "" }
+        if blpath.len > 0u64 {
+            dump_f32(blpath, logits.view_of(), 248320u64)
+        }
     } else {
     out.push("mode: $mode prompt_tokens: $np\n")
     // compare tokenization against llama.cpp reference tokens

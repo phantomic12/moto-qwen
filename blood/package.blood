@@ -22,9 +22,11 @@ Package {
             "q4_expert_down_iq2xxs_q8",
             "q4_expert_down_iq2xs_q8",
             "q4_expert_cache_report",
+            "q4_accel_head",
+            "q4_accel_warmup",
         ]
         common: Link {
-            c_sources: ["src/qwen4_simd.c"]
+            c_sources: ["src/qwen4_simd.c", "src/qwen4_accel.c"]
             c_flags: ["-O3", "-DQ4_SIMD_AVX2", "-pthread"]
         }
     }
