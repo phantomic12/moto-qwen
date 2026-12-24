@@ -150,3 +150,31 @@ expert cache off) measured 457.6 ms/token (earlier in the day the same binary
 measured 241.6 ms/token), so the chat runs track the phone's slower current
 state rather than the earlier 242 ms/token number; the existing pager was not
 stopped or changed.
+
+## Long prompt prefill on Blood phone chat (~2000 tokens)
+
+One long prompt request was run through the same phone chat server (phone
+`127.0.0.1:8090`, `max_tokens=4`). The user turn was 20 repeats of a
+photosynthesis paragraph (10,619 user bytes). The rendered chat prompt had
+**1,984 prompt tokens** (matching the tokenizer's 1,984-token count for the
+same rendered text on `tok_ref`). The server was run in the background and
+polled until the response landed:
+
+| Field | Value |
+|---|---:|
+| Prompt tokens | 1,984 |
+| Reply tokens | 4 |
+| Reply text | `Photosynthesis is the` |
+| Prefill time (`prefill_ms`) | 1,939,756.612 ms = 1,939.757 s (~32.33 min) |
+| Prefill throughput | **1.023 prompt tokens/s** (about 977.6 ms/prompt token) |
+| Encode time (`encode_ms`) | 892.276 ms |
+| First-token latency | 1,940,648.889 ms = 1,940.649 s |
+| Total request time (`ms`) | 1,944,268.159 ms = 1,944.268 s |
+| Curl wall time | 1,944.342509 s |
+| Decode after first token | 3,619.271 ms for the remaining 3 tokens (~1.21 s/token at ~1984-token context) |
+
+The full-attention path costs grow with position (roughly O(n^2) attention over
+the prompt), so prefill averaged ~978 ms/token versus ~600-650 ms/token for
+short prompts on the same phone state. `llama-server-pager` (PID 6777) and
+`boot-ai-proxy` (PID 6799) stayed running; the qwen4 chat server remains up on
+port 8090.
