@@ -134,3 +134,53 @@ cache footprint. BENCH at 8 tokens, cache off vs default cache:
 
 Use `Q4_EXPERT_CACHE=0` for the faster path; the cache remains available for
 cases where weights are not already in page cache.
+
+## Step 5: final table and load vs compute
+
+All numbers are 8-token BENCH, seconds per token (`Q4_THREADS=1/2/4/8`):
+
+| Step | 1 thread | 2 threads | 4 threads | 8 threads |
+|---|---:|---:|---:|---:|
+| Baseline (step 0) | 6.035 | 6.036 | 6.037 | 6.035 |
+| C SIMD (step 2) | 0.744 | 0.741 | 0.742 | 0.741 |
+| Row threads (step 3) | 0.734 | 0.435 | 0.267 | 0.247 |
+| Expert cache, default 1024 (step 4) | 0.759 | 0.470 | 0.301 | 0.280 |
+| Final, cache off (`Q4_EXPERT_CACHE=0`) | 0.738 | 0.436 | 0.280 | 0.250 |
+
+Best result: **0.250 s/token at 8 threads**, 24x faster than the 6.035 s/token
+baseline. Run-to-run variance is about +-3 ms/token.
+
+### Load vs compute (8 threads, cache off)
+
+Instrumentation in the C kernels records matvec wall time, matvec weight bytes
+and cache-copy time. For one 8-token run (`Q4_THREADS=8 Q4_EXPERT_CACHE=0`):
+
+- total: 2003.3 ms = 250.4 ms/token
+- matvec kernels: 1402.3 ms = 175.3 ms/token (70%)
+- non-matvec Blood work (attention, norms, quantizers, routing, sampling): 75.1 ms/token (30%)
+- weight bytes passed to matvec kernels: 13483.9 MB total = 1685.5 MB/token
+- effective matvec weight-read bandwidth: 1685.5 MB / 0.1753 s = 9.6 GB/s
+
+`tools/q4_bw_check.c` on the same host measured memcpy (copy bytes, so
+read+write traffic is 2x): 1 thread 2.64 GB/s, 4 threads 5.31 GB/s, 8 threads
+7.00 GB/s. At 1 thread matvec traffic is 2.54 GB/s and at 8 threads it is
+9.6 GB/s, so the matvec path is memory-bandwidth dominated. Using the 8-thread
+copy benchmark as a rough load ceiling (about 14 GB/s of memory traffic), the
+8-thread token splits roughly as:
+
+| Part | ms/token | Share |
+|---|---:|---:|
+| Weight load (estimated from memory bandwidth) | ~120 | ~48% |
+| Matvec SIMD compute (remainder of matvec time) | ~55 | ~22% |
+| Non-matvec Blood compute | ~75 | ~30% |
+
+With the explicit expert cache on (1024 entries), add about 25 ms/token of
+single-threaded copy load; that is the whole cost of the cache, and it did not
+reduce the matvec time because the mapped weights were already in page cache.
+
+### Commits
+
+- `12ddfa1` baseline record
+- `b27e2ed` C SIMD kernels
+- `c081767` row thread pool
+- `4305cf2` expert cache/pager
