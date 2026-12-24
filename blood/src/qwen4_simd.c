@@ -1277,9 +1277,12 @@ void q4_expert_cache_report(void) {
 // Decode time breakdown (nanoseconds per slot, reported when Q4_PROFILE=1).
 // ---------------------------------------------------------------------------
 #define Q4_PROF_SLOTS 20
+extern uint64_t q4_kv_prof_bytes(void);
+extern void q4_kv_prof_reset_bytes(void);
 static uint64_t g_q4_prof_ns[Q4_PROF_SLOTS];
 void q4_prof_reset(void) {
     memset(g_q4_prof_ns, 0, sizeof g_q4_prof_ns);
+    q4_kv_prof_reset_bytes();
 }
 void q4_prof_add(uint64_t slot, uint64_t ns) {
     if (slot < Q4_PROF_SLOTS) g_q4_prof_ns[slot] += ns;
@@ -1317,4 +1320,10 @@ void q4_prof_report(uint64_t tokens) {
             (double)g_q4_prof_ns[12] / 1000000.0 / tk,
             (double)g_q4_prof_ns[5] / 1000000.0 / tk,
             (double)g_q4_prof_ns[13] / 1000000.0 / tk);
+    uint64_t kvb = q4_kv_prof_bytes();
+    double kv_s = (double)g_q4_prof_ns[13] / 1000000000.0;
+    fprintf(stderr, "decode_profile KV_BYTES bytes_per_token %.0f total_bytes %llu kv_read_ms_per_token %.3f achieved_gb_s %.3f\n",
+            (double)kvb / tk, (unsigned long long)kvb,
+            (double)g_q4_prof_ns[13] / 1000000.0 / tk,
+            kv_s > 0.0 ? (double)kvb / (kv_s * 1e9) : 0.0);
 }

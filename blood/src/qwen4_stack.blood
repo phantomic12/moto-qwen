@@ -46,6 +46,7 @@ shareable extern service Q4Simd {
     fn q4_kv_cache_store(is_v: u64, slot: u64, kvh: u64, pos: u64, src: [f32], off: u64, n: u64) = "q4_kv_cache_store";
     fn q4_kv_cache_dot_k(slot: u64, kvh: u64, pos: u64, q: [f32], off: u64, n: u64) -> f32 = "q4_kv_cache_dot_k";
     fn q4_kv_cache_axpy_v(slot: u64, kvh: u64, pos: u64, p: f32, mut acc: [f32], off: u64, n: u64) = "q4_kv_cache_axpy_v";
+    fn q4_kv_attn_full(slot: u64, npos: u64, qn: [f32], gate: [f32], mut gated: [f32]) = "q4_kv_attn_full";
 }
 
 const EPS: f32 = 0.000001f32
@@ -673,6 +674,9 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
     let attn_pre: [f32; 4096] = [0.0f32; 4096]
     let denom: [f32; 16] = [0.0f32; 16]
     let scores: [f32; 4096u64] = [0.0f32; 4096u64]
+    if q4kv && !dump {
+        Q4Simd.q4_kv_attn_full(slot, pos + 1u64, qn, gate, mut gated)
+    } else {
     for h in 0..16u64 {
         let kvh: u64 = h / 8u64
         let mx: f32 = -1e30f32
@@ -720,6 +724,7 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
         Q4Simd.q4_prof_add(10u64, t_s1 - t_s0)
         Q4Simd.q4_prof_add(11u64, t_s2 - t_s1)
         Q4Simd.q4_prof_add(12u64, t_s3 - t_s2)
+    }
     }
     let t_f2: u64 = std.perf.now_ns()
     let qd1: [f32; 16] = [0.0f32; 16]

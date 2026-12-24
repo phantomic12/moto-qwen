@@ -298,3 +298,76 @@ per-token cost of new prompt prefill and generated decode tokens, with decode
 at 457 ms/token now the larger per-token item. Full 8k q4_0 and ceiling
 numbers are unknown until measured on the phone after the sweep.
 
+## Packed q4_0 KV attention streaming (2026-12-24)
+
+Byte counters in `q4_kv.c` (`KV_BYTES` profile line) measured the decode read:
+
+- Unique packed KV at 8004 positions (10 full-attention layers, K+V, 2 KV
+  heads, 18 bytes per 32 values): **46,103,040 bytes (43.97 MiB)**, 5,760
+  bytes per position.
+- Old path read **368,824,320 bytes per step (351.6 MiB)**, exactly 8.00x the
+  cache. Eight query heads share each KV head, and each head ran its own
+  `q4_kv_cache_dot_k` / `axpy_v` loop over the same packed rows.
+- At 108 context (7-step average, 112 positions): 5,160,960 bytes read per
+  step against 645,120 unique bytes, also 8x.
+
+New path: `q4_kv_attn_full` in `q4_kv.c` (NEON), called by `run_full_attn`
+for q4_0 decode when not dumping. For each KV head, pass 1 dequantises each
+K row once into one 256-float stack buffer and does the dot for the 8 query
+heads that share it; softmax; pass 2 dequantises each V row once and
+accumulates the 8 heads. There is no dequantised cache copy. Only the 8 x
+MAXSEQ float logits scratch is kept (4 MiB at 128k). The f32 path and the
+debug dump path are unchanged. `package.blood` exports the new symbol.
+
+`Q4_PROFILE` 7-step averages, ms per decode step. GB/s is bytes per step
+divided by scores+softmax+value time (old KV dot+axpy-only time 467.7 ms gave
+0.789 GB/s at 8000 before the change):
+
+| Context | Stage | Bytes/step | Scores | Softmax | Value | Attn total | Profile total | GB/s |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 108 | before | 5,160,960 | 5.75 | 0.08 | 5.59 | 11.42 | 502.4 | 0.452 |
+| 108 | after | 645,120 | 0.65 | 0.66 | 0.78 | 2.10 | 610.5 | 0.308 |
+| 8000 | before | 368,824,320 | 339.07 | 2.95 | 279.86 | 621.88 | 1652.7 | 0.593 |
+| 8000 | after | 46,103,040 | 38.75 | 6.98 | 34.55 | 80.27 | 672.4 | 0.574 |
+
+The 8k target (scores+softmax+value under 150 ms) is met at **80.3 ms** with
+single-thread NEON; no GPU offload was needed. At 8000 the whole profile step
+fell from 1652.7 ms to 672.4 ms. Non-attention parts varied between the two
+runs (MoE 502.5 -> 255.6 ms, dense 433.3 -> 235.5 ms; phone speed/thermal
+variation), so the attention delta is the reliable part. After the change the
+largest parts are MoE experts 255.6 ms and dense layers 235.5 ms; attention
+all is 121.0 ms including the 40.8 ms linear state, with scores+softmax+value
+at 80.3 ms.
+
+Quality prompt check (`tools/qwen4_agent_quality_prompt.txt`, max 300 tokens):
+q4_0 fixed gave 205 tokens (prefill 49.3 s, total 143.7 s), f32 16k gave 237
+tokens (prefill 55.3 s, total 201.2 s). Both name the same three fixes
+(`test_parse_manifest`, `test_evict_lru`, `test_prefix_reuse`) and the same
+next step (fix the manifest key first); wording differs (SequenceMatcher
+ratio 0.486). Replies are in `bench/quality_128k_q4_after.json` and
+`bench/quality_16k_f32_after.json`.
+
+### 8-turn HTTP agent session on the fixed build
+
+Restarted the normal 128k q4_0 server (`tools/qwen4-chat/start.sh`) and reran
+`bench/agent_http.py --turns 8 --max-tokens 24`. Prefix reuse held on turns
+2-8, no crash/OOM, min MemAvailable 2554 MiB, every reply was the `add` tool
+call. Results: `bench/agent_128k_fixed.csv` / `_fixed.json`.
+
+| Turn | Added | Prompt tok | Reused | New | Prefill s | Decode s | Total s | Min free MiB |
+|---:|---|---:|---:|---:|---:|---:|---:|---:|
+| 1 | user | 108 | 0 | 108 | 40.54 | 13.17 | 53.80 | 2766 |
+| 2 | tool | 316 | 131 | 185 | 55.37 | 13.58 | 69.18 | 2554 |
+| 3 | user | 376 | 339 | 37 | 20.08 | 16.00 | 36.34 | 2635 |
+| 4 | tool | 584 | 399 | 185 | 61.51 | 15.16 | 77.11 | 2653 |
+| 5 | user | 644 | 607 | 37 | 21.59 | 18.66 | 40.68 | 2699 |
+| 6 | tool | 852 | 667 | 185 | 65.02 | 16.79 | 82.41 | 2629 |
+| 7 | user | 912 | 875 | 37 | 22.28 | 16.84 | 39.75 | 2638 |
+| 8 | tool | 1120 | 935 | 185 | 69.58 | 15.50 | 85.87 | 2652 |
+
+Running total: **485.14 s** (prefill 355.97 s, decode 125.70 s; about 60.6 s
+per turn). Turn 8 at the end costs 85.87 s: prefill 69.58 s for 185 new tokens
+(0.376 s per new prompt token) and decode 15.50 s for 24 tokens (0.646 s per
+generated token). The slowest part of a turn at the end of this session is
+prompt prefill of the new tool tokens, not decode.
+

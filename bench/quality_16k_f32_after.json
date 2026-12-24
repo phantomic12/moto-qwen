@@ -1,0 +1,10 @@
+{
+  "kv": "f32",
+  "maxseq": "",
+  "binary": "/data/local/tmp/qwen4chat/bin/qwen4_stack_16k",
+  "prompt_tokens": 202,
+  "reply_tokens": 237,
+  "prefill_ms": 55339.38,
+  "total_ms": 201240.437,
+  "reply": "1. **Fix `test_parse_manifest`**: The manifest parser is reading `\"ver\"` instead of `\"version\"`. Check the key name in `src/cache.blood` \u2014 likely a typo or truncation in the field name.\r\n\r\n2. **Fix `test_evict_lru`**: Only 2 entries exist after insert when 3 are expected. The eviction logic is firing too early \u2014 check the capacity threshold or off-by-one in the eviction check.\r\n\r\n3. **Fix `test_prefix_reuse`**: Reuse is returning `false` when it should be `true`. The LCP (longest common prefix) calculation or the reuse condition logic is off \u2014 `lcp=120` but `cached=128` suggests the prefix match check is too strict.\r\n\r\n**Next step**: Start with step 1 (the manifest key typo) since it's the simplest fix and may unblock other tests. Then tackle the eviction logic (step 2), and finally the prefix reuse condition (step 3).\r\n\r\nWould you like me to look at the specific code in `src/cache.blood` to pinpoint the exac"
+}
