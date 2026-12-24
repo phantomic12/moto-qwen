@@ -2,9 +2,9 @@
   "label": "q4_0",
   "prompt_tokens": 202,
   "reply_tokens": 64,
-  "prefill_ms": 51243.563,
-  "total_ms": 85041.44,
-  "reply": "1. **Fix `test_parse_manifest`**: The manifest parser is reading the key as `\"ver\"` instead of `\"version\"`. Check the key-matching logic in `src/cache.blood` — likely a truncated string or typo in the key comparison.\r\n\r\n2. **Fix `test_evict_lr",
-  "ratio_vs_f32": 0.8073022312373225,
+  "prefill_ms": 51312.696,
+  "total_ms": 87966.572,
+  "reply": "**3 failures — fix in this order:**\r\n\r\n1. **`test_parse_manifest`** — Your edit changed the manifest key from `\"version\"` to `\"ver\"`. Either rename it back to `\"version\"` in `src/cache.blood`, or update the test to expect `\"ver\"`. The test is t",
+  "ratio_vs_f32": 0.03643724696356275,
   "same_as_f32": false
 }

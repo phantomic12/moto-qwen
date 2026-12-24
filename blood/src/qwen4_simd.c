@@ -50,6 +50,7 @@ static uint64_t g_q4_matvec_ns = 0;
 static uint64_t g_q4_matvec_calls = 0;
 static uint64_t g_q4_matvec_bytes = 0;
 static uint64_t g_q4_barriers = 0;
+static uint64_t g_q4_barrier_spin_ns = 0;
 static uint64_t g_q4_futex_sleeps = 0;
 static uint64_t g_q4_futex_wakes = 0;
 static inline uint64_t q4_now_ns(void);
@@ -155,7 +156,9 @@ static void q4_parallel_rows_min(q4_row_fn fn, void *ctx, uint64_t rows, uint64_
             }
             uint64_t b = rows / (uint64_t)nt;
             for (uint64_t r = 0; r < b; ++r) fn(ctx, r);
+            uint64_t t_spin0 = q4_now_ns();
             while (__atomic_load_n(&g_q4_pool.done, __ATOMIC_ACQUIRE) < nt - 1) q4_cpu_relax();
+            g_q4_barrier_spin_ns += q4_now_ns() - t_spin0;
             g_q4_barriers++;
             g_q4_matvec_ns += q4_now_ns() - t_start;
             g_q4_matvec_calls++;
@@ -1325,6 +1328,11 @@ void q4_expert_cache_report(void) {
 // ---------------------------------------------------------------------------
 // Decode time breakdown (nanoseconds per slot, reported when Q4_PROFILE=1).
 // ---------------------------------------------------------------------------
+uint64_t q4_pool_ns(void) { return g_q4_matvec_ns; }
+uint64_t q4_pool_spin_ns(void) { return g_q4_barrier_spin_ns; }
+uint64_t q4_pool_barriers(void) { return g_q4_barriers; }
+uint64_t q4_pool_calls(void) { return g_q4_matvec_calls; }
+
 #define Q4_PROF_SLOTS 20
 extern uint64_t q4_kv_prof_bytes(void);
 extern void q4_kv_prof_reset_bytes(void);

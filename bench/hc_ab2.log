@@ -1,0 +1,30 @@
+C:\Users\Yoav\AppData\Local\Temp\qwen4_stack_128k.prof: 1 file pushed, 0 skipped. 23.4 MB/s (718208 bytes in 0.029s)
+done before 1
+{"prompt_tokens": 1008, "tokens": 1, "prefill_ms": 143897.1, "first_token_ms": 144617.695, "ms": 144621.564}
+prefill_phase: start=0 B=1008 tot_ms=143798.784 emb_ms=47 ple_ms=3145 hc_ms=33235 attn_recr_ms=28792 attn_full_ms=14602 ffn_ms=63524 head_ms=392
+prefill_phase: start=0 B=1008 tot_ms=143798.784 emb_ms=47 ple_ms=3145 hc_ms=33235 attn_recr_ms=28792 attn_full_ms=14602 ffn_ms=63524 head_ms=392
+C:\Users\Yoav\AppData\Local\Temp\qwen4_stack_128k.hcpar: 1 file pushed, 0 skipped. 22.4 MB/s (717664 bytes in 0.030s)
+done after 1
+{"prompt_tokens": 1008, "tokens": 1, "prefill_ms": 140468.205, "first_token_ms": 141195.62, "ms": 141196.237}
+prefill_phase: start=0 B=1008 tot_ms=140374.065 emb_ms=37 ple_ms=3213 hc_ms=30066 attn_recr_ms=28924 attn_full_ms=14737 ffn_ms=63018 head_ms=314
+prefill_phase: start=0 B=1008 tot_ms=140374.065 emb_ms=37 ple_ms=3213 hc_ms=30066 attn_recr_ms=28924 attn_full_ms=14737 ffn_ms=63018 head_ms=314
+C:\Users\Yoav\AppData\Local\Temp\qwen4_stack_128k.prof: 1 file pushed, 0 skipped. 29.3 MB/s (718208 bytes in 0.023s)
+done before 2
+{"prompt_tokens": 1008, "tokens": 1, "prefill_ms": 155977.889, "first_token_ms": 156705.46, "ms": 156706.124}
+prefill_phase: start=0 B=1008 tot_ms=155848.065 emb_ms=42 ple_ms=3149 hc_ms=36648 attn_recr_ms=31085 attn_full_ms=15996 ffn_ms=68311 head_ms=547
+prefill_phase: start=0 B=1008 tot_ms=155848.065 emb_ms=42 ple_ms=3149 hc_ms=36648 attn_recr_ms=31085 attn_full_ms=15996 ffn_ms=68311 head_ms=547
+C:\Users\Yoav\AppData\Local\Temp\qwen4_stack_128k.hcpar: 1 file pushed, 0 skipped. 42.7 MB/s (717664 bytes in 0.016s)
+done after 2
+{"prompt_tokens": 1008, "tokens": 1, "prefill_ms": 162774.415, "first_token_ms": 163653.626, "ms": 163654.426}
+prefill_phase: start=0 B=1008 tot_ms=162649.531 emb_ms=48 ple_ms=3261 hc_ms=37378 attn_recr_ms=33954 attn_full_ms=17413 ffn_ms=70166 head_ms=345
+prefill_phase: start=0 B=1008 tot_ms=162649.531 emb_ms=48 ple_ms=3261 hc_ms=37378 attn_recr_ms=33954 attn_full_ms=17413 ffn_ms=70166 head_ms=345
+C:\Users\Yoav\AppData\Local\Temp\qwen4_stack_128k.prof: 1 file pushed, 0 skipped. 27.4 MB/s (718208 bytes in 0.025s)
+done before 3
+{"prompt_tokens": 1008, "tokens": 1, "prefill_ms": 167293.345, "first_token_ms": 168172.981, "ms": 168173.734}
+prefill_phase: start=0 B=1008 tot_ms=167181.586 emb_ms=43 ple_ms=3351 hc_ms=40689 attn_recr_ms=33962 attn_full_ms=17321 ffn_ms=71246 head_ms=496
+prefill_phase: start=0 B=1008 tot_ms=167181.586 emb_ms=43 ple_ms=3351 hc_ms=40689 attn_recr_ms=33962 attn_full_ms=17321 ffn_ms=71246 head_ms=496
+C:\Users\Yoav\AppData\Local\Temp\qwen4_stack_128k.hcpar: 1 file pushed, 0 skipped. 26.0 MB/s (717664 bytes in 0.026s)
+done after 3
+{"prompt_tokens": 1008, "tokens": 1, "prefill_ms": 163931.29, "first_token_ms": 164817.094, "ms": 164817.75}
+prefill_phase: start=0 B=1008 tot_ms=163803.792 emb_ms=47 ple_ms=3416 hc_ms=37336 attn_recr_ms=34232 attn_full_ms=17327 ffn_ms=70831 head_ms=530
+prefill_phase: start=0 B=1008 tot_ms=163803.792 emb_ms=47 ple_ms=3416 hc_ms=37336 attn_recr_ms=34232 attn_full_ms=17327 ffn_ms=70831 head_ms=530

@@ -196,6 +196,8 @@ uint64_t q4_gpu_cache_evictions(void) { return g_gpu.wcache_evictions; }
 uint64_t q4_gpu_gemm_total(void) { return g_gemm_total; }
 uint64_t q4_gpu_gemm_gpu_count(void) { return g_gemm_gpu; }
 uint64_t q4_gpu_gemm_cpu_count(void) { return g_gemm_cpu; }
+uint64_t q4_gpu_prof_ns(void) { return (uint64_t)g_gpu.gpu_ns; }
+uint64_t q4_gpu_prof_bytes(void) { return g_gpu.traffic_bytes; }
 
 static long gpu_memavail_kb(void);
 

@@ -59,10 +59,23 @@ shareable extern service Q4Simd {
     fn q4_kv_attn_full(slot: u64, npos: u64, qn: [f32], gate: [f32], mut gated: [f32]) = "q4_kv_attn_full";
     fn q4_prefill_recr_layer(B: u64, slot: u64, qa: [f32], baa: [f32], w: [u8], dt_w: u64, a_w: u64, conv_w: u64, norm_w: u64, mut states: [f32], mut conv_hist: [f32], mut final_all: [f32]) = "q4_prefill_recr_layer";
     fn q4_prefill_hc_norm(B: u64, hc: [f32], w: [u8], norm_w: u64, mut norm_batch: [f32], mut hcnorm_batch: [f32]) = "q4_prefill_hc_norm";
+    fn q4_prefill_hc_lo(B: u64, lo: [f32], mut inject: [f32], mut lo_batch: [f32]) = "q4_prefill_hc_lo";
     fn q4_prefill_hc_gate(B: u64, hnb: [f32], ga: [f32], mut mixed: [f32]) = "q4_prefill_hc_gate";
     fn q4_prefill_hc_combine(B: u64, mut hc: [f32], lin: [f32], inject: [f32]) = "q4_prefill_hc_combine";
     fn q4_prefill_moe_layer(B: u64, il: u64, w: [u8], w_ginp: u64, w_sginp: u64, w_gate: u64, w_up: u64, w_down: u64, x: [f32], shx: [f32], mut out: [f32]) = "q4_prefill_moe_layer";
     fn q4_moe_pref_stats_reset() = "q4_moe_pref_stats_reset";
+    fn q4_pref_prof_reset() = "q4_pref_prof_reset";
+    fn q4_pref_hc_norm_ns() -> u64 = "q4_pref_hc_norm_ns";
+    fn q4_pref_hc_gate_ns() -> u64 = "q4_pref_hc_gate_ns";
+    fn q4_pref_hc_comb_ns() -> u64 = "q4_pref_hc_comb_ns";
+    fn q4_pref_recr_ns() -> u64 = "q4_pref_recr_ns";
+    fn q4_pref_full_attn_ns() -> u64 = "q4_pref_full_attn_ns";
+    fn q4_pool_ns() -> u64 = "q4_pool_ns";
+    fn q4_pool_spin_ns() -> u64 = "q4_pool_spin_ns";
+    fn q4_pool_barriers() -> u64 = "q4_pool_barriers";
+    fn q4_gpu_prof_ns() -> u64 = "q4_gpu_prof_ns";
+    fn q4_gpu_prof_bytes() -> u64 = "q4_gpu_prof_bytes";
+    fn q4_kv_prof_bytes() -> u64 = "q4_kv_prof_bytes";
     fn q4_moe_pref_stats_print() = "q4_moe_pref_stats_print";
     fn q4_prefill_ppl_score(B: u64, x: [f32], w: [u8], abs_off: u64, rows: u64, cols: u64, ty: u32, targets: [u32]) -> f64 = "q4_prefill_ppl_score";
     fn q4_gpu_cache_entries() -> u64 = "q4_gpu_cache_entries";
@@ -1044,11 +1057,9 @@ fn prefill_hc_mix(m: bl.model.Model, all: [u8], il: u64, is_ffn: bool, hc_batch:
     let lo_all: Vec<f32> = Vec.filled<f32>(B * 260u64, 0.0f32)
     Q4Simd.q4_gpu_gemm_f32(all, doff, 260u64, 8192u64, dty, hnb, B, mut lo_all)
     let lo: [f32] = lo_all.view_of()
-    let lo_batch: Vec<f32> = Vec.filled<f32>(B * 256u64, 0.0f32)
-    for t in 0..B {
-        for h in 0..4u64 { inject_batch[t * 4u64 + h] = lo[t * 260u64 + 256u64 + h] * 0.25f32 }
-        for i in 0..256u64 { lo_batch[t * 256u64 + i] = bl.qwen4kern.silu(lo[t * 260u64 + i] * 0.25f32) }
-    }
+    let lo_batch: Vec<f32> = Vec.with_capacity<f32>(B * 256u64)
+    for i in 0..B * 256u64 { lo_batch.push(0.0f32) }
+    Q4Simd.q4_prefill_hc_lo(B, lo, mut inject_batch, mut lo_batch)
     let (uoff, uty) = tensor_mt(m, all, uname)
     let lob: [f32] = lo_batch.view_of()
     let gate_all: Vec<f32> = Vec.filled<f32>(B * 8192u64, 0.0f32)
@@ -1323,6 +1334,16 @@ fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u6
     let prof: bool = match std.sys.Env.var("Q4_PROFILE") { .Some(v) => v == "1", .None => false }
     let t_emb0: u64 = std.perf.now_ns()
     Q4Simd.q4_moe_pref_stats_reset()
+    Q4Simd.q4_pref_prof_reset()
+    let hc_gpu_ns: u64 = 0u64
+    let hc_gpu_b: u64 = 0u64
+    let recr_gpu_ns: u64 = 0u64
+    let recr_gpu_b: u64 = 0u64
+    let full_gpu_ns: u64 = 0u64
+    let full_gpu_b: u64 = 0u64
+    let recr_pool_ns: u64 = 0u64
+    let recr_spin_ns: u64 = 0u64
+    let recr_barriers: u64 = 0u64
     let hc_batch: Vec<f32> = Vec.filled<f32>(B * 8192u64, 0.0f32)
     for t in 0..B {
         let tok: u64 = ids[start + t]
@@ -1348,18 +1369,36 @@ fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u6
         let attn_mixed: Vec<f32> = Vec.filled<f32>(B * 2048u64, 0.0f32)
         let inject_a: Vec<f32> = Vec.filled<f32>(B * 4u64, 0.0f32)
         let hcb: [f32] = hc_batch.view_of()
+        let hgm0: u64 = Q4Simd.q4_gpu_prof_ns()
+        let hgb0: u64 = Q4Simd.q4_gpu_prof_bytes()
         prefill_hc_mix(m, all, il, false, hcb, B, mut attn_mixed, mut inject_a)
+        hc_gpu_ns += Q4Simd.q4_gpu_prof_ns() - hgm0
+        hc_gpu_b += Q4Simd.q4_gpu_prof_bytes() - hgb0
         t_hc_ns += std.perf.now_ns() - th0
         let lin_batch: Vec<f32> = Vec.filled<f32>(B * 2048u64, 0.0f32)
         let am: [f32] = attn_mixed.view_of()
         if (il % 4u64) == 3u64 {
             let ta0: u64 = std.perf.now_ns()
+            let fgm0: u64 = Q4Simd.q4_gpu_prof_ns()
+            let fgb0: u64 = Q4Simd.q4_gpu_prof_bytes()
             prefill_attn_full(m, all, il, il / 4u64, start, am, B, mut kv_k, mut kv_v, mut lin_batch)
+            full_gpu_ns += Q4Simd.q4_gpu_prof_ns() - fgm0
+            full_gpu_b += Q4Simd.q4_gpu_prof_bytes() - fgb0
             t_af_ns += std.perf.now_ns() - ta0
         } else {
             let ta0: u64 = std.perf.now_ns()
+            let rgm0: u64 = Q4Simd.q4_gpu_prof_ns()
+            let rgb0: u64 = Q4Simd.q4_gpu_prof_bytes()
+            let rpn0: u64 = Q4Simd.q4_pool_ns()
+            let rsn0: u64 = Q4Simd.q4_pool_spin_ns()
+            let rbr0: u64 = Q4Simd.q4_pool_barriers()
             let slot: u64 = il - il / 4u64
             prefill_attn_recr(m, all, il, slot, am, B, mut states, mut conv_hist, mut lin_batch)
+            recr_gpu_ns += Q4Simd.q4_gpu_prof_ns() - rgm0
+            recr_gpu_b += Q4Simd.q4_gpu_prof_bytes() - rgb0
+            recr_pool_ns += Q4Simd.q4_pool_ns() - rpn0
+            recr_spin_ns += Q4Simd.q4_pool_spin_ns() - rsn0
+            recr_barriers += Q4Simd.q4_pool_barriers() - rbr0
             t_ar_ns += std.perf.now_ns() - ta0
         }
         let th1: u64 = std.perf.now_ns()
@@ -1369,7 +1408,11 @@ fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u6
         let ffn_mixed: Vec<f32> = Vec.filled<f32>(B * 2048u64, 0.0f32)
         let inject_f: Vec<f32> = Vec.filled<f32>(B * 4u64, 0.0f32)
         let hcb2: [f32] = hc_batch.view_of()
+        let hgm1: u64 = Q4Simd.q4_gpu_prof_ns()
+        let hgb1: u64 = Q4Simd.q4_gpu_prof_bytes()
         prefill_hc_mix(m, all, il, true, hcb2, B, mut ffn_mixed, mut inject_f)
+        hc_gpu_ns += Q4Simd.q4_gpu_prof_ns() - hgm1
+        hc_gpu_b += Q4Simd.q4_gpu_prof_bytes() - hgb1
         t_hc_ns += std.perf.now_ns() - th1
         let ffn_batch: Vec<f32> = Vec.filled<f32>(B * 2048u64, 0.0f32)
         let fm: [f32] = ffn_mixed.view_of()
@@ -1440,6 +1483,21 @@ fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u6
         let ms_head: u64 = (t_head1 - t_head0) / 1000000u64
         std.sys.Stdio.eprintln("prefill_phase: start=$start B=$B tot_ms=$tot_ms emb_ms=$ms_emb ple_ms=$ms_ple hc_ms=$ms_hc attn_recr_ms=$ms_ar attn_full_ms=$ms_af ffn_ms=$ms_ffn head_ms=$ms_head")
         Q4Simd.q4_moe_pref_stats_print()
+        let d_hc_gpu: u64 = hc_gpu_ns / 1000000u64
+        let d_hc_gb: u64 = hc_gpu_b / 1048576u64
+        let d_hc_norm: u64 = Q4Simd.q4_pref_hc_norm_ns() / 1000000u64
+        let d_hc_gate: u64 = Q4Simd.q4_pref_hc_gate_ns() / 1000000u64
+        let d_hc_comb: u64 = Q4Simd.q4_pref_hc_comb_ns() / 1000000u64
+        let d_recr_gpu: u64 = recr_gpu_ns / 1000000u64
+        let d_recr_gb: u64 = recr_gpu_b / 1048576u64
+        let d_recr_layer: u64 = Q4Simd.q4_pref_recr_ns() / 1000000u64
+        let d_recr_pool: u64 = recr_pool_ns / 1000000u64
+        let d_recr_spin: u64 = recr_spin_ns / 1000000u64
+        let d_full_gpu: u64 = full_gpu_ns / 1000000u64
+        let d_full_gb: u64 = full_gpu_b / 1048576u64
+        let d_full_attn: u64 = Q4Simd.q4_pref_full_attn_ns() / 1000000u64
+        let d_kv_mb: u64 = Q4Simd.q4_kv_prof_bytes() / 1048576u64
+        std.sys.Stdio.eprintln("prefill_detail: hc_gpu_ms=$d_hc_gpu hc_gpu_mb=$d_hc_gb hc_norm_ms=$d_hc_norm hc_gate_ms=$d_hc_gate hc_comb_ms=$d_hc_comb recr_gpu_ms=$d_recr_gpu recr_gpu_mb=$d_recr_gb recr_layer_ms=$d_recr_layer recr_pool_ms=$d_recr_pool recr_spin_ms=$d_recr_spin recr_barriers=$recr_barriers full_gpu_ms=$d_full_gpu full_gpu_mb=$d_full_gb full_attn_ms=$d_full_attn kv_mb=$d_kv_mb")
     }
 }
 

@@ -535,3 +535,29 @@ Small-suffix path: `Q4_SMALL_SUFFIX=N` runs the first new token through the deco
 40-turn HTTP session (same harness, max 24 reply tokens; `bench/agent_128k_40.csv`, `.json`, `.log`): total **2,055.79 s** (~34.3 min), prefill 1,313.38 s, decode 666.56 s. Turn 40 (tool, 186 new tokens): 77.17 s total, 53.25 s prefill, 20.22 s decode, min MemAvailable 1,913 MiB. Prefix reuse held on every turn after turn 1 (39 reuse=yes, turn 1 reuse=no); min MemAvailable range 1,876-2,216 MiB.
 
 Next largest cost after routed MoE compute is HC mix: 32.2 s of the 141 s fresh 1,008-token prefill (23%), then recurrent attention 28.4 s and full attention 14.3 s.
+
+### Non-MoE prefill profiling and HC parallel CPU (2026-12-24)
+
+Profile at fresh 1,008 tokens with `Q4_PROFILE=1`, default flags (`Q4_ACCEL=gpu Q4_GPU_TB=4 Q4_GPU_LWS=64 Q4_PREFILL_BATCH=1024`, default 4 threads, release cache on; `bench/prof_hc_base1.log`). GPU bytes are the existing logical weight traffic (`weight bytes * B`); CPU bytes are measured KV/state or counted activation traffic; effective GB/s is bytes / phase wall time.
+
+| Phase | Wall ms | GPU dot ms | GPU GB moved | GPU GB/s | CPU ms | CPU bytes | CPU GB/s | Pool barriers / spin ms | Other ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| HC mix | 32,525 | 20,444 | 264.8 | 12.95 | 12,081 | ~31.4 GB | ~2.6 | 0 / 0 | 0 (in CPU ms) |
+| Recurrent attn | 28,295 | 19,935 | 548.3 | 27.51 | 8,360 | ~130 GB state+conv | ~25.7 (layer 4.94 s) | 30,240 / 1.34 | 3.42 s quant+zero |
+| Full attn | 14,591 | 7,238 | 180.2 | 24.89 | 7,353 | 2.79 GB KV read in 5.21 s (`0.54 GB/s`) | 0.54 KV | 0 / 0 | 2.15 s prep |
+
+HC detail baseline: norm 2,807 ms, gate 1,984 ms, combine 349 ms, other quant/zero/loop 6,941 ms. Recurrent detail: CPU SSM layer 4,938 ms = pool active 1,383 ms + barrier spin 1,335 ms + conv/norm 2,220 ms. HC was the largest phase. Its GPU dense BF16 gemms are 20.4 s; the single-threaded CPU elementwise work was 12.1 s, so the first change parallelizes the HC CPU work over the existing 4-thread pool (token-parallel `q4_prefill_hc_norm`, `q4_prefill_hc_lo`, `q4_prefill_hc_gate`, `q4_prefill_hc_combine`). To protect small turns, parallelism activates only when B >= 512 (`Q4_HC_PAR_MIN` default 512); smaller batches use the old serial loop. Arithmetic per token is unchanged.
+
+Interleaved fresh-1,008 A/B, 3 rounds each, before vs after, same phone (`bench/hc_ab_before_*.log`, `bench/hc_ab_after_*.log`, `bench/hc_ab2.log`):
+
+| Round | HC before s | HC after s | Recurrent before/after s | Full before/after s | Total before s | Total after s |
+|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 33.24 | 30.07 | 28.79 / 28.92 | 14.60 / 14.74 | 143.80 | 140.37 |
+| 2 | 36.65 | 37.38 | 31.09 / 33.95 | 16.00 / 17.41 | 155.85 | 162.65 (hot outlier; all phases +5-11%) |
+| 3 | 40.69 | 37.34 | 33.96 / 34.23 | 17.32 / 17.33 | 167.18 | 163.80 |
+
+Rounds 1 and 3 show HC -3.2 to -3.4 s (-8 to -10%) and total -3.4 s; round 2 followed a long hot run and all phases were slower (after was 8.6 s hotter overall). Paired total deltas: -3.42, +6.80, -3.38 s; median -3.38 s. Parallel activation quantization in `q4_gpu_gemm_f32` was also tried and rejected: it added pool barriers inside every gemm and regressed HC (30.4 s vs 29.2 s, total +0.6 s), so it is reverted.
+
+8-turn HTTP session on the final binary (`bench/agent_128k.csv`, `.json`, `bench/agent_128k_final_opt.log`): total **353.22 s** vs baseline 363.61 s; prefill **235.12 s** vs 235.31 s; decode **114.61 s** vs 124.65 s; min MemAvailable 1,874-2,314 MiB vs 1,897-2,241 MiB. Small turns (B < 512) keep the serial HC path, so the session is not regressed. Note: an earlier session run during hot phone state (load average 3.7 from an interrupted request) gave 380+ s with all phases slower; after killing the server and cooling to 39 C it returned to the numbers above.
+
+Accuracy gate on the final binary (`bench/accuracy_gate_opt.json`, `bench/accuracy_gate_opt.log`): PASS. f32 PPL 17.0320; default and q4_0 PPL 16.8218 (-1.23% vs f32, inside 1.5%). The saved 64-token reply changed wording (sequence ratio 0.036 vs f32) but stays coherent: it lists the same 3 failures with the same `test_parse_manifest`/`version` vs `ver` diagnosis. Follow-ups: profiling/retest files are in `bench/`.
