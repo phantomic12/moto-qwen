@@ -1,0 +1,6 @@
+<|im_start|>system
+Reasoning effort is set to off.<|im_end|>
+<|im_start|>user
+Please explain, in clear and simple words, why the sky appears blue during the day and red or orange near sunset. Include the main idea of light scattering, mention shorter blue wavelengths, and note what happens to longer wavelengths when the sun is low. Keep the answer under one hundred words and finish with one short example.<|im_end|>
+<|im_start|>assistant
+<think></think>

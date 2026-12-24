@@ -1989,3 +1989,48 @@ Short-prompt ratios remain the Step 10 medians (unchanged batch paths): Granite 
 - Qwen4 architecture binding in `bl.model`/engine: Qwen4 metadata/roles, engram (11.52 GB), expert tensors per layer, tokenizer paths, and shard 1/2 model loading.
 - Wire IQ1_S dispatch (`dequant_row_iq1s`, `matvec_iq1s_q8_mt`, `gemm_iq1s_16_mt`) into the real mixed-tensor forward and chunk path for prompts >8 tokens, including router/top-8, expert pager streaming and engram cache.
 - Rebuild/test the full path on host and then shared phone against llama.cpp token parity and measured prefill/decode memory.
+
+## Qwen4 parity acceptance bar and quality evidence (2026-12-24)
+
+### Acceptance bar
+For Qwen4-35B-A3B, parity between Blood and the llama.cpp reference means:
+- **Perplexity on the fixed ~2040-token text is within about 1% of llama.cpp.**
+- **Free generation at low temperature answers the same question in the same kind**, even when token ids differ on near ties.
+
+Exact 8/8 token-id equality is **not** a pass/fail target for Qwen4. Stop comparing token ids as the gate.
+
+### Chaos nudge on llama.cpp alone
+Harness: `tools/qwen4_nudge_ref.cpp` adds `eps = 1e-7` to the first element of the layer-`L` hidden for the last prompt token (`l_last-L`, index `245760`), once during prompt evaluation. Flash attention off, F32 KV, 4 threads, short 31-token prompt. Baseline logits match `noise/t1` exactly (max abs diff `0.0`; ids `17 478 220 17 283 220 19 248046`).
+
+| Layer | Old value | New value | Id flips (of 8) | Max abs logit diff |
+|---|---:|---:|---:|---:|
+| 20 | 0.000320155523 | 0.000320255524 | 0/8 | 0.238748 |
+| 30 | 0.930778742 | 0.930778861 | 0/8 | 0.235783 |
+
+These two nudges did not flip the 8 top-1 ids on this short prompt, so this check alone does not prove top-1 id fragility; it does show that a 1e-7 hidden change amplifies to a ~0.24 logit change while these particular top-1 margins absorbed it. Spot checks at layers 5 and 10 also gave 0/8 id flips (max abs logit diff up to 1.62). The reason to drop exact ids is the earlier f32/f64 evidence: logits stay close while top-1 ids diverge on near ties (for example the greedy gen7 margin is only ~0.36 logits).
+
+### Perplexity on fixed text
+Fixed text: `tools/qwen4_quality_text.txt`, exactly 2041 llama tokenizer tokens. Scoring uses 8 independent 255-token windows: input tokens 0..254, score tokens 1..255 (2040 scored tokens total). Blood is the scalar f32 `qwen4_stack_f32` on `PERPLEX`; llama reference is `qwen4_quality_ref` (flash off, F32 KV).
+
+| Window | Start token | llama.cpp PPL | Blood PPL | Blood vs llama |
+|---:|---:|---:|---:|---:|
+| 0 | 0 | 15.9122 | 16.6898 | +4.89% |
+| 1 | 255 | 7.4027 | 7.1681 | -3.17% |
+| 2 | 510 | 16.9373 | 17.4917 | +3.27% |
+| 3 | 765 | 15.7903 | 16.0957 | +1.93% |
+| 4 | 1020 | 12.6707 | 13.0169 | +2.73% |
+| 5 | 1275 | 8.1401 | 8.1894 | +0.61% |
+| 6 | 1530 | 19.6639 | 19.8934 | +1.17% |
+| 7 | 1785 | 26.4371 | 26.1013 | -1.27% |
+| **Total** | **2040 tokens** | **14.2383** | **14.4151** | **+1.24%** |
+
+Sum NLL: llama `5418.113014`, Blood `5443.278045` (+0.46% in NLL per token; PPL ratio `exp(25.165/2040)` = 1.0124). The measured difference is +1.24%, slightly above a strict 1.0% cutoff and within the stated "about 1%" bar.
+
+### Low-temperature free generation
+Same tokenized prompts, `temp = 0.2`, seed `12345` (32-bit LCG), max 64 tokens, stop on EOS/end-of-turn. Detokenized with the same llama.cpp tokenizer.
+
+- **Short (`What is 2+2?`)**: both engines returned the same 6 ids `17 10 17 283 220 19` and the same text `2+2 = 4`.
+- **Long (blue sky / sunset explanation)**: both gave the same kind of answer: sunlight has many colors; small air molecules scatter shorter blue wavelengths more, making the sky blue; near sunset the longer path scatters blue away so longer red/orange wavelengths reach the eye, then an example. Token ids diverge early (`29108 4009` match, then differ), and both stop mid-example at the 64-token cap.
+- **Third (Python sum function)**: the first 39 token ids are identical for both engines (`71093 12305 ... 52434 709 13`), giving `def sum_list(numbers): return sum(numbers)` plus the same one-sentence explanation of Python's built-in `sum()`. llama.cpp stopped there; Blood continued with an alternative implementation without `sum()` up to the 64-token cap.
+
+Conclusion: same answers in kind, no token-id gate; quality parity is the acceptance bar for Qwen4.

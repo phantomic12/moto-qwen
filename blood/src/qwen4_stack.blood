@@ -965,6 +965,26 @@ fn parse_ref_ids(path: str) -> [i32; 8] needs { std.sys.Fs } {
     out
 }
 
+fn read_u32_ids(path: str) -> Vec<u64> needs { std.sys.Fs } {
+    let b: Vec<u8> = read_bytes(path)
+    let n: u64 = b.len() / 4u64
+    let out: Vec<u64> = Vec.with_capacity<u64>(n)
+    for i in 0..n { out.push(std.bytes.load_u32_le(b.view_of(), i * 4u64).to_u64()) }
+    out
+}
+
+fn write_text(path: str, s: str) needs { std.sys.Fs } {
+    let b: Vec<u8> = Vec.with_capacity<u8>(s.len)
+    for i in 0..s.len { b.push(s.byte(i)) }
+    let _: bool = try {
+        std.sys.Fs.write_os(std.path.OsPath.from_str(path), b)?
+        true
+    } catch {
+        std.sys.IoError { .. } => false
+    }
+    ()
+}
+
 const SHORT_PROMPT: str = "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nWhat is 2+2?<|im_end|>\n<|im_start|>assistant\n<think></think>\n"
 const LONG_PROMPT: str = "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nPlease explain, in clear and simple words, why the sky appears blue during the day and red or orange near sunset. Include the main idea of light scattering, mention shorter blue wavelengths, and note what happens to longer wavelengths when the sun is low. Keep the answer under one hundred words and finish with one short example.<|im_end|>\n<|im_start|>assistant\n<think></think>\n"
 
@@ -1024,7 +1044,11 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let row_bytes: u64 = bl.model.row_bytes(bl.model.tensor_type(m, ti), bl.model.tensor_cols(m, ti))
     let t: bl.qwen4read.Tok = bl.qwen4read.build_tok(all, m)
     let prompt: str = if mode == "LONG" { LONG_PROMPT } else { SHORT_PROMPT }
-    let ids64: Vec<u64> = encode_prompt(prompt, all, m, t)
+    let ids64: Vec<u64> = if mode == "PERPLEX" || mode == "GEN" {
+        read_u32_ids(prefix)
+    } else {
+        encode_prompt(prompt, all, m, t)
+    }
     let np: u64 = ids64.len()
     let nv: u64 = 248320u64
     let states: Vec<f32> = Vec.filled<f32>(30u64 * 524288u64, 0.0f32)
@@ -1075,6 +1099,90 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         for s in 0..15u64 {
             out.push("${names[s]}: ${ad[s]} ${ad[20u64 + s]}\n")
         }
+    } else if mode == "PERPLEX" {
+        let win: u64 = std.num.parse_u64(outdir) ?? 0u64
+        let start: u64 = win * 255u64
+        if start + 255u64 >= ids64.len() {
+            std.sys.Stdio.eprintln("qwen4_stack PERPLEX: window out of range")
+            return 1u8
+        }
+        let ldummy: [f32; 80] = [0.0f32; 80]
+        let adummy: [f32; 40] = [0.0f32; 40]
+        let sum_nll: f64 = 0.0f64
+        for i in 0..255u64 {
+            let tok: u64 = ids64[start + i]
+            let c1: u64 = if i == 0u64 { eos } else { ids64[start + i - 1u64] }
+            let c2: u64 = if i < 2u64 { eos } else { ids64[start + i - 2u64] }
+            run_token(m, all, all2, ple_base, ti, row_bytes, tok, i, c1, c2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, false, prefix, "", 0u64, mut ldummy, mut adummy)
+            let lv: [f32] = logits.view_of()
+            let mx: f32 = lv[0u64]
+            for v in 1..nv { if lv[v] > mx { mx = lv[v] } }
+            let psum: f32 = 0.0f32
+            for v in 0..nv { psum += std.f32.exp(lv[v] - mx) }
+            let logz: f32 = mx + std.f32.ln(psum)
+            let target: u64 = ids64[start + i + 1u64]
+            let nll: f32 = logz - lv[target]
+            sum_nll += nll.to_f64()
+        }
+        let nll_tok: f64 = sum_nll / 255.0f64
+        let line: str = "engine blood window ${win} start ${start} count 255 sum_nll ${sum_nll} nll_per_token ${nll_tok}\n"
+        write_text(args[5], line)
+        out.push(line)
+    } else if mode == "GEN" {
+        let maxgen: u64 = decode_steps
+        let ldummy: [f32; 80] = [0.0f32; 80]
+        let adummy: [f32; 40] = [0.0f32; 40]
+        for i in 0..np {
+            let tok: u64 = ids64[i]
+            let c1: u64 = if i == 0u64 { eos } else { ids64[i - 1u64] }
+            let c2: u64 = if i < 2u64 { eos } else { ids64[i - 2u64] }
+            run_token(m, all, all2, ple_base, ti, row_bytes, tok, i, c1, c2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, false, prefix, "", 0u64, mut ldummy, mut adummy)
+        }
+        let gen: Vec<u64> = Vec.with_capacity<u64>(maxgen)
+        let rng: u64 = 12345u64
+        let step: u64 = 0u64
+        let stop: bool = false
+        while step < maxgen && !stop {
+            let mx: f32 = logits[0u64]
+            for v in 1..nv { if logits[v] > mx { mx = logits[v] } }
+            let psum: f64 = 0.0f64
+            for v in 0..nv { psum += std.f32.exp((logits[v] - mx) / 0.2f32).to_f64() }
+            rng = (rng * 1664525u64 + 1013904223u64) & 0xffffffffu64
+            let u: f64 = rng.to_f64() / 4294967296.0f64
+            let target: f64 = u * psum
+            let cum: f64 = 0.0f64
+            let chosen: u64 = nv - 1u64
+            let found: bool = false
+            for v in 0..nv {
+                if !found {
+                    cum += std.f32.exp((logits[v] - mx) / 0.2f32).to_f64()
+                    if cum >= target { chosen = v; found = true }
+                }
+            }
+            if chosen == 248044u64 || chosen == 248046u64 {
+                stop = true
+            } else {
+                gen.push(chosen)
+                if step + 1u64 < maxgen {
+                    let c1: u64 = if step == 0u64 { ids64[np - 1u64] } else { gen[step - 1u64] }
+                    let c2: u64 = if step == 0u64 {
+                        if np >= 2u64 { ids64[np - 2u64] } else { eos }
+                    } else if step == 1u64 {
+                        ids64[np - 1u64]
+                    } else {
+                        gen[step - 2u64]
+                    }
+                    run_token(m, all, all2, ple_base, ti, row_bytes, chosen, np + step, c1, c2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, false, prefix, "", 0u64, mut ldummy, mut adummy)
+                }
+                step += 1u64
+            }
+        }
+        let ids_text: str = ""
+        for k in 0..gen.len() { ids_text.push("${gen[k]}\n") }
+        write_text(outdir, ids_text)
+        out.push("gen_ids:")
+        for k in 0..gen.len() { out.push(" ${gen[k]}") }
+        out.push("\n")
     } else {
     out.push("mode: $mode prompt_tokens: $np\n")
     // compare tokenization against llama.cpp reference tokens

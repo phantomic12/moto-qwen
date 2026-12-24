@@ -1,0 +1,104 @@
+# Blood as an experimental inference engine language for moto-qwen
+
+Research date: 2026-12-23. Scope: web and repository study only. No phone was
+touched, no code was built, and nothing in `rescue/`, `bench/`, `tests/`,
+`patches/` or `app/` was changed.
+
+Target for any engine here: Qwen4-35B-A3B (UD-IQ1_S, 21.27 GB, experts paged
+from UFS, quantized and paged KV) on the Motorola Edge+ 2023 (`rtwo`, Snapdragon
+8 Gen 2, ~7.13 GiB RAM, Android 16), plus a Fedora x86-64 host. The baseline to
+beat is the existing llama.cpp pager: **6.0 tokens/s** decode with a 2.5 GB
+expert cache and **10.7 tokens/s** CPU-only ceiling (`docs/qwen4-35b-phone.md`
+section 11.6).
+
+## 0. Status change: the compiler is public now
+
+The task started from "compiler and docs not released yet; site says next
+week". That is out of date as of 2026-12-23:
+
+- Release **v0.0.19** was published 2026-12-22 (first public pre-alpha).
+  Archives: Linux x86-64 (`x86-64-v3`), Linux arm64 (generic), macOS arm64.
+  Windows x86-64 is experimental and **not in this release**.
+  <https://github.com/anomalyco/blood/releases/tag/v0.0.19>
+- The `dev` branch of <https://github.com/anomalyco/blood> now holds the
+  compiler, `std`, `pkg`, guides (`docs/guide/*.md`), targets
+  (`docs/targets.md`), defaults (`docs/blood-defaults.md`) and agent skill
+  (`skills/blood/SKILL.md`).
+- The website still says "compiler and docs arrive next week" on some pages,
+  but that text is stale. The repo README on `dev` has the install path and
+  the v0.0.19 syntax.
+
+So the "unknown until the compiler drops" list can be cut down a lot. The
+questions left are mostly about behavior on our phone, code generation quality,
+and missing low-level APIs (sections 4 and 6).
+
+## 1. What Blood is, from the sources
+
+Verified from the repo, release notes, guides and source (MIT license, Anomaly,
+the OpenCode team):
+
+- **Safe systems language, native and wasm.** Compiles through LLVM to native
+  binaries. No garbage collector, no hidden reference counts, no lifetime
+  annotation syntax (`'a`). User code and external packages have no `unsafe`
+  blocks. Low-level memory operations live behind `std.Unsafe`, which only
+  `std`, the compiler, and local packages that declare `ffi` may hold.
+- **Ownership and value semantics.** Parameters borrow by default; `mut x: T`
+  is an exclusive borrow and `move x: T` transfers ownership; both are marked
+  at the call site. `Vec<T>`/`Box<T>`/`str` use zero-RC 24-byte headers
+  (`str` inlines up to 23 bytes). `linear` types (file descriptors, `Task`,
+  `Channel`, `Shared`, `ReadMap`) must be consumed exactly once, using `defer`
+  / `errdefer`. The compiler tracks where each read-only `view` comes from.
+- **Typed effects and capabilities.** `fn f() -> U needs { S } fails { E }`.
+  Services such as `std.sys.Fs`, `std.sys.Net`, `std.sys.Clock`,
+  `std.tasks.Tasks`, `std.mem.Arena`, and `std.os.Libc` are resolved at compile
+  time. Roots and tests use `provide { Layer }` to bind a live or in-memory
+  layer (`std.sys.MemFs`, `std.tasks.Tasks.Deterministic`,
+  `http.Call.Loopback`). Tests can replace the filesystem, clock, network and
+  task scheduler without mocks.
+- **Structured concurrency.** `scope`, `fork`, `all`, `race`, `with_timeout`;
+  `PoolTasks` runs on OS threads and `Tasks.width()` reports parallelism;
+  `par_map`, `par_for`, `par_for_chunks_mut`; `std.sync.Mutex`, `Atomic`,
+  `Shared`, `Channel`, `WaitFlag`. Workers can reach shareable services and
+  state; most `std.sys` I/O lends its worker slot to blocked threads, but most
+  `std.os` and C calls do not.
+- **Refinement types and contracts.** `type Percent = u64 where self <= 100`
+  traps on violation (`Percent.check` returns `Option`); `requires` and
+  `ensures` are `requires_violation` / `ensures_violation` runtime checks.
+  The site says "refinement types prove bounds at compile time" and "removes
+  bounds and overflow checks it can prove redundant"; the compiler can prove
+  some checks redundant (`blood profile --prove` counts checks left before
+  LLVM), but **the security policy says contracts are checked at runtime and
+  are not proofs**. No SMT theorem proving is documented.
+- **SIMD.** `std.simd` gives portable lane types (`i8x16/32/64`, `u8x16/32/64`,
+  `i16x*`, `i32x*`, `f16x*`, `f32x2/4/8`, `f64x*`), unaligned
+  `load`/`store` (bounds-checked, traps `bounds_check`), element-aligned
+  `load_slice`/`store_slice`, `swizzle`, `sdot`/`udot`/`usdot` (dot product),
+  `bitmask`, `fma`, `reduce_add`, `popcount`, `compress`, and min/max/select.
+  Intrinsic bodies use `@intrinsic(...)`, which is not an app-level escape
+  hatch; there is no documented inline assembly.
+- **Toolchain and targets.** `blood check`, `test`, `build`, `run`, `bench`,
+  `profile`, `lint`, `pkg`, `lsp`. Needs Clang 16+ and glibc 2.27+. Targets
+  include `linux-x64` (x86-64-v3 AVX2), `linux-arm64` (armv8.2-a with dot
+  product and LSE atomics), **`android-arm64`** (aarch64-linux-android28+
+  cross-compile, NDK needed, no staticlib), `wasm32`, and Apple arm64 slices.
+  `BLOOD_CPU=generic` drops optional CPU features.
+- **Batteries included.** First-party `std` and `pkg` include `pkg/gguf`
+  (pure-Blood GGUF v2/v3 header, KV and tensor-table reader/validator, zero
+  allocations for `inspect`, zero FFI), `pkg/blas` (f32/f64 BLAS with a
+  `cblas` FFI provider), `pkg/http`, JSON, compression, SQL, regex, and more.
+- **STD store / incremental compiler.** Definitions live in `.blood/store`;
+  `blood check` and `blood test` reuse unchanged results. The repo is about
+  3.67 million lines of Blood (5,768 `.blood` files on dev, 2026-12-22).
+- **Warnings from the project itself.** Early pre-alpha, no backward
+  compatibility before 1.0; the ownership checker "still accepts some unsafe
+  programs"; crypto/TLS unaudited; `Map`/`Set` are unseeded (use
+  `std.SecureMap` for untrusted keys); Windows support is experimental; known
+  bug in `f(p, g(mut p))` argument evaluation; prebuilt archives come from
+  private CI and are not byte-reproducible.
+
+### Known facts vs marketing claims
+
+| Claim | What the sources show |
+|---|---|
+| "Zero unsafe" | True for user code and downloaded packages. Local packages with `ffi: Ffi` may hold `std.Unsafe`; any C library with `allow_ffi` runs with full process privileges and is not sandboxed. |
+| "Faster than ripgrep / fd / jq / awk" | Self-reported on one machine (M5 Max, warm cache, short runs of 4-125 ms), checked against one rival version, output compared after sorting. Independent tests (Sulat, 2026-12-23) found some wins, some ties (jq grouping 1.2x vs claimed 3.9x), and noted most gains came from redesign. Benchmark timings are very short, and Anomaly's own benchmark repo tags its v0.0.17
