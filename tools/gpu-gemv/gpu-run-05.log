@@ -1,0 +1,207 @@
+Wed Dec 23 23:43:58 EST 2026
+[info] gguf=/data/local/tmp/qwen4/models/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf size=9752076384 threads=4 cache=0
+[info] loadavg=0.79 0.69 0.92 2/3306 21961
+[device] name=QUALCOMM Adreno(TM)
+[device] version=OpenCL 3.0 Adreno(TM) 740
+[device] global_mem=3829585920 max_alloc=957396480
+[device] unified=1
+[build] cfg=base toks=1 build_ms=120.6
+[tune] matvec_q4k_ssm_out cfg=base lws=0 ms=2.0809 GMAC/s=4.03
+[tune] matvec_q4k_ssm_out cfg=base lws=64 ms=1.1594 GMAC/s=7.24
+[tune] matvec_q4k_ssm_out cfg=base lws=128 ms=1.1733 GMAC/s=7.15
+[tune-pick] matvec_q4k_ssm_out cfg=base lws=64 ms=1.1594
+[tune] batch_q4k_128 cfg=base lws=0 ms=198.5075 GMAC/s=16.23
+[tune] batch_q4k_128 cfg=base lws=64 ms=208.8399 GMAC/s=15.42
+[tune] batch_q4k_128 cfg=base lws=128 ms=196.0947 GMAC/s=16.43
+[tune-pick] batch_q4k_128 cfg=base lws=128 ms=196.0947
+[tune] batch_q4k_512 cfg=base lws=0 ms=895.4409 GMAC/s=14.39
+[tune] batch_q4k_512 cfg=base lws=64 ms=921.3176 GMAC/s=13.99
+[tune] batch_q4k_512 cfg=base lws=128 ms=915.7807 GMAC/s=14.07
+[tune-pick] batch_q4k_512 cfg=base lws=0 ms=895.4409
+[tune-final] matvec: base lws=64 | batch128: base lws=128 | batch512: base lws=0
+[dispatch] noop sync_us=842.97 pipe_us=113.43 (100 launches, one finish)
+[device] kernel HAVE_DOT4=1
+
+[section] copy cost (clEnqueueWriteBuffer to a CL buffer)
+[copy Q4_K output_head first_32MB] bytes=33554432 write_ms=2.620 GB/s=12.81
+[copy Q4_K attn_qkv_gate(blk0)] bytes=14155776 write_ms=0.945 GB/s=14.97
+[copy Q4_K ssm_out(blk0)] bytes=4718592 write_ms=0.275 GB/s=17.13
+[copy Q5_K attn_q(blk11)] bytes=11534336 write_ms=0.727 GB/s=15.88
+[copy Q5_K ffn_gate_shexp(blk0)] bytes=720896 write_ms=0.028 GB/s=25.82
+[copy Q5_K ffn_down_shexp(blk0)] bytes=720896 write_ms=0.029 GB/s=24.72
+[copy Q8_0 hc_attn_down_inject(blk0)] bytes=2263040 write_ms=0.097 GB/s=23.30
+[copy Q8_0 ssm_beta_alpha(blk0)] bytes=139264 write_ms=0.005 GB/s=28.44
+[copy BF16 indexer.q_proj(blk11)] bytes=2097152 write_ms=0.096 GB/s=21.92
+[copy BF16 indexer.k_proj(blk11)] bytes=524288 write_ms=0.021 GB/s=24.92
+
+[section] dmabuf / ION zero-copy attempt
+[dmabuf] open /dev/dma_heap/system failed errno=13 (Permission denied)
+[dmabuf] open /dev/dma_heap/qcom,system failed errno=13 (Permission denied)
+[dmabuf] result: unavailable from adb shell
+
+[section] dense matvec B=1 (decode shapes)
+
+[case] Q4_K output_head type=Q4_K rows=248320 cols=2048 B=1 weight_bytes=286064640
+[cpu] threads=4 B=1 ms=33.0095 GB/s=8.67 GMAC/s=15.41
+[check token0] maxabs=8.94069672e-08 rms_rel=2.24588558e-07 PASS
+[gpu] cfg=base lws=64 path=use_host_ptr ms=23.2056 eff_weight_GB/s=12.33 GMAC/s=21.92 pipe_ms=22.6505 pipe_GMAC/s=22.45 verify=PASS
+[cmp] cpu_ms=33.0095 gpu_ms=23.2056 speedup=1.42x GPU_FASTER
+
+[case] Q4_K attn_qkv_gate(blk0) type=Q4_K rows=12288 cols=2048 B=1 weight_bytes=14155776
+[cpu] threads=4 B=1 ms=2.7469 GB/s=5.15 GMAC/s=9.16
+[check token0] maxabs=1.49011612e-07 rms_rel=2.48765545e-07 PASS
+[gpu] cfg=base lws=64 path=use_host_ptr ms=1.9359 eff_weight_GB/s=7.31 GMAC/s=13.00 pipe_ms=1.3750 pipe_GMAC/s=18.30 verify=PASS
+[cmp] cpu_ms=2.7469 gpu_ms=1.9359 speedup=1.42x GPU_FASTER
+
+[case] Q4_K ssm_out(blk0) type=Q4_K rows=4096 cols=2048 B=1 weight_bytes=4718592
+[cpu] threads=4 B=1 ms=0.9423 GB/s=5.01 GMAC/s=8.90
+[check token0] maxabs=1.1920929e-07 rms_rel=2.3775063e-07 PASS
+[gpu] cfg=base lws=64 path=use_host_ptr ms=1.1042 eff_weight_GB/s=4.27 GMAC/s=7.60 pipe_ms=0.5801 pipe_GMAC/s=14.46 verify=PASS
+[cmp] cpu_ms=0.9423 gpu_ms=1.1042 speedup=0.85x CPU_FASTER
+
+[case] Q5_K attn_q(blk11) type=Q5_K rows=8192 cols=2048 B=1 weight_bytes=11534336
+[cpu] threads=4 B=1 ms=1.4165 GB/s=8.14 GMAC/s=11.84
+[check token0] maxabs=8.94069672e-08 rms_rel=1.74075647e-07 PASS
+[gpu] cfg=base lws=64 path=use_host_ptr ms=2.3796 eff_weight_GB/s=4.85 GMAC/s=7.05 pipe_ms=2.0096 pipe_GMAC/s=8.35 verify=PASS
+[cmp] cpu_ms=1.4165 gpu_ms=2.3796 speedup=0.60x CPU_FASTER
+
+[case] Q5_K ffn_gate_shexp(blk0) type=Q5_K rows=512 cols=2048 B=1 weight_bytes=720896
+[cpu] threads=4 B=1 ms=0.8396 GB/s=0.86 GMAC/s=1.25
+[check token0] maxabs=4.47034836e-08 rms_rel=2.04272309e-07 PASS
+[gpu] cfg=base lws=64 path=use_host_ptr ms=0.8811 eff_weight_GB/s=0.82 GMAC/s=1.19 pipe_ms=0.2667 pipe_GMAC/s=3.93 verify=PASS
+[cmp] cpu_ms=0.8396 gpu_ms=0.8811 speedup=0.95x CPU_FASTER
+
+[case] Q5_K ffn_down_shexp(blk0) type=Q5_K rows=2048 cols=512 B=1 weight_bytes=720896
+[cpu] threads=4 B=1 ms=0.4888 GB/s=1.47 GMAC/s=2.15
+[check token0] maxabs=5.77419996e-08 rms_rel=2.11880152e-07 PASS
+[gpu] cfg=base lws=64 path=use_host_ptr ms=0.3459 eff_weight_GB/s=2.08 GMAC/s=3.03 pipe_ms=0.1580 pipe_GMAC/s=6.64 verify=PASS
+[cmp] cpu_ms=0.4888 gpu_ms=0.3459 speedup=1.41x GPU_FASTER
+
+[case] Q8_0 hc_attn_down_inject(blk0) type=Q8_0 rows=260 cols=8192 B=1 weight_bytes=2263040
+[cpu] threads=4 B=1 ms=0.6893 GB/s=3.28 GMAC/s=3.09
+[check token0] maxabs=2.38418579e-07 rms_rel=2.57197569e-07 PASS
+[gpu] cfg=base lws=64 path=use_host_ptr ms=2.2818 eff_weight_GB/s=0.99 GMAC/s=0.93 pipe_ms=2.1891 pipe_GMAC/s=0.97 verify=PASS
+[cmp] cpu_ms=0.6893 gpu_ms=2.2818 speedup=0.30x CPU_FASTER
+
+[case] Q8_0 ssm_beta_alpha(blk0) type=Q8_0 rows=64 cols=2048 B=1 weight_bytes=139264
+[cpu] threads=4 B=1 ms=0.3605 GB/s=0.39 GMAC/s=0.36
+[check token0] maxabs=1.49011612e-08 rms_rel=1.15757315e-07 PASS
+[gpu] cfg=base lws=64 path=use_host_ptr ms=1.2850 eff_weight_GB/s=0.11 GMAC/s=0.10 pipe_ms=0.4550 pipe_GMAC/s=0.29 verify=PASS
+[cmp] cpu_ms=0.3605 gpu_ms=1.2850 speedup=0.28x CPU_FASTER
+
+[case] BF16 indexer.q_proj(blk11) type=BF16 rows=512 cols=2048 B=1 weight_bytes=2097152
+[cpu] threads=4 B=1 ms=0.5984 GB/s=3.50 GMAC/s=1.75
+[check token0] maxabs=1.49011612e-07 rms_rel=3.09487784e-07 PASS
+[gpu] cfg=base lws=64 path=use_host_ptr ms=0.9432 eff_weight_GB/s=2.22 GMAC/s=1.11 pipe_ms=0.6702 pipe_GMAC/s=1.56 verify=PASS
+[cmp] cpu_ms=0.5984 gpu_ms=0.9432 speedup=0.63x CPU_FASTER
+
+[case] BF16 indexer.k_proj(blk11) type=BF16 rows=128 cols=2048 B=1 weight_bytes=524288
+[cpu] threads=4 B=1 ms=0.1094 GB/s=4.79 GMAC/s=2.40
+[check token0] maxabs=7.82310963e-08 rms_rel=2.80046219e-07 PASS
+[gpu] cfg=base lws=64 path=use_host_ptr ms=1.1240 eff_weight_GB/s=0.47 GMAC/s=0.23 pipe_ms=0.5887 pipe_GMAC/s=0.45 verify=PASS
+[cmp] cpu_ms=0.1094 gpu_ms=1.1240 speedup=0.10x CPU_FASTER
+
+[section] dense batched matmul B=128 (prefill shapes)
+
+[case] Q4_K attn_qkv_gate(blk0) type=Q4_K rows=12288 cols=2048 B=128 weight_bytes=14155776
+[cpu] threads=4 B=1 ms=2.7469 GB/s=5.15 GMAC/s=9.16  (B=128 loop ms=351.61 GMAC/s=9.16)
+[check token0] maxabs=1.49011612e-07 rms_rel=2.48765545e-07 PASS
+[check tokenN] maxabs=1.1920929e-07 rms_rel=3.51334942e-07 PASS
+[gpu] cfg=base lws=128 path=use_host_ptr ms=198.3707 eff_weight_GB/s=0.07 GMAC/s=16.24 pipe_ms=195.7800 pipe_GMAC/s=16.45 verify=PASS
+[cmp] cpu_ms=351.6067 gpu_ms=198.3707 speedup=1.77x GPU_FASTER
+
+[case] Q4_K ssm_out(blk0) type=Q4_K rows=4096 cols=2048 B=128 weight_bytes=4718592
+[cpu] threads=4 B=1 ms=0.9423 GB/s=5.01 GMAC/s=8.90  (B=128 loop ms=120.61 GMAC/s=8.90)
+[check token0] maxabs=1.1920929e-07 rms_rel=2.3775063e-07 PASS
+[check tokenN] maxabs=1.33179128e-07 rms_rel=3.75676246e-07 PASS
+[gpu] cfg=base lws=128 path=use_host_ptr ms=67.3970 eff_weight_GB/s=0.07 GMAC/s=15.93 pipe_ms=65.4487 pipe_GMAC/s=16.41 verify=PASS
+[cmp] cpu_ms=120.6132 gpu_ms=67.3970 speedup=1.79x GPU_FASTER
+
+[case] Q5_K attn_q(blk11) type=Q5_K rows=8192 cols=2048 B=128 weight_bytes=11534336
+[cpu] threads=4 B=1 ms=1.4165 GB/s=8.14 GMAC/s=11.84  (B=128 loop ms=181.31 GMAC/s=11.84)
+[check token0] maxabs=8.94069672e-08 rms_rel=1.74075647e-07 PASS
+[check tokenN] maxabs=6.70552254e-08 rms_rel=1.93328037e-07 PASS
+[gpu] cfg=base lws=128 path=use_host_ptr ms=164.9840 eff_weight_GB/s=0.07 GMAC/s=13.02 pipe_ms=165.0988 pipe_GMAC/s=13.01 verify=PASS
+[cmp] cpu_ms=181.3066 gpu_ms=164.9840 speedup=1.10x GPU_FASTER
+
+[case] Q5_K ffn_gate_shexp(blk0) type=Q5_K rows=512 cols=2048 B=128 weight_bytes=720896
+[cpu] threads=4 B=1 ms=0.8396 GB/s=0.86 GMAC/s=1.25  (B=128 loop ms=107.47 GMAC/s=1.25)
+[check token0] maxabs=4.47034836e-08 rms_rel=2.04272309e-07 PASS
+[check tokenN] maxabs=5.21540642e-08 rms_rel=1.93186501e-07 PASS
+[gpu] cfg=base lws=128 path=use_host_ptr ms=12.9386 eff_weight_GB/s=0.06 GMAC/s=10.37 pipe_ms=11.0353 pipe_GMAC/s=12.16 verify=PASS
+[cmp] cpu_ms=107.4668 gpu_ms=12.9386 speedup=8.31x GPU_FASTER
+
+[case] Q5_K ffn_down_shexp(blk0) type=Q5_K rows=2048 cols=512 B=128 weight_bytes=720896
+[cpu] threads=4 B=1 ms=0.4888 GB/s=1.47 GMAC/s=2.15  (B=128 loop ms=62.56 GMAC/s=2.15)
+[check token0] maxabs=5.77419996e-08 rms_rel=2.11880152e-07 PASS
+[check tokenN] maxabs=8.19563866e-08 rms_rel=2.04213996e-07 PASS
+[gpu] cfg=base lws=128 path=use_host_ptr ms=6.6537 eff_weight_GB/s=0.11 GMAC/s=20.17 pipe_ms=5.8789 pipe_GMAC/s=22.83 verify=PASS
+[cmp] cpu_ms=62.5600 gpu_ms=6.6537 speedup=9.40x GPU_FASTER
+
+[case] Q8_0 hc_attn_down_inject(blk0) type=Q8_0 rows=260 cols=8192 B=128 weight_bytes=2263040
+[cpu] threads=4 B=1 ms=0.6893 GB/s=3.28 GMAC/s=3.09  (B=128 loop ms=88.23 GMAC/s=3.09)
+[check token0] maxabs=2.38418579e-07 rms_rel=2.57197569e-07 PASS
+[check tokenN] maxabs=2.98023224e-07 rms_rel=2.38205274e-07 PASS
+[gpu] cfg=base lws=128 path=use_host_ptr ms=51.0603 eff_weight_GB/s=0.04 GMAC/s=5.34 pipe_ms=49.2504 pipe_GMAC/s=5.54 verify=PASS
+[cmp] cpu_ms=88.2267 gpu_ms=51.0603 speedup=1.73x GPU_FASTER
+
+[case] BF16 indexer.q_proj(blk11) type=BF16 rows=512 cols=2048 B=128 weight_bytes=2097152
+[cpu] threads=4 B=1 ms=0.5984 GB/s=3.50 GMAC/s=1.75  (B=128 loop ms=76.60 GMAC/s=1.75)
+[check token0] maxabs=1.49011612e-07 rms_rel=3.09487784e-07 PASS
+[check tokenN] maxabs=2.08616257e-07 rms_rel=3.50549335e-07 PASS
+[gpu] cfg=base lws=128 path=use_host_ptr ms=20.3942 eff_weight_GB/s=0.10 GMAC/s=6.58 pipe_ms=18.4793 pipe_GMAC/s=7.26 verify=PASS
+[cmp] cpu_ms=76.6001 gpu_ms=20.3942 speedup=3.76x GPU_FASTER
+
+[section] dense batched matmul B=512 (prefill shapes)
+
+[case] Q4_K attn_qkv_gate(blk0) type=Q4_K rows=12288 cols=2048 B=512 weight_bytes=14155776
+[cpu] threads=4 B=1 ms=2.7469 GB/s=5.15 GMAC/s=9.16  (B=512 loop ms=1406.43 GMAC/s=9.16)
+[check token0] maxabs=1.49011612e-07 rms_rel=2.48765545e-07 PASS
+[check tokenN] maxabs=1.08033419e-07 rms_rel=2.58137943e-07 PASS
+[gpu] cfg=base lws=0 path=use_host_ptr ms=888.0380 eff_weight_GB/s=0.02 GMAC/s=14.51 pipe_ms=883.5546 pipe_GMAC/s=14.58 verify=PASS
+[cmp] cpu_ms=1406.4266 gpu_ms=888.0380 speedup=1.58x GPU_FASTER
+
+[case] Q4_K ssm_out(blk0) type=Q4_K rows=4096 cols=2048 B=512 weight_bytes=4718592
+[cpu] threads=4 B=1 ms=0.9423 GB/s=5.01 GMAC/s=8.90  (B=512 loop ms=482.45 GMAC/s=8.90)
+[check token0] maxabs=1.1920929e-07 rms_rel=2.3775063e-07 PASS
+[check tokenN] maxabs=1.49011612e-07 rms_rel=2.58591838e-07 PASS
+[gpu] cfg=base lws=0 path=use_host_ptr ms=297.7535 eff_weight_GB/s=0.02 GMAC/s=14.42 pipe_ms=294.3116 pipe_GMAC/s=14.59 verify=PASS
+[cmp] cpu_ms=482.4530 gpu_ms=297.7535 speedup=1.62x GPU_FASTER
+
+[case] Q5_K attn_q(blk11) type=Q5_K rows=8192 cols=2048 B=512 weight_bytes=11534336
+[cpu] threads=4 B=1 ms=1.4165 GB/s=8.14 GMAC/s=11.84  (B=512 loop ms=725.23 GMAC/s=11.84)
+[check token0] maxabs=8.94069672e-08 rms_rel=1.74075647e-07 PASS
+[check tokenN] maxabs=7.4505806e-08 rms_rel=1.60477072e-07 PASS
+[gpu] cfg=base lws=0 path=use_host_ptr ms=773.2569 eff_weight_GB/s=0.01 GMAC/s=11.11 pipe_ms=763.3949 pipe_GMAC/s=11.25 verify=PASS
+[cmp] cpu_ms=725.2265 gpu_ms=773.2569 speedup=0.94x CPU_FASTER
+
+[case] Q5_K ffn_gate_shexp(blk0) type=Q5_K rows=512 cols=2048 B=512 weight_bytes=720896
+[cpu] threads=4 B=1 ms=0.8396 GB/s=0.86 GMAC/s=1.25  (B=512 loop ms=429.87 GMAC/s=1.25)
+[check token0] maxabs=4.47034836e-08 rms_rel=2.04272309e-07 PASS
+[check tokenN] maxabs=5.96046448e-08 rms_rel=1.80780115e-07 PASS
+[gpu] cfg=base lws=0 path=use_host_ptr ms=48.1910 eff_weight_GB/s=0.01 GMAC/s=11.14 pipe_ms=45.7286 pipe_GMAC/s=11.74 verify=PASS
+[cmp] cpu_ms=429.8670 gpu_ms=48.1910 speedup=8.92x GPU_FASTER
+
+[case] Q5_K ffn_down_shexp(blk0) type=Q5_K rows=2048 cols=512 B=512 weight_bytes=720896
+[cpu] threads=4 B=1 ms=0.4888 GB/s=1.47 GMAC/s=2.15  (B=512 loop ms=250.24 GMAC/s=2.15)
+[check token0] maxabs=5.77419996e-08 rms_rel=2.11880152e-07 PASS
+[check tokenN] maxabs=3.7252903e-08 rms_rel=1.51438414e-07 PASS
+[gpu] cfg=base lws=0 path=use_host_ptr ms=25.0166 eff_weight_GB/s=0.03 GMAC/s=21.46 pipe_ms=23.0108 pipe_GMAC/s=23.33 verify=PASS
+[cmp] cpu_ms=250.2400 gpu_ms=25.0166 speedup=10.00x GPU_FASTER
+
+[case] Q8_0 hc_attn_down_inject(blk0) type=Q8_0 rows=260 cols=8192 B=512 weight_bytes=2263040
+[cpu] threads=4 B=1 ms=0.6893 GB/s=3.28 GMAC/s=3.09  (B=512 loop ms=352.91 GMAC/s=3.09)
+[check token0] maxabs=2.38418579e-07 rms_rel=2.57197569e-07 PASS
+[check tokenN] maxabs=3.57627869e-07 rms_rel=2.8145126e-07 PASS
+[gpu] cfg=base lws=0 path=use_host_ptr ms=613.7421 eff_weight_GB/s=0.00 GMAC/s=1.78 pipe_ms=631.8000 pipe_GMAC/s=1.73 verify=PASS
+[cmp] cpu_ms=352.9068 gpu_ms=613.7421 speedup=0.58x CPU_FASTER
+
+[case] BF16 indexer.q_proj(blk11) type=BF16 rows=512 cols=2048 B=512 weight_bytes=2097152
+[cpu] threads=4 B=1 ms=0.5984 GB/s=3.50 GMAC/s=1.75  (B=512 loop ms=306.40 GMAC/s=1.75)
+[check token0] maxabs=1.49011612e-07 rms_rel=3.09487784e-07 PASS
+[check tokenN] maxabs=2.08616257e-07 rms_rel=3.47079904e-07 PASS
+[gpu] cfg=base lws=0 path=use_host_ptr ms=118.1633 eff_weight_GB/s=0.02 GMAC/s=4.54 pipe_ms=173.0880 pipe_GMAC/s=3.10 verify=PASS
+[cmp] cpu_ms=306.4003 gpu_ms=118.1633 speedup=2.59x GPU_FASTER
+
+[done]
+    0m55.51s real     0m03.46s user     0m00.66s system
