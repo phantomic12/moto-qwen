@@ -275,3 +275,56 @@ Phone best: **490.3 ms/token at 4 threads**. 1 thread is close to the PC
 8 threads is slower than 4 threads. Two of the five 1-thread runs were slower
 (931-934 ms/token) when page cache evicted part of the model; the min/median
 values are the warm-cache path.
+
+## Phone step 4: load vs compute and read bandwidth
+
+Instrumentation is the same as the PC run. Representative warm-cache 8-token
+runs (one run per thread count):
+
+| Threads | total ms/tok | matvec ms/tok | non-matvec ms/tok | weight MB/tok | effective matvec read GB/s |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 753.1 | 710.0 | 43.0 | 1685.5 | 2.37 |
+| 2 | 770.8 | 712.5 | 58.3 | 1685.5 | 2.37 |
+| 4 | 582.5 | 506.5 | 76.0 | 1685.5 | 3.33 |
+| 8 | 662.9 | 564.0 | 99.0 | 1685.5 | 2.99 |
+
+On the two slower 1-thread runs (931-934 ms/token), matvec took 882 ms/token
+and effective read bandwidth fell to 1.91 GB/s: that is page-cache eviction
+adding storage reads, not the warm steady state. Matvec is 85-94% of token
+time; non-matvec Blood work is 6-15%.
+
+Measured read bandwidth on the phone:
+
+- An ad-hoc NDK read-only mmap test over 1500 MiB of shard 1 (warm page cache,
+  second pass): 1 thread 16.88 GB/s, 4 threads 18.38 GB/s, 8 threads
+  17.44 GB/s. The first cold pass was 1.94 GB/s at 1 thread (UFS), then
+  13.15/13.64 GB/s at 4/8 threads after the pages were cached.
+- `q4_bw_check_android` memcpy, copy bytes (read+write traffic is 2x):
+  1 thread 1.06 GB/s, 4 threads 5.17 GB/s, 8 threads 7.03 GB/s
+  (about 14.1 GB/s of memory traffic at 8 threads, same ceiling as the PC run).
+- Earlier UFS test in `docs/qwen4-35b-phone.md` (section 11.2): sequential
+  O_DIRECT 1.19 GB/s, sequential buffered 1.73 GB/s, random 256 KiB 0.52 GB/s.
+
+CPU time from the shell `time` output:
+
+- 1 thread warm: real 6.16-6.24 s, user 5.91-5.98 s, system 0.21-0.23 s
+  (about 99% busy, no I/O wait). Slow 1-thread runs: real 7.58-7.60 s,
+  user 6.21-6.34 s, system 0.34-0.48 s (about 1 s of page-cache wait).
+- 4 threads: real 4.69-4.78 s, user 13.36-13.76 s, system 0.87-0.89 s
+  (about 3.0-3.1 cores active, not 4). Best run: 4.05 s real, 11.46 s user,
+  0.59 s system.
+- 8 threads: real 5.33-5.46 s, user 15.03-15.28 s, system 1.85-2.00 s
+  (about 3.1-3.2 cores active, not 8). A `top` sample during an 8-thread run
+  showed 332% process CPU and 0% iow.
+
+Rough split at 8 threads, using the same memcpy-traffic ceiling as the PC run
+(about 14.1 GB/s):
+
+| Part | ms/token | Share |
+|---|---:|---:|
+| Weight load (1685.5 MB at ~14.1 GB/s) | ~120 | ~18% |
+| Matvec compute (remainder of matvec time) | ~444 | ~67% |
+| Non-matvec Blood compute | ~99 | ~15% |
+
+The warm read-only test ceiling (17.4 GB/s at 8 threads) would put load at
+~100 ms/token (~15%); either way load is a minor part.
