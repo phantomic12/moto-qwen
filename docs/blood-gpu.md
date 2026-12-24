@@ -287,7 +287,183 @@ switch.
   symbols in `package.blood`; any GPU wiring must share that switch and avoid
   file conflicts.
 
-## 10. Blood wiring and measured results (2026-12-24, commit dffe757)
+## 10. Blood wiring and measured results (2026-12-24, commit dffe757, updated after d8a794b)
+
+### 10.1 Token-blocked kernel (commit 5ddf5f1)
+
+`tools/gpu-gemv/kernels_tb.cl` (embedded in
+`blood/src/qwen4_gpu_kernels_tb.inc`) adds token-blocked Q4_K/Q5_K/Q8_0/BF16
+kernels. One work-item owns one output row and a block of `TB` tokens (grid
+dim0=rows, dim1=ceil(B/TB)); each weight group is loaded once and dotted
+against all `TB` token activations. Three OpenCL programs are built with
+`TB=1`, `TB=4`, `TB=8`; the full-block path (`nt==TB`) has no per-token
+branch and hoists the bsums base pointer. Tuning flags:
+`Q4_GPU_TB=1|4|8` (default: B<=1 TB=1 else TB=4), `Q4_GPU_LWS` (default
+64), `Q4_GPU_LWDIM=0|1` (default auto), `Q4_GPU_CACHE_MB` (default 1024),
+`Q4_ACCEL_VERIFY=1`, `Q4_GPU_SKIP_MASK` (debug).
+
+Measured 128-token prefill tuning (`GEN`, `Q4_THREADS=4 Q4_ACCEL=gpu
+Q4_PREFILL_BATCH=128`):
+
+| Kernel / launch | ms/token | GPU ms/token | logical GB/s |
+|---|---:|---:|---:|
+| old per-token kernel (dffe757) | 466.3 | 176.9 | 6.58 |
+| TB=4 LWS=64 dim0 (default) before fast path | 371.4 | 69.2 | 16.82 |
+| TB=4 LWS=64 dim0 after fast path | 353.9 | 54.3 | 21.44 |
+| TB=4 LWS=128 dim0 | 371.6 | 69.5 | 16.74 |
+| TB=4 LWS=32 dim1 | 561.3 | 239.5 | 4.86 |
+| TB=8 LWS=64 dim0 | 439.0 | 133.9 | 8.69 |
+
+TB=8 is slower (register pressure/spills); LWS must be along dim0 (rows),
+never dim1 (token blocks). The final TB=4 fast-path kernel at 128 tokens:
+GPU dense 6,949.1 ms total, quant 948.2 ms, Q4_K 3,931.0 ms (21.58 GB/s),
+Q5_K 1,629.1 ms (21.52 GB/s), Q8_0 1,076.1 ms (22.03 GB/s), BF16
+313.0 ms (17.15 GB/s); RSS 911,528 kB / MemAvailable 2,056,224 kB. The
+logical GB/s is the same definition as before (summed `weight_bytes *
+tokens` over GPU calls divided by GPU call time); actual weight DRAM traffic
+is divided by the TB=4 reuse factor.
+
+### 10.2 Prefill 128 / 512 / 1984 (GPU vs batched CPU)
+
+Exact flags: `Q4_THREADS=4 Q4_EXPERT_CACHE=0`; GPU on:
+`Q4_ACCEL=gpu Q4_GPU_TB=4 Q4_GPU_LWS=64 Q4_PREFILL_BATCH=128`; CPU batched:
+`Q4_ACCEL=off Q4_PREFILL_BATCH=128`; commands are `GEN
+/data/local/tmp/q4android/pref{128,512,1984}.bin /tmp/o 0`.
+
+| Prompt tokens | CPU batched ms/token | GPU batched ms/token | GPU ms/token (dense) | GPU GB/s | GPU RSS / MemAvailable |
+|---:|---:|---:|---:|---:|---:|
+| 128 (same-run pair 1) | 365.9 | **353.9** | 54.3 | 21.44 | 911,528 kB / 2,056,224 kB |
+| 128 (same-run pair 2) | 389.6 | **383.2** | 60.6 | 19.21 | 916,512 kB / 2,009,004 kB |
+| 512 (same-run pair) | 364.2 | **311.1** | 52.8 | 22.05 | 907,532 kB / 2,117,192 kB |
+| 1984 | 479.7 (total 951,637.4 ms) | **445.6 (total 884,070.9 ms)** | 62.0 | 18.76 | 903,724 kB / 2,048,120 kB |
+
+At 128 tokens the new kernel beats the batched CPU in the same-run pairs by
+1.6-3.3%, but it did **not** reach the earlier 299.0 ms/token CPU batched
+figure; that earlier baseline was not reproduced under the current phone
+load (the chat server worker was using about 59% of one CPU core during
+these runs). The batched CPU result from the previous turn (299.0 ms/token
+at 128, 345.1 ms/token at 512, 3.5x over the 1038.4 serial path) is kept
+as measured earlier. At 512 tokens the GPU now wins clearly: 311.1 vs
+364.2 ms/token (14.6% faster; also faster than the earlier 345.1 CPU run).
+The 512 GPU run breakdown: GPU dense 27,031.6 ms (Q4_K 15,092.9 ms 22.49
+GB/s, Q5_K 6,540.6 ms 21.44, Q8_0 4,158.4 ms 22.81, BF16 1,239.7 ms 17.32),
+quant 3,329.8 ms (6.5 ms/token), total 159,275.2 ms = 311.1 ms/token.
+
+### 10.3 Decode and async dispatch (commit d8a794b)
+
+Decode flags: `BENCH`, 8 tokens `qwen4_bench_tokens.bin`,
+`Q4_THREADS=4 Q4_EXPERT_CACHE=0`; off `Q4_ACCEL=off`; GPU default
+`Q4_ACCEL=gpu` (head only); async opt-in `Q4_ACCEL=gpu Q4_GPU_ASYNC=1
+Q4_GPU_ASYNC_TYPES=7`.
+
+| Path | total_ms | ms/token | GPU calls / syncs | GPU ms | RSS / MemAvailable |
+|---|---:|---:|---:|---:|---:|
+| `Q4_ACCEL=off` (all CPU) | 4561.03 | 570.13 | 0 / 0 | 0 | not reported |
+| `Q4_ACCEL=gpu` default (GPU output head only) | **4142.14** | **517.77** | 8 / 0 | 234.8 (29.35 ms/tok, 9.75 GB/s) | 284,556 kB / 2,738,072 kB |
+| `Q4_ACCEL=gpu Q4_GPU_ASYNC=1` (head + qkv_gate/ssm_out/attn_q/attn_output) | 8307.93 | 1038.49 | 648 / 640 | 1250.8 | 1,007,780 kB / 2,006,920 kB |
+
+Earlier paired run: off 530.38 ms/token, GPU head-only 480.41 ms/token (240.6
+ms head, 30.08 ms/token, 9.51 GB/s, RSS 281,268 kB / MemAvailable 2,732,072
+kB). Default `Q4_ACCEL=gpu` preserves that head-only win.
+
+Async dispatch implementation: `q4_gpu_decode_f32` queues decode matvecs into
+8 per-slot device/host buffers (nonblocking writes, one kernel each) and
+`q4_gpu_decode_sync` does one `clFinish` plus readbacks per queued group.
+Big shapes routed: `attn_qkv_gate` (Q4_K), `ssm_out` (Q4_K), `attn_q` (Q5_K)
+and `attn_output` (Q5_K); small shapes stay CPU. `Q4_GPU_ASYNC` defaults off,
+so `Q4_ACCEL=gpu` keeps the head-only win; when `Q4_GPU_ASYNC=0` or off the
+big decode shapes take the CPU fallback (`cpu_fallback_ms=766.5`, 95.8
+ms/token in the default GPU run).
+
+Why async lost: with the default 1024 MB cache the four shapes pin 81 weight
+entries (977.8 MB) through `USE_HOST_PTR`; RSS rises from 284 MB to 1,008
+MB, MemAvailable falls from 2.74 GB to 2.01 GB, and the MoE expert page
+cache gets pushed out. Shrinking the cache made it worse, not better:
+`Q4_GPU_CACHE_MB=128` gave 2131.5 ms/token (RSS 2,370,788 kB / MemAvailable
+706,132 kB) and `Q4_GPU_CACHE_MB=256` gave 2239.8 ms/token (RSS 2,495,740 kB
+/ 596,824 kB) because every layer recreated evicted buffers. A Q5_K-only
+subset (`Q4_GPU_ASYNC_TYPES=2`) still measured 660.9 ms/token vs off 480.8 /
+head-only 467.1 in the same session. Also, one sync per token was not
+reached: because each layer's CPU attention/SSM/elementwise work consumes
+the matvec output before the next layer can enqueue, this wiring does 2
+syncs per layer (640 syncs for 8 tokens = 80/token). True one-sync-per-token
+decode needs the intervening elementwise/state work on the GPU or a fused
+graph.
+
+Decode logits parity, off vs default GPU head-only (`Q4_LOGITS_OUT`): max abs
+3.3379e-6, RMS rel 1.6839e-7, top-1 310 both, top-5 identical
+(310, 11, 198, 220, 13), top-20 overlap 20/20. Async opt-in vs off: max abs
+2.302, RMS rel 0.1569, top-1 310 both, top-5 differs, top-20 overlap 18/20
+(accumulated per-matvec GPU rounding changes later MoE decisions, same
+pattern as prefill).
+
+### 10.4 Prefill parity and real chat prompt
+
+Prefill 128 tokens, CPU batched logits vs GPU batched logits: max abs 1.903,
+RMS rel 0.2217, top-1 same 271, top-5 not identical (4/5 same ids), top-20
+overlap 18/20. Per-matvec verify earlier passed every call (3304 calls,
+rms ~1e-7 to 4e-7); the final-logit divergence accumulates through 40
+layers, quantized MoE top-k and attention. 8-token GPU vs serial CPU
+logits: max abs 2.32, RMS rel 0.1698, top-1 same, 4/5 top-5, top-20 15/20.
+
+Real chat prompt through `SERVE` mode (one request piped on stdin,
+`32 <len>\n` + `Why is the sky blue? Answer in one short sentence.`):
+GPU prefill flags `Q4_ACCEL=gpu Q4_GPU_TB=4 Q4_GPU_LWS=64
+Q4_PREFILL_BATCH=128` gave 36 prompt tokens, prefill 15,111 ms, total
+31,702 ms, reply: "The sky is blue because air molecules scatter
+shorter-wavelength (blue) light from the sun more efficiently than
+longer-wavelength light, a phenomenon known as Rayleigh". CPU prefill
+`Q4_ACCEL=off Q4_PREFILL_BATCH=128`: prefill 11,525 ms, total 25,430 ms,
+reply: "The sky is blue because air molecules scatter sunlight's shorter
+blue wavelengths more efficiently than longer wavelengths, a phenomenon
+known as Rayleigh scattering." The opening tokens and the meaning match;
+the GPU reply is worded differently and hit the 32-token cap one token
+later. A user would not see a different answer, though wording is not
+token-identical. For this short 36-token prompt the GPU prefill is slower
+than batched CPU (15.15 s vs 11.52 s), consistent with the batch-size
+crossover.
+
+### 10.5 Memory, heat, and what stayed CPU
+
+During the 512-token work a new thermal sample read `cpu-1-0` 51.6 C,
+`gpuss-0` 47.8 C, `nspss-0` 49.2 C, battery 33.0 C (earlier sample during
+512 work: 76.4 / 55.4 / 58.4 / 33.0 C). RSS/MemAvailable per run are in the
+tables above. Prefill GPU stays around 907-916 MB RSS and 2.0-2.1 GB
+MemAvailable; head-only decode 284 MB / 2.74 GB; async big-shape decode
+1.01 GB / 2.01 GB, and cache-limited async 2.37-2.50 GB RSS / 0.60-0.71 GB
+MemAvailable (memory pressure is what kills it).
+
+On CPU still: routed experts (IQ1_S/IQ1_M/IQ2_XXS/IQ2_XS),
+full-attention/recurrent SSM state math, PLE and elementwise work, Q8_0 at
+batch >= 256, and by default all decode dense matvecs except the output
+head. In `Q4_ACCEL=gpu` prefill the dense layer matmuls run on GPU; in
+`Q4_ACCEL=gpu Q4_GPU_ASYNC=1` decode the big dense matvecs run on GPU.
+
+Unchanged: CPU is still the default (`Q4_ACCEL` unset/off); pager 8080,
+proxy 8000, chat server 8090 and the boot script were not touched, and no
+flash/wipe/boot-path changes were made.
+
+The 1984-token prompt completed in the background on both paths: GPU
+884,070.9 ms total = 445.6 ms/token (2.244 tok/s; GPU dense 123,086.3 ms =
+62.0 ms/token, quant 15,796.6 ms, Q4_K 68,789.8 ms 19.12 GB/s, Q5_K
+29,221.5 ms 18.60, Q8_0 19,341.2 ms 19.00, BF16 5,733.8 ms 14.51, RSS
+903,724 kB / MemAvailable 2,048,120 kB); batched CPU off 951,637.4 ms total
+= 479.7 ms/token (2.085 tok/s). The GPU wins by 7.1% on the 1,984-token
+prompt. Per-token time rises from 311.1 at 512 to 445.6 at 1,984 because the
+full-attention and KV work grows with context (CPU rises from 364.2 to
+479.7). CPU1984 took about 16 min and GPU1984 about 15 min; thermal sample
+during CPU1984 read `cpu-1-0` 58.0 C, `gpuss-0` 49.4 C, `nspss-0` 52.0 C,
+battery 35.0 C (GPU1984 sample 52.4 / 47.8 / 50.0 / 35.0 C).
+
+Left: (1) beat 299 ms/token at 128 tokens under the current load (GPU is
+1.6-3.3% ahead of batched CPU in same-run pairs but still 354-383 ms/token);
+(2) decode async needs a way to avoid pinning ~1 GB of dense weights (or
+the intervening CPU work must move to GPU) before big shapes can win, and
+one sync per token needs fused GPU kernels; (3) TB=8 register spills; (4)
+GPU routed experts; (5) bring 128-token prefill below 299 ms/token (the
+main remaining gap is the CPU-side MoE/attention work and GPU quant time,
+not weight bandwidth: GPU dense is already 54-61 ms/token).
+
 
 Wired in: `blood/src/qwen4_gpu.c` (dlopen `libOpenCL.so`, no link dependency,
 `USE_HOST_PTR` weight cache keyed by `(abs_off, rows, cols, type)`, tuned

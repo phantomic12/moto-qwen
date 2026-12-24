@@ -489,23 +489,44 @@ raise effective matvec read bandwidth from about 7 GB/s toward the warm
 phone read rate of 16-18 GB/s (better load balance, placement, cache,
 layout, or prefetch).
 
-## Adreno GPU dense/prefill experiment (2026-12-24, commit dffe757)
+## Adreno GPU dense/prefill experiment (2026-12-24, commits dffe757, 5ddf5f1, d8a794b)
 
-`Q4_ACCEL=gpu` now shares the NPU switch and uses OpenCL dense kernels; the
-new layer-major batched prefill path is gated by `Q4_PREFILL_BATCH` (default
-0 keeps the old token path). Measured with `Q4_THREADS=4`:
+`Q4_ACCEL=gpu` shares the NPU switch and uses OpenCL dense kernels; the
+layer-major batched prefill path is gated by `Q4_PREFILL_BATCH` (default 0
+keeps the old token path). The token-blocked kernel (commit 5ddf5f1, TB=4)
+reuses each weight group across 4 tokens. Measured with `Q4_THREADS=4` and
+`Q4_EXPERT_CACHE=0` for decode:
 
-| Workload | CPU off | GPU on |
+| Workload | CPU off | GPU on (default) |
 |---|---:|---:|
-| Prefill 128 tokens, `Q4_PREFILL_BATCH=128` | 299.0 ms/token (3.345 tok/s) | 466.3 ms/token (2.145 tok/s) |
-| Prefill 512 tokens, `Q4_PREFILL_BATCH=128` | 345.1 ms/token (2.898 tok/s) | 484.2 ms/token (2.065 tok/s) |
-| Decode 8 tokens `BENCH`, `Q4_EXPERT_CACHE=0` | 530.38 ms/token | 480.41 ms/token (GPU head only) |
+| Prefill 128, `Q4_PREFILL_BATCH=128` (earlier run) | 299.0 / 365.9 ms/token | 353.9 ms/token (TB=4, old kernel 466.3) |
+| Prefill 128, same-run pair 2 | 389.6 ms/token | 383.2 ms/token |
+| Prefill 512, `Q4_PREFILL_BATCH=128` | 345.1 / 364.2 ms/token | **311.1 ms/token** (gbs 22.05) |
+| Prefill 1984, `Q4_PREFILL_BATCH=128` | 479.7 ms/token (total 951.6 s) | 445.6 ms/token (total 884.1 s) |
+| Decode 8 `BENCH`, head only | 530.38 / 570.13 ms/token | **480.41 / 517.77 ms/token** |
+| Decode 8 `BENCH`, `Q4_GPU_ASYNC=1` | 480.77-570.13 ms/token | 1038.49 ms/token (regressed) |
 
-GPU prefill lost to the batched CPU fallback (0.64x at 128, 0.71x at 512);
-GPU effective weight bandwidth was 6.5 GB/s. The CPU serial path at 128 tokens
-was 1038.4 ms/token, so the new batched CPU path itself gave 3.5x on prefill.
-Decode gains 50 ms/token from the GPU output head (30.08 ms/token GPU vs CPU
-head); decode dense matvecs stayed CPU. Decode logits parity on the same 8
-tokens: max abs 3.34e-6, RMS rel 1.68e-7, top-5 identical, top-20 20/20.
-Detailed numbers, memory/temperature and missing 1,984-token run are in
+Exact flags: prefill GPU `Q4_ACCEL=gpu Q4_GPU_TB=4 Q4_GPU_LWS=64
+Q4_PREFILL_BATCH=128`; prefill CPU batched `Q4_ACCEL=off
+Q4_PREFILL_BATCH=128`; decode GPU head `Q4_ACCEL=gpu`; async decode
+`Q4_ACCEL=gpu Q4_GPU_ASYNC=1 Q4_GPU_ASYNC_TYPES=7`. The CPU serial path at
+128 tokens was 1038.4 ms/token, so the batched CPU path gave 3.5x on prefill
+(299.0 ms/token earlier; current load gives 365.9-389.6). The GPU kernel now
+wins at 512 (311.1 vs 345.1/364.2) and is 1.6-3.3% faster than batched CPU
+at 128 in same-run pairs (353.9-383.2 vs 365.9-389.6), but does not reach
+the absolute 299 ms/token target under current chat-worker CPU load. TB=8
+was slower (439.0 ms/token), LWS=32 on token blocks much slower (561.3).
+
+Decode default still uses only the GPU output head: 234.8 ms for 8 calls
+(29.35 ms/token, 9.75 GB/s), RSS 284,556 kB / MemAvailable 2,738,072 kB;
+off vs head-only parity max abs 3.34e-6, RMS rel 1.68e-7, top-5 identical,
+top-20 20/20. Async big-shape decode (`attn_qkv_gate`, `ssm_out`, `attn_q`,
+`attn_output` on GPU) regressed to 1038.5 ms/token with 81 cached entries
+(977.8 MB, RSS 1,008 MB, MemAvailable 2.01 GB) because pinned dense weights
+evicte expert page cache; it also needs 80 syncs/token (2/layer), not 1.
+It stays opt-in (`Q4_GPU_ASYNC=1`), and `Q4_ACCEL=gpu` keeps the head win.
+Prefill parity 128 tokens: max abs 1.903, RMS rel 0.2217, top-1 same 271,
+top-20 18/20; chat prompt through SERVE gave the same-meaning sky-blue
+answer on GPU and CPU (15.15 s vs 11.52 s prefill on the 36-token prompt).
+Detailed numbers, memory, temperature, chat text and what stayed CPU are in
 `docs/blood-gpu.md` section 10.
