@@ -528,3 +528,85 @@ experts (IQ1_S/IQ1_M/IQ2_XXS/IQ2_XS), full-attention and recurrent SSM state
 math, elementwise/PLE work, decode dense matvecs, and Q8_0 at batch >= 256.
 Left: 1,984-token measurement, async decode dense dispatch, and a GPU kernel
 that reuses weights across batch tokens to beat the CPU batched path.
+
+### 10.6 Repeatable interleaved decode re-measurement (2026-12-24)
+
+The earlier single-run decode table was not reliable. New script
+`bench/decode_interleaved.sh` runs each configuration three times in an
+interleaved order (`off, head, gpudense, gpu0, gpu128` per round), with a
+2 s pause, `sync`, `taskset ff`, `Q4_THREADS=4 Q4_EXPERT_CACHE=0`, and
+records MemAvailable and the hottest thermal zone before and after every
+run. `adb` was uid 2000 on the phone (`adbd cannot run as root`), so
+`echo 3 > /proc/sys/vm/drop_caches` failed with permission denied and was
+not done. That part of "fixed state" is still missing; the runs are paired
+and interleaved, not cache-dropped.
+
+Interleaved 8-token BENCH, 3 rounds, mean and spread (max-min) in ms/token:
+
+| Config | mean ms/tok | min | max | spread | syncs/tok | RSS | MemAvailable after (min) | temp before -> after (C) |
+|---|---:|---:|---:|---:|---:|---:|---:|---|
+| `off` (CPU all) | **457.46** | 450.06 | 462.98 | 12.92 | 0 | not reported | 2.81-2.85 GiB | 44.8-52.0 -> 50.0-56.8 |
+| `head` (`Q4_GPU_EXPERTS=0`) | 534.82 | 486.19 | 599.97 | 113.78 | 0 reported (blocking read not counted) | 283,583 kB | 2.84-2.90 GiB | 45.0-48.0 -> 50.8-56.0 |
+| `gpudense` (`Q4_GPU_EXPERTS=0 Q4_GPU_ASYNC=1 Q4_GPU_CACHE_MB=128`) | 2117.96 | 2061.35 | 2162.75 | 101.41 | 80 | 2,370,661 kB | 2.85-2.89 GiB at exit, **692,160 kB at process exit hook (breach)** | 44.8-46.8 -> 54.4-58.8 |
+| `gpu0` (`Q4_GPU_EXPERT_CACHE_MB=0`) | 1642.94 | 1616.18 | 1691.48 | 75.30 | 40 | 295,517 kB | 2.82-2.89 GiB | 47.2-54.0 -> 48.0-49.6 |
+| `gpu128` (`Q4_GPU_EXPERT_CACHE_MB=128`) | 1556.42 | 1537.62 | 1579.63 | 42.01 | 40 | 297,141 kB | 2.77-2.88 GiB | 45.2-46.8 -> 48.0-53.6 |
+
+An earlier interleaved round (same script, configs `off head gpu0`) gave
+off 474.56 mean / 78.76 spread, head 554.06 / 119.19, gpu0 1566.84 / 52.18.
+The two rounds disagree by about 17 ms/token on off and 19 ms/token on
+head; the head spread is large (up to 114 ms), so the old head-vs-off
+single-run "win" is not proven. CPU off is the fastest configuration in
+both interleaved rounds. `gpudense` is slower and leaked memory down to
+692 MB MemAvailable at the exit hook (RSS 2.37 GB) even with a 128 MB
+cache; a guard now blocks `Q4_GPU_ASYNC=1` when MemAvailable is below
+2,600,000 kB and falls back to CPU. Do not recommend or repeat that mode.
+
+Routed-expert GPU stats from the same runs: `gpu0` hits 0, misses 7680,
+hit_rate 0.00%, evictions 0, read 1764 MB, GPU batch 2756.5 ms / 320 layers
+(8.61 ms/layer); `gpu128` cache 127.8 MB / 531 entries, hits 0, misses
+7680, hit_rate 0.00%, evictions 7149, read 1764 MB, GPU batch 2731.5 ms
+(8.54 ms/layer). The cache is small and honest, but the hit rate is zero
+because 960 expert lookups/token exceed the cache and reuse arrives after
+eviction. MemAvailable stayed at or above 2.77 GiB in the CPU/head/GPU
+expert runs.
+
+Step 2 attempt (whole expert tensor `USE_HOST_PTR` with expert offsets):
+mapping one whole layer tensor per buffer and addressing experts by byte
+offset was implemented and checked (kernel verify PASS: gate/up/down
+maxabs 5.96e-8 to 9.54e-7, rms_rel 5.1e-8 to 1.11e-7). It made things
+much worse on this Adreno driver: 1-token runs measured 8284.68 ms/token
+(cap 0) and 8202.84 ms/token (cap 128), routed experts 6736 ms/token vs
+829 ms/token before, because creating each 50-76 MB `USE_HOST_PTR` tensor
+buffer costs about 50 ms; 3 buffers/layer x 40 layers dominates. That
+change was reverted, so the bounded per-expert path above is what is in
+the tree. Kernel tuning (packed dot / LWS) was not applied because the
+transfer cost dominates and the whole GPU expert path still loses to CPU.
+
+Step 4 attempt (GPU dense + PLE fallback): the existing `Q4_GPU_ASYNC=1`
+dense dispatch with a 128 MB cache was measured as `gpudense` above:
+2117.96 ms/token, 80 syncs/token, and a memory breach; it loses to CPU and
+is not recommended. PLE/elementwise work was not moved to GPU. The
+fastest measured real configuration is CPU off (all CPU), which is already
+the default (`Q4_ACCEL=off`/unset).
+
+Parity (`Q4_LOGITS_OUT`, 8 tokens, vs `off`):
+
+| Config | top-1 | top-5 overlap | top-20 overlap | max abs | RMS rel |
+|---|---:|---:|---:|---:|---:|
+| `off` | 310 | 5/5 | 20/20 | 0.0 | 0.0 |
+| `head` | 310 | 5/5 | 20/20 | 3.3379e-6 | 1.6839e-7 |
+| `gpudense` | 310 | 4/5 | 18/20 | 2.3023 | 0.15417 |
+| `gpu0` | 198 | 3/5 | 13/20 | 3.1030 | 0.21296 |
+| `gpu128` | 198 | 3/5 | 13/20 | 3.1030 | 0.21296 |
+
+GPU expert drift check: the decode path already quantizes the layer input
+activation once with `quant_q8_k(xv, ...)` before the expert loop, and the
+expert kernels accumulate in f32; per-kernel output parity passed at
+maxabs <= 9.54e-7, rms_rel <= 1.11e-7, and the SwiGLU hidden q8_K quant
+matched CPU (qdiff 0/4096, bdiff 0) for all three format combinations.
+Neither f32 accumulation nor one input activation quant per layer closes
+the full-logit drift: top-1 still flips 310 -> 198, top-5 is 3/5 and
+top-20 is 13/20 with max abs 3.103 / RMS rel 0.213. The per-expert hidden
+quantization remains separate because each expert has a different hidden
+vector. Only CPU off (and GPU head-only, which is exact enough but slower)
+keeps parity, so default flags stay CPU off.
