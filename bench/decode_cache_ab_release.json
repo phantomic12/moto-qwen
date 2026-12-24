@@ -1,0 +1,23 @@
+[
+  {
+    "cache_mb": 1380,
+    "release_cache": true,
+    "expert_cache": 0,
+    "prompt_tokens": 108,
+    "reply_tokens": 8,
+    "prefill_s": 27.99,
+    "decode_s": 5.92,
+    "decode_s_per_token": 0.845,
+    "wall_s": 34.09,
+    "mem_before_mb": 3338.0,
+    "mem_after_mb": 3043.0,
+    "mem_min_mb": 2196.0,
+    "profile_tokens": 7,
+    "profile_total_ms_per_token": 842.929,
+    "routed_experts_ms_per_token": 332.11,
+    "routed_share_pct": 39.4,
+    "moe_experts_ms": 332.11,
+    "dense_layers_ms": 313.437,
+    "attn_all_ms": 122.608
+  }
+]

@@ -497,3 +497,22 @@ session (phone memory was tighter, min_mem 1.68-1.98 GB vs 2.55-2.77 GB).
 The next largest cost remains routed MoE CPU prefill in ffn (63.9 s of the
 147.2 s 1,008-token suffix), followed by HC 30.2 s, recurrent attention
 28.6 s and full attention 21.2 s.
+
+### Dense cache memory and decode (2026-12-24)
+
+GPU pipelining (blocking readbacks 413 -> 241) and grouped GPU MoE were tried in commit 768c5e6: prefill was 72.5 / 39.1 / 147.2 s vs 72.1 / 37.3 / 137.9 s and MoE GPU ffn was 124.3 s vs 32.8 s CPU, so both are off by default (`Q4_GPU_PIPE=1`, `Q4_MOE_GPU_MIN` re-enable them).
+
+Test: 8k-position decode bench (`Q4_PROFILE_POS=8000`, 108-token prefill, 8-token reply) with `bench/decode_cache_ab.py`. The dense prefill weight cache (`Q4_GPU_CACHE_MB`) pins 1.38 GB of model buffers after prefill. This pushed expert pages out of page cache and raised expert time per token (routed_experts/moe_experts ms):
+
+| Setting | Decode s/token | Expert ms/token | Min free MiB | Free after MiB |
+|---|---:|---:|---:|---:|
+| Dense cache 0 MB | 0.835 | 278.6 | 2946 | 3277 |
+| Dense cache 512 MB | 0.879 | 359.5 | 2789 | 2808 |
+| Dense cache 1380 MB | 0.999 | 414.0 | 1947 | 1950 |
+| 1380 MB, release after prefill | 0.845 | 332.1 | 2196 | 3043 |
+| 1380 MB, release, expert cache 64 | 1.443 | 706.4 | 2190 | 3008 |
+| 1380 MB, release, expert cache 128 | 1.415 | 696.3 | 2189 | 2998 |
+
+Cause confirmed: the retained dense cache cost about 1 GB of free memory, raised expert time from 278 to 414 ms/token and slowed decode from 0.835 to 0.999 s/token. `Q4_RELEASE_CACHE` now defaults on: `q4_gpu_cache_release()` frees the dense cache when prefill ends, before decode. Free memory after the request returns to 3043 MiB and decode returns to 0.845 s/token. Small expert caches (64/128 entries) thrash the 1080-matrix working set and are worse; keep `Q4_EXPERT_CACHE=0`. The remaining gap to 0.65 s/token on the 8k bench is phone speed variation (cache 0 baseline was 0.835 s/token today).
+
+Final 8-turn HTTP session with release on and pipeline/GPU MoE off: total **363.61 s** (prefill 235.31 s, decode 124.65 s), min MemAvailable 1897-2241 MiB, under the 400 s target. Files: `bench/agent_128k.csv`, `bench/agent_128k.json`, `bench/agent_128k_final2.log`. Decode is back to the old session level (124.65 s vs 125.70 s). Final prefill table with release on and pipeline off: fresh 489 = 71.38 s (0.1458 s/new), 193 suffix = 40.10 s (0.2073), 1,008 suffix = 165.91 s (0.1646); the 1,008 suffix was 147.2 s with the pipeline on, so pipeline remains a tradeoff to revisit only for long suffixes. Next largest cost is still routed MoE CPU prefill in ffn (70.2 s of the 165.9 s 1,008-token suffix), then HC 35.3 s, recurrent attention 32.5 s and full attention 24.4 s.

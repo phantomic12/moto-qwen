@@ -684,8 +684,9 @@ static int gpu_cpu_fallback(uint32_t type, const uint8_t *w, size_t wlen,
 }
 
 static cl_mem gpu_weight_buffer(const uint8_t *w, size_t wlen, uint64_t abs_off,
-                                uint32_t type, uint32_t rows, uint64_t cols, uint64_t bytes, int *err_out) {
+                                uint32_t type, uint32_t rows, uint64_t cols, uint64_t bytes, int *err_out, int *temp_out) {
     *err_out = 0;
+    *temp_out = 0;
     for (int i = 0; i < g_gpu.cache_count; ++i) {
         WCacheEntry *e = &g_gpu.cache[i];
         if (e->abs_off == abs_off && e->type == type && e->rows == rows && e->cols == (uint32_t)cols) {
@@ -702,6 +703,7 @@ static cl_mem gpu_weight_buffer(const uint8_t *w, size_t wlen, uint64_t abs_off,
         cl_mem mem = g_gpu.cl.CreateBuffer(g_gpu.ctx, CL_MEM_READ_ONLY | CL_MEM_USE_HOST_PTR,
                                            (size_t)bytes, (void *)(w + abs_off), &err);
         if (err != CL_SUCCESS) { *err_out = (int)err; return NULL; }
+        *temp_out = 1;
         return mem;
     }
     while (g_gpu.cache_bytes + bytes > g_gpu.cache_max_bytes && g_gpu.cache_count > 0) {
@@ -793,8 +795,8 @@ void q4_gpu_gemm_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
     }
     size_t rb = gpu_row_bytes(type, cols);
     uint64_t bytes = (uint64_t)rb * rows;
-    int werr = 0;
-    cl_mem wb = gpu_weight_buffer(w, wlen, abs_off, type, (uint32_t)rows, cols, bytes, &werr);
+    int werr = 0, wtemp = 0;
+    cl_mem wb = gpu_weight_buffer(w, wlen, abs_off, type, (uint32_t)rows, cols, bytes, &werr, &wtemp);
     if (!wb) {
         g_gemm_cpu++;
         if (gpu_cpu_fallback(type, w, wlen, abs_off, rows, cols, x, B, y) != 0)
@@ -917,6 +919,7 @@ void q4_gpu_gemm_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
     }
     if (err == CL_SUCCESS)
         err = g_gpu.cl.EnqueueReadBuffer(g_gpu.q, g_gpu.out_buf, CL_TRUE, 0, y_need, y, 0, NULL, NULL);
+    if (wtemp) g_gpu.cl.ReleaseMemObject(wb);
     g_blocking_readbacks++;
     double t1 = gpu_now_ns();
     if (err != CL_SUCCESS) {
@@ -1031,8 +1034,8 @@ static int gpu_async_enqueue(const uint8_t *w, size_t wlen, uint64_t abs_off,
     AsyncSlot *s = &g_as[si];
     size_t rb = gpu_row_bytes(type, cols);
     uint64_t bytes = (uint64_t)rb * rows;
-    int werr = 0;
-    cl_mem wb = gpu_weight_buffer(w, wlen, abs_off, type, (uint32_t)rows, cols, bytes, &werr);
+    int werr = 0, wtemp = 0;
+    cl_mem wb = gpu_weight_buffer(w, wlen, abs_off, type, (uint32_t)rows, cols, bytes, &werr, &wtemp);
     if (!wb) return 0;
     uint64_t blocks = gpu_blocks(type, cols);
     size_t aq_need = (size_t)cols;
@@ -1093,6 +1096,7 @@ static int gpu_async_enqueue(const uint8_t *w, size_t wlen, uint64_t abs_off,
                 (int)err, type, (unsigned long long)rows, (unsigned long long)cols);
         return 0;
     }
+    if (wtemp) g_gpu.cl.ReleaseMemObject(wb);
     s->used = 1;
     s->type = type;
     s->abs_off = abs_off; s->rows = rows; s->cols = cols; s->bytes = bytes;
@@ -1576,6 +1580,10 @@ uint64_t q4_gpu_gemm_async(const uint8_t *w, size_t wlen, uint64_t abs_off,
                            uint64_t rows, uint64_t cols, uint32_t type,
                            const float *x, size_t xlen, uint64_t B,
                            float *y, size_t ylen) {
+    if (!gpu_env_is("Q4_GPU_PIPE", "1")) {
+        q4_gpu_gemm_f32(w, wlen, abs_off, rows, cols, type, x, xlen, B, y, ylen);
+        return 0u;
+    }
     if (B == 0 || rows == 0 || cols == 0 || ylen < rows * B || xlen < cols * B) {
         return q4_gpu_gemm_f32(w, wlen, abs_off, rows, cols, type, x, xlen, B, y, ylen), 0u;
     }
@@ -1589,8 +1597,8 @@ uint64_t q4_gpu_gemm_async(const uint8_t *w, size_t wlen, uint64_t abs_off,
     PipeSlot *s = &g_pipe[si];
     size_t rb = gpu_row_bytes(type, cols);
     uint64_t bytes = (uint64_t)rb * rows;
-    int werr = 0;
-    cl_mem wb = gpu_weight_buffer(w, wlen, abs_off, type, (uint32_t)rows, cols, bytes, &werr);
+    int werr = 0, wtemp = 0;
+    cl_mem wb = gpu_weight_buffer(w, wlen, abs_off, type, (uint32_t)rows, cols, bytes, &werr, &wtemp);
     if (!wb) return 0u;
     uint64_t blocks = gpu_blocks(type, cols);
     size_t aq_need = (size_t)B * (size_t)cols;
@@ -1664,6 +1672,7 @@ uint64_t q4_gpu_gemm_async(const uint8_t *w, size_t wlen, uint64_t abs_off,
     }
     if (err == CL_SUCCESS)
         err = g_gpu.cl.EnqueueReadBuffer(q, s->out, 0, 0, y_need, y, 0, NULL, NULL);
+    if (wtemp) g_gpu.cl.ReleaseMemObject(wb);
     if (err != CL_SUCCESS) {
         fprintf(stderr, "q4_gpu: async gemm enqueue failed err=%d type=%u rows=%llu cols=%llu B=%llu; sync fallback\n",
                 (int)err, type, (unsigned long long)rows, (unsigned long long)cols, (unsigned long long)B);
@@ -1896,4 +1905,15 @@ void q4_gpu_pipe_release(void) {
         free(s->h_aq); free(s->h_qd); free(s->h_bs); free(s->h_x16);
         memset(s, 0, sizeof(*s));
     }
+}
+
+void q4_gpu_cache_release(void) {
+    if (g_gpu.state != 1) return;
+    for (int i = 0; i < g_gpu.cache_count; ++i) {
+        WCacheEntry *e = &g_gpu.cache[i];
+        if (e->mem) g_gpu.cl.ReleaseMemObject(e->mem);
+        e->mem = NULL;
+    }
+    g_gpu.cache_count = 0;
+    g_gpu.cache_bytes = 0;
 }
