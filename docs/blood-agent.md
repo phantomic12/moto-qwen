@@ -895,9 +895,9 @@ Window: first 4,000 tokens of the first 20,000 bytes of `docs/blood-engine.md` (
 |---|---:|---:|---:|---:|---:|---|
 | f32 (`f32c`) | 4000 | 7924.303617 | 1.981075904 | **7.250540** | +0.13% | PASS |
 | q8_0 | 4000 | 7919.066027 | 1.979766507 | **7.241052** | -0.002% | PASS |
-| q4_0 | - | - | - | **pending** | - | Not run: phone battery 34% < 50% run rule |
+| q4_0 | 4000 | 7924.322779 | 1.981080695 | **7.250574** | +0.13% | PASS |
 
-Logs: `bench/step29_ppl4k_f32.log`, `bench/step29_ppl4k_q8_0.log`, `bench/step29_ppl4k_q4_0_pending.log`, summary `bench/step29_ppl_4k_result.json`. The short-window gate from step 28 remains 16.1508 q4_0 / 16.1966 f32 vs llama 15.9122, PASS.
+Logs: `bench/step29_ppl4k_f32.log`, `bench/step29_ppl4k_q8_0.log`, `bench/step29_ppl4k_q4_0.log` (rerun on the phone at 84-85% charging, `EXIT_0`, `qwen4_stack_16k`, `Q4_KV=q4_0`), summary `bench/step29_ppl_4k_result.json`. The short-window gate from step 28 remains 16.1508 q4_0 / 16.1966 f32 vs llama 15.9122, PASS.
 
 ### Defaults
 
@@ -909,7 +909,7 @@ Logs: `bench/step29_ppl4k_f32.log`, `bench/step29_ppl4k_q8_0.log`, `bench/step29
 
 Rule: q8_0 is the default for context up to 64k because it preserved 128/128 long-token match and the better short match, and its 64k KV size (680 MiB) is close to the existing 128k q4_0 budget (720 MiB). Keep q4_0 for 128k only where the context length needs the smaller cache. f32 remains diagnostic/override only (`Q4_KV=` on a 16k build), not a default.
 
-Next largest cost: routed MoE remains the largest prefill cost from step 28 (~31.0 s of ~103.2 s at 1,008 tokens). For this KV decision, the next largest memory cost is q8_0 at 128k (1,360 MiB, 640 MiB over q4_0), and the next largest quality cost is the remaining non-KV short-prompt divergence (f32 hits its first difference at 18 tokens, q8_0 at 32), plus the pending q4_0 4k PPL number.
+Next largest cost: routed MoE remains the largest prefill cost from step 28 (~31.0 s of ~103.2 s at 1,008 tokens). For this KV decision, the next largest memory cost is q8_0 at 128k (1,360 MiB, 640 MiB over q4_0), and the next largest quality cost is the remaining non-KV short-prompt divergence (f32 hits its first difference at 18 tokens, q8_0 at 32), plus the q4_0 short-prompt risk (11 vs 32).
 
 ## Step 30: TurboQuant turbo4 V (q8_0 K, host-only) (2026-12-25)
 

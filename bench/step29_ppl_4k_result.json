@@ -18,10 +18,14 @@
       "ppl": 7.241052050969012,
       "above_llama_pct": -0.0022195457587859124,
       "pass": true
+    },
+    "q4_0": {
+      "sum_nll": 7924.322779237693,
+      "count": 4000,
+      "nll_per_token": 1.9810806948094233,
+      "ppl": 7.250574410839409,
+      "above_llama_pct": 0.12928273388561617,
+      "pass": true
     }
-  },
-  "q4_0": {
-    "status": "pending",
-    "reason": "phone battery 34% below 50% run rule"
   }
 }

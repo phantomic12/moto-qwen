@@ -1,0 +1,13 @@
+q4_gpu: ready build_ms=1144.1 cache_max_mb=1408 verify=0 tb_force=4 lws_force=64 lws_dim=-1
+ppl_result: count=1024 sum_nll=2277.831757159668 nll_per_token=2.2244450753512384 ppl=9.24834924271367
+ppl_result: count=1024 sum_nll=2159.1874316068606 nll_per_token=2.108581476178575 ppl=8.236549252553132
+ppl_result: count=1024 sum_nll=1884.0956256394256 nll_per_token=1.8399371344135016 ppl=6.296142437897925
+ppl_result: count=928 sum_nll=1603.207964831739 nll_per_token=1.727594789689374 ppl=5.627103252110827
+ppl_done count=4000
+q4_gpu: calls=2152 syncs=0 gpu_ms=360388.600 avg_ms=167.467 traffic_mb=5523903.8 gbs=16.07 cache=413 entries=1380.7MB disabled=0 rss_kb=1499728 memavail_kb=1734196
+q4_gpu:   cpu_fallback_ms=0.000 quant_ms=14434.885
+q4_gpu:   Q4_K calls=1064 ms=135002.697 gbs=28.06
+q4_gpu:   Q5_K calls=640 ms=42530.778 gbs=25.76
+q4_gpu:   Q8_0 calls=440 ms=173569.319 gbs=4.27
+q4_gpu:   BF16 calls=8 ms=9285.807 gbs=18.07
+EXIT_0

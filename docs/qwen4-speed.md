@@ -832,11 +832,11 @@ Token match vs llama.cpp F32 KV. Short: 256-token prompt, 220 greedy tokens (`be
 |---|---:|---:|---:|---:|---|
 | f32 (`f32c`) | 4000 | 7924.303617 | **7.250540** | +0.13% | PASS |
 | q8_0 | 4000 | 7919.066027 | **7.241052** | -0.002% | PASS |
-| q4_0 | - | - | **pending** | - | Not run: phone battery 34% < 50% run rule |
+| q4_0 | 4000 | 7924.322779 | **7.250574** | +0.13% | PASS |
 
 Default rule now in `tools/qwen4-chat/start.sh`: `LLAMA_CTX <= 16384` -> `qwen4_stack_16k` + `q8_0`; `<= 65536` -> `qwen4_stack_64k` + `q8_0`; `> 65536` -> `qwen4_stack_128k` + `q4_0`. Explicit `Q4_KV`/`QWEN4_CHAT_BLOOD` override. q8_0 is the default up to 64k (64k q8_0 KV 680 MiB, close to the 128k q4_0 720 MiB budget) and is the safer agent-loop choice because q4_0 lost the short-prompt match earlier (11 vs 32); the 4k test matched 128/128 for q8_0, q4_0 and mix_even, but that is one long prompt/seed, so it does not remove the short-prompt risk. Keep q4_0 at 128k for its 720 MiB KV cache (q8_0 would be 1,360 MiB). f32 is diagnostic/override only.
 
-Next largest cost: routed MoE remains the largest prefill cost from step 28 (~31.0 s of ~103.2 s at 1,008 tokens). For KV, the next largest memory cost is q8_0 at 128k (1,360 MiB, 640 MiB over q4_0), and the next largest quality cost is the remaining non-KV short-prompt divergence (f32 first differs at 18, q8_0 at 32), plus the pending q4_0 4k PPL number.
+Next largest cost: routed MoE remains the largest prefill cost from step 28 (~31.0 s of ~103.2 s at 1,008 tokens). For KV, the next largest memory cost is q8_0 at 128k (1,360 MiB, 640 MiB over q4_0), and the next largest quality cost is the remaining non-KV short-prompt divergence (f32 first differs at 18, q8_0 at 32), plus the q4_0 short-prompt risk (11 vs 32).
 
 ## Step 30: TurboQuant turbo4 V, q8_0 K (host-only) (2026-12-25)
 
