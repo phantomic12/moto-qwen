@@ -1,0 +1,166 @@
+battery=86 status=Charging
+=== RUN off1 accel=off start=05:19:50 ===
+mem_before MemFree:=199860 MemAvailable:=3162916 Cached:=2034352 Active(file):=1284660 Inactive(file):=706788 Mlocked:=45100 SwapFree:=2413024 KReclaimable:=1437176 Slab:=592824 SReclaimable:=155324 SUnreclaim:=437500 
+temps cpuss-0=36400 cpuss-1=37200 cpuss-2=36800 cpuss-3=36400 cpu-1-0=36000 cpu-1-1=37200 cpu-1-2=37200 cpu-1-3=37200 cpu-1-4=36400 cpu-1-5=37200 cpu-1-6=36800 cpu-1-7=36800 cpu-1-8=36800 cpu-1-9=36800 cpu-1-10=36400 cpu-0-0=39200 cpu-0-1=40000 cpu-0-2=39200 nspss-0=38000 nspss-1=38000 nspss-2=38000 nspss-3=38000 gpuss-0=36100 gpuss-1=36100 gpuss-2=36100 gpuss-3=36100 gpuss-4=36500 gpuss-5=36500 gpuss-6=36500 gpuss-7=36500 
+rc=0 samples=13
+min_free_kb=104048 min_avail_kb=3125908 max_cached_kb=3333800 min_cached_kb=2035980 max_rss_kb=2389432 max_rssfile_kb=2285876 end_rssfile_kb=651040 max_minflt=96017 max_majflt=19559 max_rchar=508647 max_read_bytes=1907437568
+mem_after MemFree:=407668 MemAvailable:=3298924 Cached:=3162612 Active(file):=2651652 Inactive(file):=465352 Mlocked:=45100 SwapFree:=2278660 KReclaimable:=239820 Slab:=581560 SReclaimable:=150732 SUnreclaim:=430828 
+temps cpuss-0=49600 cpuss-1=48800 cpuss-2=47600 cpuss-3=47600 cpu-1-0=46400 cpu-1-1=47600 cpu-1-2=47200 cpu-1-3=46000 cpu-1-4=46000 cpu-1-5=46800 cpu-1-6=44800 cpu-1-7=46400 cpu-1-8=46000 cpu-1-9=45200 cpu-1-10=44800 cpu-0-0=48000 cpu-0-1=46800 cpu-0-2=49200 nspss-0=45600 nspss-1=45600 nspss-2=43600 nspss-3=44400 gpuss-0=42900 gpuss-1=42500 gpuss-2=43300 gpuss-3=42500 gpuss-4=43300 gpuss-5=43300 gpuss-6=42900 gpuss-7=43300 
+decode_profile tokens 8 total_ms_per_token 547.896
+decode_profile dense_qkvz         ms_per_token 67.460 share 12.3%
+decode_profile dense_ssm_out      ms_per_token 25.624 share 4.7%
+decode_profile dense_attn_q       ms_per_token 19.546 share 3.6%
+decode_profile dense_attn_output  ms_per_token 9.641 share 1.8%
+decode_profile routed_experts     ms_per_token 245.491 share 44.8%
+decode_profile attn_linear_state  ms_per_token 35.098 share 6.4%
+decode_profile ple_ffn_elem_emb   ms_per_token 17.586 share 3.2%
+decode_profile norms_hc           ms_per_token 0.621 share 0.1%
+decode_profile sampling_head      ms_per_token 32.986 share 6.0%
+decode_profile other_dense        ms_per_token 92.962 share 17.0%
+decode_profile attn_scores        ms_per_token 0.141 share 0.0%
+decode_profile attn_softmax       ms_per_token 0.015 share 0.0%
+decode_profile attn_value         ms_per_token 0.725 share 0.1%
+decode_profile kv_read_q4         ms_per_token 0.000 share 0.0%
+decode_profile SUMMARY moe_experts_ms 245.491 dense_layers_ms 215.233 attn_all_ms 35.980 attn_scores_ms 0.141 attn_softmax_ms 0.015 attn_value_ms 0.725 attn_linear_state_ms 35.098 kv_read_q4_ms 0.000
+decode_profile KV_BYTES bytes_per_token 0 total_bytes 0 kv_read_ms_per_token 0.000 achieved_gb_s 0.000
+bench threads: 4 tokens: 8 total_ms: 4414.749113 ms_per_token: 551.843639125
+battery=87 status=Charging
+=== RUN npu1 accel=npu start=05:20:31 ===
+mem_before MemFree:=251788 MemAvailable:=3262076 Cached:=3279440 Active(file):=2745572 Inactive(file):=488392 Mlocked:=45100 SwapFree:=2315268 KReclaimable:=241892 Slab:=583804 SReclaimable:=152800 SUnreclaim:=431004 
+temps cpuss-0=36800 cpuss-1=36800 cpuss-2=36000 cpuss-3=36400 cpu-1-0=35600 cpu-1-1=37600 cpu-1-2=37200 cpu-1-3=36400 cpu-1-4=36400 cpu-1-5=36400 cpu-1-6=36400 cpu-1-7=36400 cpu-1-8=36400 cpu-1-9=36400 cpu-1-10=36000 cpu-0-0=39600 cpu-0-1=39200 cpu-0-2=39600 nspss-0=38800 nspss-1=38000 nspss-2=38400 nspss-3=38400 gpuss-0=36500 gpuss-1=36500 gpuss-2=36500 gpuss-3=36900 gpuss-4=36500 gpuss-5=36900 gpuss-6=36900 gpuss-7=36900 
+rc=0 samples=12
+min_free_kb=127036 min_avail_kb=2612080 max_cached_kb=3281268 min_cached_kb=2217256 max_rss_kb=2028660 max_rssfile_kb=1923880 end_rssfile_kb=1877188 max_minflt=215115 max_majflt=10866 max_rchar=527201034 max_read_bytes=2123788288
+mem_after MemFree:=375424 MemAvailable:=3290952 Cached:=2631640 Active(file):=1591240 Inactive(file):=995340 Mlocked:=45100 SwapFree:=2258524 KReclaimable:=794516 Slab:=582300 SReclaimable:=150956 SUnreclaim:=431344 
+temps cpuss-0=48400 cpuss-1=48800 cpuss-2=49200 cpuss-3=48400 cpu-1-0=46800 cpu-1-1=48000 cpu-1-2=47600 cpu-1-3=46800 cpu-1-4=46000 cpu-1-5=46800 cpu-1-6=45200 cpu-1-7=45200 cpu-1-8=45600 cpu-1-9=45200 cpu-1-10=45200 cpu-0-0=48000 cpu-0-1=47200 cpu-0-2=47200 nspss-0=44800 nspss-1=45200 nspss-2=43600 nspss-3=44000 gpuss-0=42500 gpuss-1=42100 gpuss-2=42500 gpuss-3=42900 gpuss-4=42900 gpuss-5=42900 gpuss-6=42500 gpuss-7=42900 
+q4_accel: ready bin=/data/local/tmp/qnn-poc/ctx/head_w8a16r.bin graph=head_w8a16r in=2048 out=248320 in_scale=0.000722775352 in_off=-29117 out_scale=0.000389268214 out_off=-27260 verify=0 rss_kb=30336
+q4_accel: warmup_graph_ms=23.242
+decode_profile tokens 8 total_ms_per_token 417.235
+decode_profile dense_qkvz         ms_per_token 42.828 share 10.3%
+decode_profile dense_ssm_out      ms_per_token 15.543 share 3.7%
+decode_profile dense_attn_q       ms_per_token 12.324 share 3.0%
+decode_profile dense_attn_output  ms_per_token 6.370 share 1.5%
+decode_profile routed_experts     ms_per_token 219.933 share 52.7%
+decode_profile attn_linear_state  ms_per_token 32.550 share 7.8%
+decode_profile ple_ffn_elem_emb   ms_per_token 13.410 share 3.2%
+decode_profile norms_hc           ms_per_token 0.628 share 0.2%
+decode_profile sampling_head      ms_per_token 18.686 share 4.5%
+decode_profile other_dense        ms_per_token 54.069 share 13.0%
+decode_profile attn_scores        ms_per_token 0.144 share 0.0%
+decode_profile attn_softmax       ms_per_token 0.016 share 0.0%
+decode_profile attn_value         ms_per_token 0.733 share 0.2%
+decode_profile kv_read_q4         ms_per_token 0.000 share 0.0%
+decode_profile SUMMARY moe_experts_ms 219.933 dense_layers_ms 131.134 attn_all_ms 33.444 attn_scores_ms 0.144 attn_softmax_ms 0.016 attn_value_ms 0.733 attn_linear_state_ms 32.550 kv_read_q4_ms 0.000
+decode_profile KV_BYTES bytes_per_token 0 total_bytes 0 kv_read_ms_per_token 0.000 achieved_gb_s 0.000
+bench threads: 4 tokens: 8 total_ms: 3374.288645 ms_per_token: 421.786080625
+q4_accel: calls=8 total_ms=148.371 avg_ms=18.546 state=ready
+battery=87 status=Charging
+=== RUN off2 accel=off start=05:21:11 ===
+mem_before MemFree:=254732 MemAvailable:=3271960 Cached:=2732828 Active(file):=1669908 Inactive(file):=1017592 Mlocked:=45100 SwapFree:=2289500 KReclaimable:=795296 Slab:=582716 SReclaimable:=151736 SUnreclaim:=430980 
+temps cpuss-0=37200 cpuss-1=37600 cpuss-2=37200 cpuss-3=36800 cpu-1-0=37600 cpu-1-1=37600 cpu-1-2=37600 cpu-1-3=37200 cpu-1-4=37200 cpu-1-5=37200 cpu-1-6=36800 cpu-1-7=37200 cpu-1-8=37200 cpu-1-9=36800 cpu-1-10=36800 cpu-0-0=40000 cpu-0-1=39200 cpu-0-2=39600 nspss-0=38800 nspss-1=38400 nspss-2=38000 nspss-3=38400 gpuss-0=36500 gpuss-1=36500 gpuss-2=36500 gpuss-3=36500 gpuss-4=36500 gpuss-5=36500 gpuss-6=36500 gpuss-7=36900 
+rc=0 samples=10
+min_free_kb=123048 min_avail_kb=3183744 max_cached_kb=3344656 min_cached_kb=2728732 max_rss_kb=2385624 max_rssfile_kb=2283768 end_rssfile_kb=2283768 max_minflt=93255 max_majflt=9182 max_rchar=508647 max_read_bytes=1925414912
+mem_after MemFree:=276392 MemAvailable:=3298120 Cached:=3293220 Active(file):=2417184 Inactive(file):=830792 Mlocked:=45100 SwapFree:=2268252 KReclaimable:=239320 Slab:=581428 SReclaimable:=150232 SUnreclaim:=431196 
+temps cpuss-0=47200 cpuss-1=46800 cpuss-2=46400 cpuss-3=46400 cpu-1-0=46400 cpu-1-1=46400 cpu-1-2=45200 cpu-1-3=46000 cpu-1-4=44400 cpu-1-5=45600 cpu-1-6=44400 cpu-1-7=44800 cpu-1-8=45600 cpu-1-9=44800 cpu-1-10=44800 cpu-0-0=47200 cpu-0-1=46800 cpu-0-2=47200 nspss-0=44800 nspss-1=44800 nspss-2=44000 nspss-3=43600 gpuss-0=42100 gpuss-1=41700 gpuss-2=42500 gpuss-3=42100 gpuss-4=42900 gpuss-5=42900 gpuss-6=42500 gpuss-7=42900 
+decode_profile tokens 8 total_ms_per_token 411.031
+decode_profile dense_qkvz         ms_per_token 42.637 share 10.4%
+decode_profile dense_ssm_out      ms_per_token 14.873 share 3.6%
+decode_profile dense_attn_q       ms_per_token 12.380 share 3.0%
+decode_profile dense_attn_output  ms_per_token 6.443 share 1.6%
+decode_profile routed_experts     ms_per_token 210.541 share 51.2%
+decode_profile attn_linear_state  ms_per_token 28.589 share 7.0%
+decode_profile ple_ffn_elem_emb   ms_per_token 11.121 share 2.7%
+decode_profile norms_hc           ms_per_token 0.593 share 0.1%
+decode_profile sampling_head      ms_per_token 32.556 share 7.9%
+decode_profile other_dense        ms_per_token 50.535 share 12.3%
+decode_profile attn_scores        ms_per_token 0.127 share 0.0%
+decode_profile attn_softmax       ms_per_token 0.013 share 0.0%
+decode_profile attn_value         ms_per_token 0.621 share 0.2%
+decode_profile kv_read_q4         ms_per_token 0.000 share 0.0%
+decode_profile SUMMARY moe_experts_ms 210.541 dense_layers_ms 126.869 attn_all_ms 29.350 attn_scores_ms 0.127 attn_softmax_ms 0.013 attn_value_ms 0.621 attn_linear_state_ms 28.589 kv_read_q4_ms 0.000
+decode_profile KV_BYTES bytes_per_token 0 total_bytes 0 kv_read_ms_per_token 0.000 achieved_gb_s 0.000
+bench threads: 4 tokens: 8 total_ms: 3315.290936 ms_per_token: 414.411367
+battery=87 status=Charging
+=== RUN npu2 accel=npu start=05:21:51 ===
+mem_before MemFree:=195584 MemAvailable:=3279024 Cached:=3354568 Active(file):=2460364 Inactive(file):=849036 Mlocked:=45100 SwapFree:=2292060 KReclaimable:=239608 Slab:=581460 SReclaimable:=150516 SUnreclaim:=430944 
+temps cpuss-0=36800 cpuss-1=37600 cpuss-2=37200 cpuss-3=37200 cpu-1-0=36800 cpu-1-1=37200 cpu-1-2=38000 cpu-1-3=36800 cpu-1-4=36800 cpu-1-5=37200 cpu-1-6=36400 cpu-1-7=37200 cpu-1-8=37200 cpu-1-9=36800 cpu-1-10=36400 cpu-0-0=39600 cpu-0-1=38800 cpu-0-2=39600 nspss-0=38400 nspss-1=38400 nspss-2=38400 nspss-3=38400 gpuss-0=36500 gpuss-1=36100 gpuss-2=36500 gpuss-3=36500 gpuss-4=36100 gpuss-5=36100 gpuss-6=36500 gpuss-7=36500 
+rc=0 samples=14
+min_free_kb=142824 min_avail_kb=2632756 max_cached_kb=3355876 min_cached_kb=2196628 max_rss_kb=2019120 max_rssfile_kb=1913268 end_rssfile_kb=1264 max_minflt=216115 max_majflt=11022 max_rchar=527201034 max_read_bytes=1922334720
+mem_after MemFree:=276120 MemAvailable:=3292288 Cached:=2732996 Active(file):=1699524 Inactive(file):=988352 Mlocked:=45100 SwapFree:=2265472 KReclaimable:=793860 Slab:=581400 SReclaimable:=150300 SUnreclaim:=431100 
+temps cpuss-0=47200 cpuss-1=46800 cpuss-2=46400 cpuss-3=46800 cpu-1-0=46000 cpu-1-1=46000 cpu-1-2=46000 cpu-1-3=46400 cpu-1-4=45600 cpu-1-5=46000 cpu-1-6=45600 cpu-1-7=45600 cpu-1-8=46400 cpu-1-9=45200 cpu-1-10=45200 cpu-0-0=46800 cpu-0-1=46400 cpu-0-2=46800 nspss-0=44800 nspss-1=44800 nspss-2=42800 nspss-3=44000 gpuss-0=42100 gpuss-1=41700 gpuss-2=42100 gpuss-3=42100 gpuss-4=42500 gpuss-5=42900 gpuss-6=42100 gpuss-7=42100 
+q4_accel: ready bin=/data/local/tmp/qnn-poc/ctx/head_w8a16r.bin graph=head_w8a16r in=2048 out=248320 in_scale=0.000722775352 in_off=-29117 out_scale=0.000389268214 out_off=-27260 verify=0 rss_kb=30060
+q4_accel: warmup_graph_ms=31.856
+decode_profile tokens 8 total_ms_per_token 474.866
+decode_profile dense_qkvz         ms_per_token 51.734 share 10.9%
+decode_profile dense_ssm_out      ms_per_token 17.890 share 3.8%
+decode_profile dense_attn_q       ms_per_token 14.471 share 3.0%
+decode_profile dense_attn_output  ms_per_token 7.371 share 1.6%
+decode_profile routed_experts     ms_per_token 253.045 share 53.3%
+decode_profile attn_linear_state  ms_per_token 33.552 share 7.1%
+decode_profile ple_ffn_elem_emb   ms_per_token 14.839 share 3.1%
+decode_profile norms_hc           ms_per_token 0.637 share 0.1%
+decode_profile sampling_head      ms_per_token 18.812 share 4.0%
+decode_profile other_dense        ms_per_token 61.575 share 13.0%
+decode_profile attn_scores        ms_per_token 0.148 share 0.0%
+decode_profile attn_softmax       ms_per_token 0.017 share 0.0%
+decode_profile attn_value         ms_per_token 0.774 share 0.2%
+decode_profile kv_read_q4         ms_per_token 0.000 share 0.0%
+decode_profile SUMMARY moe_experts_ms 253.045 dense_layers_ms 153.042 attn_all_ms 34.491 attn_scores_ms 0.148 attn_softmax_ms 0.017 attn_value_ms 0.774 attn_linear_state_ms 33.552 kv_read_q4_ms 0.000
+decode_profile KV_BYTES bytes_per_token 0 total_bytes 0 kv_read_ms_per_token 0.000 achieved_gb_s 0.000
+bench threads: 4 tokens: 8 total_ms: 3838.884113 ms_per_token: 479.860514125
+q4_accel: calls=8 total_ms=149.396 avg_ms=18.674 state=ready
+battery=87 status=Charging
+=== RUN off3 accel=off start=05:22:32 ===
+mem_before MemFree:=153860 MemAvailable:=3268032 Cached:=2830380 Active(file):=1774900 Inactive(file):=1010256 Mlocked:=45100 SwapFree:=2296960 KReclaimable:=794584 Slab:=582008 SReclaimable:=151028 SUnreclaim:=430980 
+temps cpuss-0=37200 cpuss-1=37600 cpuss-2=36800 cpuss-3=37200 cpu-1-0=36400 cpu-1-1=37600 cpu-1-2=37200 cpu-1-3=37200 cpu-1-4=37200 cpu-1-5=38000 cpu-1-6=36800 cpu-1-7=36800 cpu-1-8=36800 cpu-1-9=37200 cpu-1-10=36800 cpu-0-0=39600 cpu-0-1=38800 cpu-0-2=40800 nspss-0=38400 nspss-1=38000 nspss-2=38000 nspss-3=38400 gpuss-0=36100 gpuss-1=36100 gpuss-2=36900 gpuss-3=36100 gpuss-4=35700 gpuss-5=36100 gpuss-6=35700 gpuss-7=36100 
+rc=0 samples=10
+min_free_kb=130304 min_avail_kb=3196872 max_cached_kb=3283704 min_cached_kb=2832848 max_rss_kb=2453136 max_rssfile_kb=2327416 end_rssfile_kb=2327416 max_minflt=93021 max_majflt=11318 max_rchar=508647 max_read_bytes=2138710016
+mem_after MemFree:=427408 MemAvailable:=3307172 Cached:=3151344 Active(file):=1946824 Inactive(file):=1159296 Mlocked:=45100 SwapFree:=2260292 KReclaimable:=239212 Slab:=581588 SReclaimable:=150124 SUnreclaim:=431464 
+temps cpuss-0=49200 cpuss-1=49600 cpuss-2=48400 cpuss-3=48800 cpu-1-0=47200 cpu-1-1=48400 cpu-1-2=48000 cpu-1-3=46800 cpu-1-4=47200 cpu-1-5=48400 cpu-1-6=46000 cpu-1-7=46400 cpu-1-8=47200 cpu-1-9=46000 cpu-1-10=46400 cpu-0-0=47600 cpu-0-1=48800 cpu-0-2=48400 nspss-0=45600 nspss-1=45200 nspss-2=44000 nspss-3=44400 gpuss-0=42500 gpuss-1=42100 gpuss-2=42500 gpuss-3=42500 gpuss-4=43300 gpuss-5=43700 gpuss-6=42900 gpuss-7=42500 
+decode_profile tokens 8 total_ms_per_token 418.216
+decode_profile dense_qkvz         ms_per_token 44.887 share 10.7%
+decode_profile dense_ssm_out      ms_per_token 16.784 share 4.0%
+decode_profile dense_attn_q       ms_per_token 13.113 share 3.1%
+decode_profile dense_attn_output  ms_per_token 6.577 share 1.6%
+decode_profile routed_experts     ms_per_token 204.402 share 48.9%
+decode_profile attn_linear_state  ms_per_token 28.877 share 6.9%
+decode_profile ple_ffn_elem_emb   ms_per_token 12.270 share 2.9%
+decode_profile norms_hc           ms_per_token 0.617 share 0.1%
+decode_profile sampling_head      ms_per_token 32.195 share 7.7%
+decode_profile other_dense        ms_per_token 57.738 share 13.8%
+decode_profile attn_scores        ms_per_token 0.134 share 0.0%
+decode_profile attn_softmax       ms_per_token 0.014 share 0.0%
+decode_profile attn_value         ms_per_token 0.609 share 0.1%
+decode_profile kv_read_q4         ms_per_token 0.000 share 0.0%
+decode_profile SUMMARY moe_experts_ms 204.402 dense_layers_ms 139.099 attn_all_ms 29.634 attn_scores_ms 0.134 attn_softmax_ms 0.014 attn_value_ms 0.609 attn_linear_state_ms 28.877 kv_read_q4_ms 0.000
+decode_profile KV_BYTES bytes_per_token 0 total_bytes 0 kv_read_ms_per_token 0.000 achieved_gb_s 0.000
+bench threads: 4 tokens: 8 total_ms: 3373.925363 ms_per_token: 421.740670375
+battery=87 status=Charging
+=== RUN npu3 accel=npu start=05:23:12 ===
+mem_before MemFree:=269856 MemAvailable:=3277152 Cached:=3277972 Active(file):=2037228 Inactive(file):=1195372 Mlocked:=45100 SwapFree:=2295620 KReclaimable:=240264 Slab:=582148 SReclaimable:=151172 SUnreclaim:=430976 
+temps cpuss-0=36400 cpuss-1=36400 cpuss-2=35600 cpuss-3=36400 cpu-1-0=35600 cpu-1-1=36400 cpu-1-2=36400 cpu-1-3=35600 cpu-1-4=35600 cpu-1-5=36400 cpu-1-6=35200 cpu-1-7=36000 cpu-1-8=36000 cpu-1-9=35600 cpu-1-10=36000 cpu-0-0=39600 cpu-0-1=40800 cpu-0-2=39200 nspss-0=38400 nspss-1=38400 nspss-2=38000 nspss-3=37600 gpuss-0=36100 gpuss-1=36500 gpuss-2=36500 gpuss-3=36500 gpuss-4=36100 gpuss-5=36100 gpuss-6=36500 gpuss-7=36500 
+rc=0 samples=15
+min_free_kb=158192 min_avail_kb=2623856 max_cached_kb=3279596 min_cached_kb=2177564 max_rss_kb=2042188 max_rssfile_kb=1936564 end_rssfile_kb=1904024 max_minflt=215126 max_majflt=14539 max_rchar=527201034 max_read_bytes=1798877184
+mem_after MemFree:=366856 MemAvailable:=3290584 Cached:=2640764 Active(file):=1518440 Inactive(file):=1077020 Mlocked:=45100 SwapFree:=2270116 KReclaimable:=793836 Slab:=581276 SReclaimable:=150284 SUnreclaim:=430992 
+temps cpuss-0=48000 cpuss-1=48000 cpuss-2=48000 cpuss-3=48000 cpu-1-0=46400 cpu-1-1=47600 cpu-1-2=46400 cpu-1-3=46800 cpu-1-4=45600 cpu-1-5=46400 cpu-1-6=45600 cpu-1-7=46000 cpu-1-8=45600 cpu-1-9=46000 cpu-1-10=45600 cpu-0-0=47600 cpu-0-1=46400 cpu-0-2=47200 nspss-0=45200 nspss-1=44800 nspss-2=43600 nspss-3=44000 gpuss-0=42100 gpuss-1=41700 gpuss-2=42500 gpuss-3=42100 gpuss-4=43300 gpuss-5=42900 gpuss-6=42900 gpuss-7=42900 
+q4_accel: ready bin=/data/local/tmp/qnn-poc/ctx/head_w8a16r.bin graph=head_w8a16r in=2048 out=248320 in_scale=0.000722775352 in_off=-29117 out_scale=0.000389268214 out_off=-27260 verify=0 rss_kb=30020
+q4_accel: warmup_graph_ms=41.914
+decode_profile tokens 8 total_ms_per_token 532.637
+decode_profile dense_qkvz         ms_per_token 72.699 share 13.6%
+decode_profile dense_ssm_out      ms_per_token 24.576 share 4.6%
+decode_profile dense_attn_q       ms_per_token 18.850 share 3.5%
+decode_profile dense_attn_output  ms_per_token 9.999 share 1.9%
+decode_profile routed_experts     ms_per_token 246.249 share 46.2%
+decode_profile attn_linear_state  ms_per_token 33.664 share 6.3%
+decode_profile ple_ffn_elem_emb   ms_per_token 17.113 share 3.2%
+decode_profile norms_hc           ms_per_token 0.641 share 0.1%
+decode_profile sampling_head      ms_per_token 18.647 share 3.5%
+decode_profile other_dense        ms_per_token 89.309 share 16.8%
+decode_profile attn_scores        ms_per_token 0.154 share 0.0%
+decode_profile attn_softmax       ms_per_token 0.015 share 0.0%
+decode_profile attn_value         ms_per_token 0.721 share 0.1%
+decode_profile kv_read_q4         ms_per_token 0.000 share 0.0%
+decode_profile SUMMARY moe_experts_ms 246.249 dense_layers_ms 215.434 attn_all_ms 34.554 attn_scores_ms 0.154 attn_softmax_ms 0.015 attn_value_ms 0.721 attn_linear_state_ms 33.664 kv_read_q4_ms 0.000
+decode_profile KV_BYTES bytes_per_token 0 total_bytes 0 kv_read_ms_per_token 0.000 achieved_gb_s 0.000
+bench threads: 4 tokens: 8 total_ms: 4293.358436 ms_per_token: 536.6698045
+q4_accel: calls=8 total_ms=148.324 avg_ms=18.541 state=ready
+ALL_DONE 05:23:54

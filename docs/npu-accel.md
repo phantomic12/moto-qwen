@@ -229,3 +229,111 @@ or crash occurred.
    matmul/forward path; measure 512- and 1,984-token prompts on that path.
 3. For W4 quality, use group/blockwise quantisation or another calibration
    set if W4 speed is needed; per-row W4 was too lossy here (RMS rel ~9-18%).
+
+## 7. Memory-pressure test and fix attempt (2026-12-25)
+
+Phone battery was 85-100% (charging/Full) for every run; no run went below 50%.
+No phone jobs other than this test ran. Production binaries were not replaced;
+the test binary was `/data/local/tmp/q4android/qwen4_stack_npuprof` (a diagnostic
+build from current source with `Q4_PROFILE=1`; original
+`/data/local/tmp/q4android/qwen4_stack_npu` was not touched). That test binary was
+pushed/overwritten several times during the experiments; its final hash was
+`d201bd686671e8831851ba1de8a76354e59b2ab7ffd7a1f15b39af3ceac5c4e1`. The profiling
+baseline was built from current source, which includes step-28/29 changes, so its
+absolute CPU baseline is faster than the old `qwen4_stack_npu` (414-437 ms/token
+here vs 465-519 ms/token in section 5). All comparisons below are paired with the
+same binary. Experimental C hooks were reverted after the measurements; no source
+change was kept because no quality-preserving fix won.
+
+### 7.1 Fault measurement: same prompt, cooled, 8 tokens, three pairs
+
+Command pattern: `Q4_THREADS=4 Q4_EXPERT_CACHE=0 Q4_PROFILE=1 taskset ff
+./qwen4_stack_npuprof S1 S2 BENCH B /tmp/unused 8`, with 30 s cooling between
+runs (temperatures returned to the 36-39 C baseline before each run). `npu` runs
+added `Q4_ACCEL=npu Q4_ACCEL_BIN=.../head_w8a16r.bin`. Sampling every 250 ms of
+`/proc/meminfo`, `/proc/<pid>/status` and `/proc/<pid>/stat` (`bench/npu_step1.log`):
+
+| Run | ms/token | Cached before -> after (MiB) | min MemAvailable (MiB) | max RssFile (MiB) | max majflt (8 tok) |
+|---|---:|---:|---:|---:|---:|
+| off 1 (cold start) | 551.8 | 1987 -> 3088 | 3053 | 2232 | 19,559 |
+| npu 1 | 421.8 | 3203 -> 2570 | 2551 | 1879 | 10,866 |
+| off 2 | 414.4 | 2669 -> 3216 | 3109 | 2230 | 9,182 |
+| npu 2 | 479.9 | 3276 -> 2669 | 2571 | 1868 | 11,022 |
+| off 3 | 421.7 | 2764 -> 3077 | 3122 | 2273 | 11,318 |
+| npu 3 | 536.7 | 3201 -> 2579 | 2562 | 1891 | 14,539 |
+
+Warm CPU runs: 414.4 and 421.7 ms/token (median 418.1). NPU runs: 421.8,
+479.9, 536.7 (median 479.9, mean 479.5): **NPU W8 is 61.8 ms/token (14.8%)
+slower than the warm CPU baseline**, not faster. Min free was 74-164 MiB in all
+runs (off 2 123,048 kB; off 3 130,304 kB; npu 1 127,036 kB; npu 2 142,824 kB;
+npu 3 158,192 kB). Min MemAvailable is the clearer signal: off 3,053-3,122 MiB,
+npu 2,551-2,571 MiB (**-550 to -570 MiB**).
+
+Per-phase split (`decode_profile`, ms/token; off 2/3 average vs npu 1/2/3 average):
+
+| Phase | off | npu | delta |
+|---|---:|---:|---:|
+| sampling_head (CPU head vs NPU head) | 32.376 | 18.715 | **-13.661** |
+| routed_experts | 207.471 | 239.742 | +32.271 |
+| other_dense | 54.136 | 68.318 | +14.181 |
+| dense_qkvz | 43.762 | 55.754 | +11.992 |
+| attn_linear_state | 28.733 | 33.255 | +4.522 |
+| dense_ssm_out | 15.828 | 19.336 | +3.508 |
+| ple_ffn_elem_emb | 11.695 | 15.121 | +3.425 |
+| dense_attn_q | 12.747 | 15.215 | +2.469 |
+| dense_attn_output | 6.510 | 7.913 | +1.403 |
+| attn_value/softmax/scores + norms_hc | 0.764 | 0.943 | +0.179 |
+
+CPU phases slowed by **+73.9 ms/token** total while the head saved only 13.7 ms.
+
+### 7.2 Is the page-cache theory right?
+
+**Yes.** The NPU context takes about 570 MiB of RAM (`min MemAvailable` drops
+550-570 MiB; `KReclaimable` jumps from ~240 MiB to ~793 MiB, +553 MiB). During
+NPU runs the model file pages are evicted: `RssFile` peaks 350-405 MiB lower
+(1,868-1,891 vs 2,230-2,273 MiB), `Cached` after the run falls 530-610 MiB
+(3,201-3,276 -> 2,570-2,579 MiB), and warm major faults rise from 1,281/token
+average (9,182 and 11,318 over 8 tokens) to 1,518/token (10,866, 11,022, 14,539;
++18.5%). Every CPU phase is slower, which is the page-cache/UFS refault cost
+predicted earlier. The effect is not huge enough to explain every millisecond
+(UFS timing and CPU variance are also present), but the eviction is direct and
+reproducible.
+
+### 7.3 Fix attempts (each measured in a cooled pair)
+
+| Attempt | Result | Verdict |
+|---|---|---|
+| Drop unused 512 MB context-binary file cache after load (`posix_fadvise(POSIX_FADV_DONTNEED)`) | off 489.3/424.2/436.9, npu 446.4/540.6/518.8 ms/token; Cached still fell ~630 MiB | No fix; the NPU context itself, not the file cache, is the pressure |
+| mlock hot dense range 1,350 MiB (`off=7388 MB`) | `mlock rc=-1 errno=12 ENOMEM`; RLIMIT_MEMLOCK is 64 MiB | Rejected by 64 MiB budget |
+| mlock 60 MiB of dense weights (within 64 MiB limit) | lock succeeded (100 ms), off 434.3, npu 498.4 ms/token | No benefit |
+| `madvise(MADV_SEQUENTIAL)` on whole shard-1 mmap (9,300 MiB) | off 417.6, npu 667.3 ms/token | Hurts (readahead overfetch) |
+| `madvise(MADV_WILLNEED)` on dense range (1,350 MiB) before loop | off 381.3, npu 499.2 ms/token; call 0.5 ms async | No benefit |
+| Prefetch 64 MiB of shared-expert dense weights during NPU head (`madvise WILLNEED` at off 7388 MB each call) | off 364.5, npu 527.4 ms/token | Hurts |
+| Release HTP context between tokens (`Q4_ACCEL_RELEASE=1`) | off 441.9, npu 3,733.9 ms/token; `init_ms=1,024`; reload ~1 s/token and `contextCreateFromBinary` failed after token 4 in this experimental path | Rejected: reload costs far more than the 14 ms head save |
+| `Q4_RELEASE_CACHE=0` | off 569.6 (noisy), npu 470.2 ms/token; code path is only in SERVE, not BENCH | No effect on this benchmark |
+| Smaller HTP context: existing W4 head (`head_w4a16r.bin`, 258 MB vs 512 MB) | off 439.1, **npu 400.4 ms/token (NPU wins by 38.7 ms, 8.8%)**; min MemAvailable 2,944 MiB vs ~2,630 for W8; major faults 8,453 vs 10,866-14,539; head 9.9 vs 33.7 ms | Footprint fix works for speed/memory, but **W4 quality fails** (RMS rel ~9.1%, argmax flipped 310 -> 11, top-5 changed; section 4) |
+
+W8A8 was not built: its weights are still 8-bit, so the context footprint stays
+512 MB; W4 is the only smaller existing context. Splitting the W8 head into
+chunks and loading one chunk at a time would save memory only by reloading
+contexts: measured context init is ~1.0 s per 512 MB binary (~0.25 s per
+quarter), far above the 13.7 ms head save. A smaller graph buffer can recover at
+most the ~58 MiB gap between the 512 MB binary and the ~570 MiB NPU allocation,
+which is much less than the ~300 MiB footprint reduction that the W4 test shows
+is needed to break even.
+
+### 7.4 Conclusion and next step
+
+The page-cache theory was right, but **no quality-preserving fix made the W8 NPU
+head beat the CPU baseline end to end on the phone**. The only measurement that
+flipped the sign was the 258 MB W4 context, and W4 fails logit parity. Per step
+3, work stops here: dense layers were not moved to the NPU, no batched prefill
+experiment was run, no KV/MoE kernel was changed, and production files were left
+alone. Recommendation next: if the NPU head is still wanted, target a
+quality-preserving head context below ~300 MB, for example group/blockwise W4,
+or W4 only as a top-K prefilter followed by exact CPU Q4_K logits for those K
+rows (the stored 8-token final logits show the CPU top-5 at W4 ranks 0,1,2,3,9,
+so top-10/64 refinement is promising but needs a multi-token parity check).
+Otherwise keep the CPU head: it is only 32 ms of a 430 ms token (7.4%), and the
+largest next cost is still routed_experts (~207 ms, 48.8%), followed by dense
+layers/other_dense (~54 ms) and dense_qkvz (~44 ms).

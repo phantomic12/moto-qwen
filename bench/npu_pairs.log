@@ -1,0 +1,211 @@
+battery=100 status=Charging
+=== PAIR mlock60 RUN off accel=off start=05:35:42 ===
+mem_before MemFree:=137524 MemAvailable:=3318664 Cached:=2895544 Mlocked:=45100 KReclaimable:=796664 
+rc=0 samples=12
+min_free_kb=136768 min_avail_kb=3258212 max_cached_kb=3372876 min_cached_kb=2843604 max_rssfile_kb=2329228 max_majflt=10962
+mem_after MemFree:=372124 MemAvailable:=3385900 Cached:=3285752 Mlocked:=45100 KReclaimable:=238872 
+decode_profile tokens 8 total_ms_per_token 430.780
+decode_profile dense_qkvz         ms_per_token 47.863 share 11.1%
+decode_profile routed_experts     ms_per_token 210.220 share 48.8%
+decode_profile sampling_head      ms_per_token 32.001 share 7.4%
+decode_profile other_dense        ms_per_token 58.521 share 13.6%
+bench threads: 4 tokens: 8 total_ms: 3474.781144 ms_per_token: 434.347643
+battery=100 status=Charging
+=== PAIR mlock60 RUN npu accel=npu start=05:36:16 ===
+mem_before MemFree:=219816 MemAvailable:=3347092 Cached:=3397544 Mlocked:=45100 KReclaimable:=240568 
+rc=0 samples=18
+min_free_kb=154212 min_avail_kb=2631428 max_cached_kb=3397552 min_cached_kb=2279324 max_rssfile_kb=1982068 max_majflt=12194
+mem_after MemFree:=299876 MemAvailable:=3362036 Cached:=2780004 Mlocked:=45100 KReclaimable:=793420 
+q4_accel: ready bin=/data/local/tmp/qnn-poc/ctx/head_w8a16r.bin graph=head_w8a16r in=2048 out=248320 in_scale=0.000722775352 in_off=-29117 out_scale=0.000389268214 out_off=-27260 verify=0 rss_kb=30156
+q4_accel: init_ms=1033.841
+q4_accel: warmup_graph_ms=23.356
+q4_accel: mlock off_mb=7388 len_mb=60.0 rc=0 errno=0 ms=100.232
+decode_profile tokens 8 total_ms_per_token 493.616
+decode_profile dense_qkvz         ms_per_token 59.603 share 12.1%
+decode_profile routed_experts     ms_per_token 248.076 share 50.3%
+decode_profile sampling_head      ms_per_token 18.737 share 3.8%
+decode_profile other_dense        ms_per_token 71.337 share 14.5%
+bench threads: 4 tokens: 8 total_ms: 3987.388488 ms_per_token: 498.423561
+q4_accel: calls=8 total_ms=148.807 avg_ms=18.601 state=ready
+PAIR_DONE mlock60 05:36:52
+battery=100 status=Charging
+=== PAIR adv_seq RUN off accel=off start=05:36:59 ===
+mem_before MemFree:=259680 MemAvailable:=3360148 Cached:=2817604 Mlocked:=45100 KReclaimable:=793600 
+rc=0 samples=12
+min_free_kb=140936 min_avail_kb=3264336 max_cached_kb=3387964 min_cached_kb=2817600 max_rssfile_kb=2288292 max_majflt=13557
+mem_after MemFree:=358988 MemAvailable:=3378896 Cached:=3291796 Mlocked:=45100 KReclaimable:=238904 
+decode_profile tokens 8 total_ms_per_token 414.121
+decode_profile dense_qkvz         ms_per_token 43.130 share 10.4%
+decode_profile routed_experts     ms_per_token 208.176 share 50.3%
+decode_profile sampling_head      ms_per_token 33.044 share 8.0%
+decode_profile other_dense        ms_per_token 52.459 share 12.7%
+bench threads: 4 tokens: 8 total_ms: 3340.76302 ms_per_token: 417.5953775
+battery=100 status=Charging
+=== PAIR adv_seq RUN npu accel=npu start=05:37:33 ===
+mem_before MemFree:=269052 MemAvailable:=3358980 Cached:=3361528 Mlocked:=45100 KReclaimable:=239380 
+rc=0 samples=22
+min_free_kb=126244 min_avail_kb=2682756 max_cached_kb=3361524 min_cached_kb=2267252 max_rssfile_kb=1789840 max_majflt=10350
+mem_after MemFree:=254028 MemAvailable:=3344108 Cached:=2807480 Mlocked:=45100 KReclaimable:=793456 
+q4_accel: ready bin=/data/local/tmp/qnn-poc/ctx/head_w8a16r.bin graph=head_w8a16r in=2048 out=248320 in_scale=0.000722775352 in_off=-29117 out_scale=0.000389268214 out_off=-27260 verify=0 rss_kb=30068
+q4_accel: init_ms=1011.037
+q4_accel: warmup_graph_ms=27.941
+q4_accel: advise mode=sequential off_mb=0 len_mb=9300.3 rc=0 errno=0 ms=0.012
+decode_profile tokens 8 total_ms_per_token 662.781
+decode_profile dense_qkvz         ms_per_token 117.474 share 17.7%
+decode_profile routed_experts     ms_per_token 199.796 share 30.1%
+decode_profile sampling_head      ms_per_token 19.024 share 2.9%
+decode_profile other_dense        ms_per_token 182.739 share 27.6%
+bench threads: 4 tokens: 8 total_ms: 5338.62104 ms_per_token: 667.32763
+q4_accel: calls=8 total_ms=151.154 avg_ms=18.894 state=ready
+PAIR_DONE adv_seq 05:38:10
+battery=100 status=Charging
+=== PAIR adv_will_dense RUN off accel=off start=05:38:18 ===
+mem_before MemFree:=201380 MemAvailable:=3337316 Cached:=2852916 Mlocked:=45100 KReclaimable:=793904 
+rc=0 samples=10
+min_free_kb=154316 min_avail_kb=3252916 max_cached_kb=3375052 min_cached_kb=2852916 max_rssfile_kb=2343172 max_majflt=8023
+mem_after MemFree:=489440 MemAvailable:=3381924 Cached:=3164944 Mlocked:=45100 KReclaimable:=238860 
+decode_profile tokens 8 total_ms_per_token 377.288
+decode_profile dense_qkvz         ms_per_token 42.823 share 11.4%
+decode_profile routed_experts     ms_per_token 171.570 share 45.5%
+decode_profile sampling_head      ms_per_token 32.074 share 8.5%
+decode_profile other_dense        ms_per_token 56.637 share 15.0%
+bench threads: 4 tokens: 8 total_ms: 3050.543489 ms_per_token: 381.317936125
+battery=100 status=Full
+=== PAIR adv_will_dense RUN npu accel=npu start=05:38:51 ===
+mem_before MemFree:=126048 MemAvailable:=3286252 Cached:=3431300 Mlocked:=45100 KReclaimable:=240464 
+rc=0 samples=17
+min_free_kb=101508 min_avail_kb=2647468 max_cached_kb=3431296 min_cached_kb=1948556 max_rssfile_kb=1961356 max_majflt=11805
+mem_after MemFree:=343652 MemAvailable:=3355376 Cached:=2729664 Mlocked:=45100 KReclaimable:=793364 
+q4_accel: ready bin=/data/local/tmp/qnn-poc/ctx/head_w8a16r.bin graph=head_w8a16r in=2048 out=248320 in_scale=0.000722775352 in_off=-29117 out_scale=0.000389268214 out_off=-27260 verify=0 rss_kb=30324
+q4_accel: init_ms=1037.312
+q4_accel: warmup_graph_ms=33.500
+q4_accel: advise mode=willneed off_mb=7388 len_mb=1350.0 rc=0 errno=0 ms=0.517
+decode_profile tokens 8 total_ms_per_token 494.525
+decode_profile dense_qkvz         ms_per_token 66.436 share 13.4%
+decode_profile routed_experts     ms_per_token 238.296 share 48.2%
+decode_profile sampling_head      ms_per_token 18.733 share 3.8%
+decode_profile other_dense        ms_per_token 75.102 share 15.2%
+bench threads: 4 tokens: 8 total_ms: 3993.378592 ms_per_token: 499.172324
+q4_accel: calls=8 total_ms=148.818 avg_ms=18.602 state=ready
+PAIR_DONE adv_will_dense 05:39:27
+battery=100 status=Full
+=== PAIR ctx_w4 RUN off accel=off start=05:39:32 ===
+mem_before MemFree:=216036 MemAvailable:=3336184 Cached:=2836752 Mlocked:=45100 KReclaimable:=794452 
+rc=0 samples=12
+min_free_kb=146528 min_avail_kb=3263080 max_cached_kb=3389004 min_cached_kb=2836756 max_rssfile_kb=2315628 max_majflt=13809
+mem_after MemFree:=315780 MemAvailable:=3379392 Cached:=3335388 Mlocked:=45100 KReclaimable:=238844 
+decode_profile tokens 8 total_ms_per_token 435.254
+decode_profile dense_qkvz         ms_per_token 47.411 share 10.9%
+decode_profile routed_experts     ms_per_token 215.472 share 49.5%
+decode_profile sampling_head      ms_per_token 33.683 share 7.7%
+decode_profile other_dense        ms_per_token 56.359 share 12.9%
+bench threads: 4 tokens: 8 total_ms: 3512.483696 ms_per_token: 439.060462
+battery=100 status=Full
+=== PAIR ctx_w4 RUN npu accel=npu start=05:40:06 ===
+mem_before MemFree:=225460 MemAvailable:=3357660 Cached:=3403652 Mlocked:=45100 KReclaimable:=239288 
+rc=0 samples=14
+min_free_kb=124764 min_avail_kb=2944092 max_cached_kb=3403648 min_cached_kb=2856520 max_rssfile_kb=2126260 max_majflt=8453
+mem_after MemFree:=369704 MemAvailable:=3357404 Cached:=2953492 Mlocked:=45100 KReclaimable:=544936 
+q4_accel: ready bin=/data/local/tmp/qnn-poc/ctx/head_w4a16r.bin graph=head_w4a16r in=2048 out=248320 in_scale=0.000722775352 in_off=-29117 out_scale=0.000382456667 out_off=-27423 verify=0 rss_kb=30240
+q4_accel: init_ms=765.804
+q4_accel: warmup_graph_ms=15.042
+decode_profile tokens 8 total_ms_per_token 395.773
+decode_profile dense_qkvz         ms_per_token 51.025 share 12.9%
+decode_profile routed_experts     ms_per_token 191.294 share 48.3%
+decode_profile sampling_head      ms_per_token 9.963 share 2.5%
+decode_profile other_dense        ms_per_token 59.578 share 15.1%
+bench threads: 4 tokens: 8 total_ms: 3202.860624 ms_per_token: 400.357578
+q4_accel: calls=8 total_ms=78.889 avg_ms=9.861 state=ready
+PAIR_DONE ctx_w4 05:40:41
+battery=100 status=Full
+=== PAIR prefetch64 RUN off accel=off start=05:43:12 ===
+mem_before MemFree:=272872 MemAvailable:=3303960 Cached:=3029780 Mlocked:=45100 KReclaimable:=512268 
+rc=0 samples=10
+min_free_kb=53672 min_avail_kb=3231452 max_cached_kb=3368524 min_cached_kb=3029880 max_rssfile_kb=2315112 max_majflt=7394
+mem_after MemFree:=296152 MemAvailable:=3356376 Cached:=3332264 Mlocked:=45100 KReclaimable:=238924 
+decode_profile tokens 8 total_ms_per_token 361.078
+decode_profile dense_qkvz         ms_per_token 41.075 share 11.4%
+decode_profile routed_experts     ms_per_token 167.074 share 46.3%
+decode_profile sampling_head      ms_per_token 32.501 share 9.0%
+decode_profile other_dense        ms_per_token 48.260 share 13.4%
+bench threads: 4 tokens: 8 total_ms: 2916.296041 ms_per_token: 364.537005125
+battery=100 status=Full
+=== PAIR prefetch64 RUN npu accel=npu start=05:43:45 ===
+mem_before MemFree:=239436 MemAvailable:=3338260 Cached:=3370472 Mlocked:=45100 KReclaimable:=239120 
+rc=0 samples=18
+min_free_kb=131124 min_avail_kb=2701356 max_cached_kb=3379748 min_cached_kb=2231600 max_rssfile_kb=1955232 max_majflt=13344
+mem_after MemFree:=408540 MemAvailable:=3355600 Cached:=2664288 Mlocked:=45100 KReclaimable:=793436 
+q4_accel: ready bin=/data/local/tmp/qnn-poc/ctx/head_w8a16r.bin graph=head_w8a16r in=2048 out=248320 in_scale=0.000722775352 in_off=-29117 out_scale=0.000389268214 out_off=-27260 verify=0 rss_kb=30160
+q4_accel: init_ms=1050.814
+q4_accel: warmup_graph_ms=20.425
+q4_accel: prefetch off_mb=7388 len_mb=64.0 rc=0 errno=0 start_ms=0.005
+decode_profile tokens 8 total_ms_per_token 522.633
+decode_profile dense_qkvz         ms_per_token 61.381 share 11.7%
+decode_profile routed_experts     ms_per_token 271.383 share 51.9%
+decode_profile sampling_head      ms_per_token 18.855 share 3.6%
+decode_profile other_dense        ms_per_token 73.009 share 14.0%
+bench threads: 4 tokens: 8 total_ms: 4218.866613 ms_per_token: 527.358326625
+q4_accel: calls=8 total_ms=148.988 avg_ms=18.624 state=ready
+PAIR_DONE prefetch64 05:44:21
+battery=100 status=Full
+=== PAIR release RUN off accel=off start=05:44:26 ===
+mem_before MemFree:=319508 MemAvailable:=3339744 Cached:=2736952 Mlocked:=45100 KReclaimable:=793896 
+rc=0 samples=12
+min_free_kb=151208 min_avail_kb=3266976 max_cached_kb=3368920 min_cached_kb=2736948 max_rssfile_kb=2366800 max_majflt=9595
+mem_after MemFree:=465596 MemAvailable:=3386360 Cached:=3192444 Mlocked:=45100 KReclaimable:=239088 
+decode_profile tokens 8 total_ms_per_token 437.873
+decode_profile dense_qkvz         ms_per_token 48.163 share 11.0%
+decode_profile routed_experts     ms_per_token 224.765 share 51.3%
+decode_profile sampling_head      ms_per_token 32.124 share 7.3%
+decode_profile other_dense        ms_per_token 54.398 share 12.4%
+bench threads: 4 tokens: 8 total_ms: 3535.233801 ms_per_token: 441.904225125
+battery=100 status=Full
+=== PAIR release RUN npu accel=npu start=05:45:00 ===
+mem_before MemFree:=287312 MemAvailable:=3344740 Cached:=3328276 Mlocked:=45100 KReclaimable:=240108 
+rc=0 samples=219
+min_free_kb=15920 min_avail_kb=457168 max_cached_kb=3328268 min_cached_kb=339012 max_rssfile_kb=1723824 max_majflt=152378
+mem_after MemFree:=680608 MemAvailable:=2087616 Cached:=666316 Mlocked:=45108 KReclaimable:=1252220 
+q4_accel: ready bin=/data/local/tmp/qnn-poc/ctx/head_w8a16r.bin graph=head_w8a16r in=2048 out=248320 in_scale=0.000722775352 in_off=-29117 out_scale=0.000389268214 out_off=-27260 verify=0 rss_kb=30180
+q4_accel: init_ms=1024.420
+q4_accel: warmup_graph_ms=25.366
+q4_accel: ready bin=/data/local/tmp/qnn-poc/ctx/head_w8a16r.bin graph=head_w8a16r in=2048 out=248320 in_scale=0.000722775352 in_off=-29117 out_scale=0.000389268214 out_off=-27260 verify=0 rss_kb=1439208
+q4_accel: ready bin=/data/local/tmp/qnn-poc/ctx/head_w8a16r.bin graph=head_w8a16r in=2048 out=248320 in_scale=0.000722775352 in_off=-29117 out_scale=0.000389268214 out_off=-27260 verify=0 rss_kb=954776
+q4_accel: ready bin=/data/local/tmp/qnn-poc/ctx/head_w8a16r.bin graph=head_w8a16r in=2048 out=248320 in_scale=0.000722775352 in_off=-29117 out_scale=0.000389268214 out_off=-27260 verify=0 rss_kb=508780
+q4_accel: contextCreateFromBinary failed
+decode_profile tokens 8 total_ms_per_token 3718.142
+decode_profile dense_qkvz         ms_per_token 181.967 share 4.9%
+decode_profile routed_experts     ms_per_token 482.014 share 13.0%
+decode_profile sampling_head      ms_per_token 2486.996 share 66.9%
+decode_profile other_dense        ms_per_token 282.040 share 7.6%
+bench threads: 4 tokens: 8 total_ms: 29871.436863 ms_per_token: 3733.929607875
+q4_accel: state=failed
+PAIR_DONE release 05:46:46
+battery=100 status=Full
+=== PAIR relcache0 RUN off accel=off start=05:46:56 ===
+mem_before MemFree:=550724 MemAvailable:=3139996 Cached:=773412 Mlocked:=45108 KReclaimable:=2326892 
+rc=0 samples=16
+min_free_kb=52648 min_avail_kb=3127696 max_cached_kb=3464608 min_cached_kb=773440 max_rssfile_kb=2347688 max_majflt=19230
+mem_after MemFree:=523840 MemAvailable:=3436504 Cached:=3190532 Mlocked:=45108 KReclaimable:=227280 
+decode_profile tokens 8 total_ms_per_token 564.905
+decode_profile dense_qkvz         ms_per_token 76.382 share 13.5%
+decode_profile routed_experts     ms_per_token 244.817 share 43.3%
+decode_profile sampling_head      ms_per_token 33.216 share 5.9%
+decode_profile other_dense        ms_per_token 98.748 share 17.5%
+bench threads: 4 tokens: 8 total_ms: 4556.70505 ms_per_token: 569.58813125
+battery=100 status=Full
+=== PAIR relcache0 RUN npu accel=npu start=05:47:32 ===
+mem_before MemFree:=365256 MemAvailable:=3392900 Cached:=3305016 Mlocked:=45108 KReclaimable:=228012 
+rc=0 samples=16
+min_free_kb=145124 min_avail_kb=2746864 max_cached_kb=3361548 min_cached_kb=2174812 max_rssfile_kb=1976004 max_majflt=10453
+mem_after MemFree:=359264 MemAvailable:=3421928 Cached:=2792364 Mlocked:=45108 KReclaimable:=781128 
+q4_accel: ready bin=/data/local/tmp/qnn-poc/ctx/head_w8a16r.bin graph=head_w8a16r in=2048 out=248320 in_scale=0.000722775352 in_off=-29117 out_scale=0.000389268214 out_off=-27260 verify=0 rss_kb=30444
+q4_accel: init_ms=1008.306
+q4_accel: warmup_graph_ms=23.103
+decode_profile tokens 8 total_ms_per_token 465.360
+decode_profile dense_qkvz         ms_per_token 50.566 share 10.9%
+decode_profile routed_experts     ms_per_token 246.439 share 53.0%
+decode_profile sampling_head      ms_per_token 18.695 share 4.0%
+decode_profile other_dense        ms_per_token 60.896 share 13.1%
+bench threads: 4 tokens: 8 total_ms: 3761.55802 ms_per_token: 470.1947525
+q4_accel: calls=8 total_ms=148.631 avg_ms=18.579 state=ready
+PAIR_DONE relcache0 05:48:07
