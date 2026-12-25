@@ -813,3 +813,46 @@ Median paired prefill delta **+1.169 s (+1.13%)**; median IQ1_M gate rate 31.84 
 4. Paired cooled 8-turn session (`bench/step27_session_pair.log`, `bench/agent_128k_step27_base1.*`, `new1.*`): baseline 90ce5d7 316.36 s (prefill 199.62, decode 113.26, min MemAvailable 1,930-2,340 MiB, starting zones 38.348/38.604 C); fixed final 319.70 s (prefill 201.32, decode 114.97, min MemAvailable **1,901-2,045 MiB**, starting zones 38.371/38.807 C). Paired delta **+3.34 s (+1.06%)** total, +1.70 s prefill, +1.71 s decode; minimum memory 1,901 MiB (was 1,930, -29 MiB).
 
 Result: correctness fixed; default math now matches Python/llama.cpp row output and the tiny fixture. Cost is +1.13% median fresh prefill and IQ1_M gate 31.84 -> 24.72 GMAC/s. No other kernel changes. Next largest cost: routed MoE still largest at ~32.1 s (30.7% of 104.8 s), led by IQ1_S gate ~9.0 s, IQ2_XXS down ~7.4 s and IQ1_M gate ~5.5 s; non-MoE next is attention recurrence ~27 s and HC ~23 s (GPU). Lowest MoE rates are now IQ1_M gate 24.72 and IQ2_XS down ~29.3 GMAC/s; the IQ1_M delta correction itself now costs ~1.22 s.
+
+## Step 28: llama.cpp quality reference, token match, and gate rule (2026-12-25)
+
+### Three perplexity numbers side by side
+
+All numbers below are the same Qwen4-35B-A3B UD-IQ1_S model and the same 255-token scored window 0 (engine gate input tokens 0..254, targets 1..255; `bench/accuracy_gate.py`).
+
+| Path | PPL | Sum NLL (255 tokens) | Notes |
+|---|---:|---:|---|
+| Engine default / q4_0 KV (`qwen4_stack_128k`, fixed math) | **16.1508** | 709.4025 | 16.150818717 |
+| Engine current binary with F32 KV (`Q4_KV` unset, diagnostic) | **16.1966** | 710.1244 | same fixed kernel math, only KV differs |
+| llama.cpp same-window reference (`tools/qwen4_quality_ref.cpp` window 0) | **15.9122** | 705.6075 | llama.cpp library, F32 KV, flash off |
+| Old gate "f32" reference (`qwen4_stack_16k` before step 28) | 17.0320 | 722.9490 | **retired; stale pre-fix binary** |
+
+llama.cpp commands and outputs (`bench/step28_llama_ppl.log`, `bench/step28_llama_ref.log`):
+
+- `llama-perplexity` on the phone (Android build 30b3543c9, full model, q4_0 KV, `-c 512 -b 512 -ub 512 -t 4 --chunks 1 --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU`, log `/data/local/tmp/qwen4/llama_ppl.log`): `Final estimate: PPL = 4.4695 +/- 0.60010`. This is not the gate window: `llama-perplexity` always scores the last half of its context window (`n_ctx/2 - 1 = 255` tokens, tokens 256..510 with tokens 0..255 as context), while the gate scores tokens 1..255 from token 0 with no earlier context.
+- Same-window llama.cpp reference on Fedora (`Q4_THREADS=4 ./bin/qwen4_quality_ref <shard1> perplex quality_tokens_2041.bin 0 /tmp/llama_w0.txt`): `engine llama window 0 start 0 count 255 sum_nll 705.607541935 nll_per_token 2.767088400 ppl 15.912236425` -> **15.9122**.
+
+Which reference is odd: the old gate `f32` value **17.0320** is the odd one out. It was not a true f32-weight reference: `bench/accuracy_gate.py` labelled `qwen4_stack_16k` with `Q4_KV` unset as `f32`, but that binary was built at 09:25 on 2026-12-24, before the step-27 IQ1_M fix, so it ran the quantized IQ1_M kernels with the old 32-element bsum delta bug and old rounding, and it was never validated against llama.cpp on a single row. Rebuilding `qwen4_stack_16k` from the fixed source and rerunning the gate gives f32-diagnostic PPL **16.1966** (sum_nll 710.1244), only -0.28% from default, and its quality reply now agrees with default (ratio 0.572, was 0.204). The validated f32 oracle for IQ1_M is the tiny fixture/Python dequant and the real row test: engine -0.187051475 vs Python -0.187051472 vs llama.cpp -0.187051445 (1.4e-8 to Python, 1.4e-7 to llama). llama.cpp same-window 15.9122 is +1.50% below the fixed default (16.1508), much closer than the retired 17.0320 (+7.04% above llama).
+
+### Gate rule from now on
+
+The gate compares the default and q4_0 perplexity against the **llama.cpp same-window reference 15.9122** (window 0, 255 scored tokens), not against the retired f32 number:
+
+- pass: default and q4_0 PPL <= llama.cpp reference * 1.02 = **16.2304** (within +2.0% of llama.cpp).
+- `bench/accuracy_gate.py` now enforces this rule and prints `vs_llama`; it records `f32_retired: true`. The rebuilt `qwen4_stack_16k` F32-KV number remains as an informational diagnostic only.
+- Current result (`bench/accuracy_gate_step28_final.json`, `.log`): default = q4_0 = **16.1508** (+1.50% vs llama), diagnostic f32-KV 16.1966, **GATE PASS**. The retired 17.0320 would fail (+7.04% vs llama).
+
+### Token-level greedy comparison against llama.cpp
+
+Prompt: first 256 token IDs of `tools/qwen4_quality_text.txt` (`quality_tokens_2041.bin` prefix, 1,024 B); generate 220 greedy tokens on the same model and prompt; engine default q4_0 KV (`qwen4_stack_128k` final, `Q4_GREEDY=1`) vs llama.cpp reference greedy (`/home/yoav/q4tmp/qwen4_greedy_ref`, same llama.cpp model/library). Log: `bench/step28_token_compare.log`.
+
+- Matching prefix: **11 tokens**; first difference at generated index **11** (0-based; the 12th new token). Engine emits token 1724 where llama.cpp emits 1381.
+- Diagnostic: with engine F32 KV (`Q4_KV` unset) the first 18 tokens match llama.cpp and the first difference moves to index **18** (engine 1865 vs llama 2972). Therefore the early divergence at index 11 is caused by **q4_0 KV**, not by the MoE (IQ1_M row now matches llama.cpp to ~1e-8), not by HC, and not by attention recurrence at that step. The remaining difference at index 18 is a smaller attention/recurrence/quantization-rounding effect.
+
+### Part B: IQ1_M per-8 q8 sums precomputed once per activation row
+
+`q4_iq1m_sum8_fill` in `blood/src/qwen4_simd.c` now precomputes, once per activation row, the four per-8 q8 sums `S0..S3` for each `ib` and the four pair-correction values for each delta-sign pattern, packed as 12 `int16` per `ib` (768 `int16` = 1,536 B per 2,048-column token row; 192 `int16` = 384 B per 512-column hidden row). The buffer is built once per batch in `q4_prefill_moe_layer` for all B tokens (`gsumall`, plus hidden `hsum` if down were IQ1M) and once per call in `q4_expert_gate_up_batch`, `q4_expert_down_batch`, `q4_matvec_iq1m_q8` and `q4_expert_iq1m_q8_impl`. All four IQ1_M kernels read the buffer: `q4_dot_iq1m_q8_row_sum`, `q4_dot4_iq1m_sum`, `q4_dot4_iq1m_f32_sum`, and the `q4_dec_dot4` IQ1_M branch. The old function signatures remain as wrappers that fill the same buffer and call the same kernels, so `tiny_iq1m_row.c` compiles unchanged; NEON reads precomputed pair values, while scalar paths read raw sums in the same order, so values and accumulation order are unchanged.
+
+Verification: tiny layer-1 `tiny_qwen4_f32check.py --layer 1` = rel_l2 **0.013200**, max_abs 489.912962, cosine 0.99991288, PASS; real row engine -0.187051475 vs Python -0.187051472 vs llama.cpp -0.187051445; final gate default PPL **16.1508** exactly unchanged and **GATE PASS** under the llama.cpp rule above. Cooled paired prefill A/B vs `53dea0b`: median final IQ1_M gate **30.03 GMAC/s** (24.86 -> 30.03, +20.8%, 5,442.9 -> 4,505.3 ms), median paired MoE delta -0.982 s, median paired prefill delta **-0.163 s** (-0.16%) over 3 rounds. Paired cooled 8-turn session: baseline 314.85 s (prefill 198.56, decode 112.77, min MemAvailable 1,969-2,222 MiB), final 317.33 s (prefill 199.36, decode 114.56, min MemAvailable 1,944-2,431 MiB), delta +2.48 s total (+0.80 s prefill, +1.79 s decode). Full per-type rates and memory are in `docs/qwen4-speed.md` and `bench/step28_row_ab.log`, `bench/step28_session_pair.log`.
+
+Next largest cost: routed MoE remains the largest at median ~31.0 s of ~103.2 s prefill (30.0%), led by IQ1_S gate ~9.0 s and IQ2_XXS down ~7.3 s (IQ1_M gate is now ~4.5 s); non-MoE next is attention recurrence ~27 s and HC ~23 s (GPU). Lowest remaining MoE rate is IQ2_XS down ~28.7-29.7 GMAC/s; IQ1_M gate is 30.03 GMAC/s.

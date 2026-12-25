@@ -2523,25 +2523,31 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             dump_f32(ghpath, res.view_of(), 8192u64)
         }
         let gen: Vec<u64> = Vec.with_capacity<u64>(maxgen)
+        let greedy: bool = match std.sys.Env.var("Q4_GREEDY") { .Some(v) => v == "1", .None => false }
         let rng: u64 = 12345u64
         let step: u64 = 0u64
         let stop: bool = false
         while step < maxgen && !stop {
-            let mx: f32 = logits[0u64]
-            for v in 1..nv { if logits[v] > mx { mx = logits[v] } }
-            let psum: f64 = 0.0f64
-            for v in 0..nv { psum += std.f32.exp((logits[v] - mx) / 0.2f32).to_f64() }
-            rng = (rng * 1664525u64 + 1013904223u64) & 0xffffffffu64
-            let u: f64 = rng.to_f64() / 4294967296.0f64
-            let target: f64 = u * psum
-            let cum: f64 = 0.0f64
-            let chosen: u64 = nv - 1u64
-            let found: bool = false
-            for v in 0..nv {
-                if !found {
-                    cum += std.f32.exp((logits[v] - mx) / 0.2f32).to_f64()
-                    if cum >= target { chosen = v; found = true }
+            let chosen: u64 = if greedy {
+                argmax_v(logits.view_of(), nv)
+            } else {
+                let mx: f32 = logits[0u64]
+                for v in 1..nv { if logits[v] > mx { mx = logits[v] } }
+                let psum: f64 = 0.0f64
+                for v in 0..nv { psum += std.f32.exp((logits[v] - mx) / 0.2f32).to_f64() }
+                rng = (rng * 1664525u64 + 1013904223u64) & 0xffffffffu64
+                let u: f64 = rng.to_f64() / 4294967296.0f64
+                let target: f64 = u * psum
+                let cum: f64 = 0.0f64
+                let c0: u64 = nv - 1u64
+                let found: bool = false
+                for v in 0..nv {
+                    if !found {
+                        cum += std.f32.exp((logits[v] - mx) / 0.2f32).to_f64()
+                        if cum >= target { found = true; c0 = v }
+                    }
                 }
+                c0
             }
             if chosen == 248044u64 || chosen == 248046u64 {
                 stop = true

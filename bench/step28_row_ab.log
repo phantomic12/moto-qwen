@@ -1,0 +1,19 @@
+=== round 1 before ===
+phase=r01before t0=38236,38737,34544 t1=43101,44262,34653 tot_ms=103082.456 moe_ms=31931.8
+  IQ1S gate_ms=9077.2 gmac=405.9 gmac_s=44.71 | IQ1M gate_ms=5442.9 gmac=135.3 gmac_s=24.86 | IQ2XXS gate_ms=2797.5 gmac=135.3 gmac_s=48.36 down_ms=7391.8 gmac=270.6 gmac_s=36.61 | IQ2XS down_ms=2299.2 gmac=67.6 gmac_s=29.42 | tot_ms=27008.5 tot_gmac=1014.7 tot_gmac_s=37.57
+=== round 1 after ===
+phase=r01after t0=38470,38967,34721 t1=43445,44576,34865 tot_ms=103283.814 moe_ms=30949.8
+  IQ1S gate_ms=8892.7 gmac=405.9 gmac_s=45.64 | IQ1M gate_ms=4475.3 gmac=135.3 gmac_s=30.23 | IQ2XXS gate_ms=2875.1 gmac=135.3 gmac_s=47.06 down_ms=7287.2 gmac=270.6 gmac_s=37.13 | IQ2XS down_ms=2335.1 gmac=67.6 gmac_s=28.97 | tot_ms=25865.4 tot_gmac=1014.7 tot_gmac_s=39.23
+=== round 2 before ===
+phase=r02before t0=38493,38962,34918 t1=43393,44519,35055 tot_ms=104131.946 moe_ms=32003.0
+  IQ1S gate_ms=8972.8 gmac=405.9 gmac_s=45.23 | IQ1M gate_ms=5583.5 gmac=135.3 gmac_s=24.23 | IQ2XXS gate_ms=2776.6 gmac=135.3 gmac_s=48.72 down_ms=7407.6 gmac=270.6 gmac_s=36.53 | IQ2XS down_ms=2291.5 gmac=67.6 gmac_s=29.52 | tot_ms=27032.0 tot_gmac=1014.7 tot_gmac_s=37.54
+=== round 2 after ===
+phase=r02after t0=38493,38991,35049 t1=43548,44638,35119 tot_ms=103969.444 moe_ms=31015.0
+  IQ1S gate_ms=9048.1 gmac=405.9 gmac_s=44.86 | IQ1M gate_ms=4538.5 gmac=135.3 gmac_s=29.81 | IQ2XXS gate_ms=2816.8 gmac=135.3 gmac_s=48.03 down_ms=7273.7 gmac=270.6 gmac_s=37.20 | IQ2XS down_ms=2274.4 gmac=67.6 gmac_s=29.74 | tot_ms=25951.5 tot_gmac=1014.7 tot_gmac_s=39.10
+=== round 3 before ===
+phase=r03before t0=38662,38991,35078 t1=43541,44626,35119 tot_ms=104722.274 moe_ms=32108.6
+  IQ1S gate_ms=9140.5 gmac=405.9 gmac_s=44.40 | IQ1M gate_ms=5333.8 gmac=135.3 gmac_s=25.37 | IQ2XXS gate_ms=2844.8 gmac=135.3 gmac_s=47.56 down_ms=7444.3 gmac=270.6 gmac_s=36.35 | IQ2XS down_ms=2287.7 gmac=67.6 gmac_s=29.57 | tot_ms=27051.1 tot_gmac=1014.7 tot_gmac_s=37.51
+=== round 3 after ===
+phase=r03after t0=38493,38858,35108 t1=43516,44601,35119 tot_ms=103071.341 moe_ms=31127.2
+  IQ1S gate_ms=8998.8 gmac=405.9 gmac_s=45.10 | IQ1M gate_ms=4505.3 gmac=135.3 gmac_s=30.03 | IQ2XXS gate_ms=2781.4 gmac=135.3 gmac_s=48.64 down_ms=7256.7 gmac=270.6 gmac_s=37.29 | IQ2XS down_ms=2356.2 gmac=67.6 gmac_s=28.71 | tot_ms=25898.3 tot_gmac=1014.7 tot_gmac_s=39.18
+ABDONE

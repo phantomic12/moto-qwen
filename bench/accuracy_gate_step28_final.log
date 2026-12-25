@@ -1,0 +1,7 @@
+gate f32     ppl=16.1966 nll/tok=2.78480 sum_nll=710.1244 count=255
+gate default ppl=16.1508 nll/tok=2.78197 sum_nll=709.4025 count=255 vs_llama=+1.50% vs_f32_diag=-0.28%
+gate q4_0    ppl=16.1508 nll/tok=2.78197 sum_nll=709.4025 count=255 vs_llama=+1.50% vs_f32_diag=-0.28%
+quality f32     tokens=64 ratio=- reply='1. **Fix the manifest key rename.** `test_parse_manifest` expects `"version"` but you changed it to '
+quality default tokens=64 ratio=0.572 reply='1. **Fix the manifest key rename.** `test_parse_manifest` expects `"version"` but the code now uses '
+quality q4_0    tokens=64 ratio=0.572 reply='1. **Fix the manifest key rename.** `test_parse_manifest` expects `"version"` but the code now uses '
+GATE PASS

@@ -1,0 +1,78 @@
+{
+  "tokens": 255,
+  "max_reply_tokens": 64,
+  "llama_ref": {
+    "window": 0,
+    "count": 255,
+    "ppl": 15.9122,
+    "source": "tools/qwen4_quality_ref.cpp (llama.cpp, same 255-token window 0)",
+    "max_above_pct": 2.0
+  },
+  "f32_retired": true,
+  "runs": {
+    "f32": {
+      "label": "f32",
+      "count": 255,
+      "sum_nll": 710.1243794490329,
+      "nll_per_token": 2.784801488035423,
+      "ppl": 16.196602338262142,
+      "gpu_calls": 445,
+      "gpu_syncs": 0
+    },
+    "default": {
+      "label": "default",
+      "count": 255,
+      "sum_nll": 709.4025394533813,
+      "nll_per_token": 2.7819707429544365,
+      "ppl": 16.15081871731676,
+      "gpu_calls": 445,
+      "gpu_syncs": 0,
+      "above_llama_pct": 1.4995960163695754,
+      "pass": true,
+      "above_f32_pct": -0.28267422999714853
+    },
+    "q4_0": {
+      "label": "q4_0",
+      "count": 255,
+      "sum_nll": 709.4025394533813,
+      "nll_per_token": 2.7819707429544365,
+      "ppl": 16.15081871731676,
+      "gpu_calls": 445,
+      "gpu_syncs": 0,
+      "above_llama_pct": 1.4995960163695754,
+      "pass": true,
+      "above_f32_pct": -0.28267422999714853
+    }
+  },
+  "replies": {
+    "f32": {
+      "label": "f32",
+      "prompt_tokens": 202,
+      "reply_tokens": 64,
+      "prefill_ms": 37888.853,
+      "total_ms": 77100.102,
+      "reply": "1. **Fix the manifest key rename.** `test_parse_manifest` expects `\"version\"` but you changed it to `\"ver\"`. Either revert the key name in `src/cache.blood` or update the test to match.\r\n2. **Fix the eviction logic.** `test_evict_lru` expects"
+    },
+    "default": {
+      "label": "default",
+      "prompt_tokens": 202,
+      "reply_tokens": 64,
+      "prefill_ms": 39733.693,
+      "total_ms": 75226.068,
+      "reply": "1. **Fix the manifest key rename.** `test_parse_manifest` expects `\"version\"` but the code now uses `\"ver\"`. Either revert the key name back to `\"version\"` or update the test to match.\r\n\r\n2. **Fix the eviction logic.** `test_evict_lru` expects 3 entri",
+      "ratio_vs_f32": 0.5720081135902637,
+      "same_as_f32": false
+    },
+    "q4_0": {
+      "label": "q4_0",
+      "prompt_tokens": 202,
+      "reply_tokens": 64,
+      "prefill_ms": 41714.218,
+      "total_ms": 75187.202,
+      "reply": "1. **Fix the manifest key rename.** `test_parse_manifest` expects `\"version\"` but the code now uses `\"ver\"`. Either revert the key name back to `\"version\"` or update the test to match.\r\n\r\n2. **Fix the eviction logic.** `test_evict_lru` expects 3 entri",
+      "ratio_vs_f32": 0.5720081135902637,
+      "same_as_f32": false
+    }
+  },
+  "pass": true
+}

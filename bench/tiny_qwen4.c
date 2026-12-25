@@ -464,6 +464,7 @@ static void tiny_prefill_moe_block(TinyModel *m, uint64_t il, const TinyLayerMoE
         gc.up_base = ub;
         gc.stride = gate_stride; gc.rb = gate_rb;
         gc.cnt = cnt; gc.q8p = q8p; gc.qdp = qdp; gc.bsp = bsp;
+        gc.ssp = NULL;
         gc.gh = gh; gc.uh = uh;
         uint64_t t_pg0 = q4_now_ns();
         uint64_t t_sg0 = q4_pool_spin_ns();
@@ -500,6 +501,7 @@ static void tiny_prefill_moe_block(TinyModel *m, uint64_t il, const TinyLayerMoE
         dc.down_base = db;
         dc.stride = down_stride; dc.rb = down_rb;
         dc.cnt = cnt; dc.q8p = hq8p; dc.qdp = hqdp; dc.bsp = hbsp;
+        dc.ssp = NULL;
         dc.wl = weights; dc.tok = toks; dc.out = out;
         uint64_t t_pd0 = q4_now_ns();
         uint64_t t_sd0 = q4_pool_spin_ns();

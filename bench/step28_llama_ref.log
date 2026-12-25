@@ -1,0 +1,3 @@
+Command (Fedora, llama.cpp library reference harness):
+cd /home/yoav/blood/proj && Q4_THREADS=4 ./bin/qwen4_quality_ref /home/yoav/models/qwen4-35b-a3b/UD-IQ1_S/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf perplex /home/yoav/blood/qwen4-dump/quality/quality_tokens_2041.bin 0 /tmp/llama_w0.txt
+Output: engine llama window 0 start 0 count 255 sum_nll 705.607541935 nll_per_token 2.767088400 ppl 15.912236425

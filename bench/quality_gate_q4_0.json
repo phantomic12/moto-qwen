@@ -2,9 +2,9 @@
   "label": "q4_0",
   "prompt_tokens": 202,
   "reply_tokens": 64,
-  "prefill_ms": 42446.504,
-  "total_ms": 77000.083,
+  "prefill_ms": 41714.218,
+  "total_ms": 75187.202,
   "reply": "1. **Fix the manifest key rename.** `test_parse_manifest` expects `\"version\"` but the code now uses `\"ver\"`. Either revert the key name back to `\"version\"` or update the test to match.\r\n\r\n2. **Fix the eviction logic.** `test_evict_lru` expects 3 entri",
-  "ratio_vs_f32": 0.20359281437125748,
+  "ratio_vs_f32": 0.5720081135902637,
   "same_as_f32": false
 }

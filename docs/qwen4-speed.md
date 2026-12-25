@@ -783,3 +783,23 @@ Cooled paired fresh-1,008 A/B vs 90ce5d7 (`bench/step27_row_ab.log`), 3 rounds: 
 Paired cooled 8-turn session vs 90ce5d7 (`bench/step27_session_pair.log`): baseline 316.36 s (prefill 199.62, decode 113.26, min Mem 1,930-2,340 MiB), fixed 319.70 s (prefill 201.32, decode 114.97, min Mem **1,901-2,045 MiB**), delta **+3.34 s (+1.06%)** total, +1.70 s prefill, +1.71 s decode.
 
 Next largest cost: routed MoE ~32.1 s, led by IQ1_S gate ~9.0 s, IQ2_XXS down ~7.4 s, IQ1_M gate ~5.5 s; non-MoE attention recurrence ~27 s and HC ~23 s. Lowest rates now IQ1_M gate 24.72 and IQ2_XS down ~29.3 GMAC/s.
+
+## Step 28: quality reference, gate rule, and IQ1_M per-8 sum precompute (2026-12-25)
+
+Part A quality reference: engine default/q4_0 fixed **16.1508** (sum_nll 709.4025), engine same fixed binary with F32 KV diagnostic **16.1966** (710.1244), llama.cpp same-window reference **15.9122** (705.6075; `qwen4_quality_ref.cpp` window 0), old gate "f32" **17.0320** (722.9490) retired because `qwen4_stack_16k` was a stale pre-step-27 binary running the buggy quantized IQ1_M delta path, not true f32 weights. `llama-perplexity` on the phone (`-c 512 -b 512 -ub 512 -t 4 -ctk q4_0 -ctv q4_0 --chunks 1 --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU`) gave 4.4695 +/-0.60010 over its last-half chunk (tokens 256..510 with context), a different window definition; the same-window llama.cpp reference is 15.9122. Gate rule from now on: default/q4_0 PPL must be within +2.0% of llama.cpp 15.9122 (<= 16.2304); current 16.1508 is +1.50%, PASS; the old 17.0320 (+7.04%) no longer passes. See `docs/blood-agent.md` for commands and the token-match result (11-token greedy prefix before first difference at generated index 11; F32 KV matches 18, isolating q4_0 KV as the cause of the early difference).
+
+Part B change: `q4_iq1m_sum8_fill` precomputes per-8 q8 sums S0..S3 and pair-correction combinations once per activation row (12 int16 per ib; 1,536 B per 2,048-col row) in `q4_prefill_moe_layer` (`gsumall` for all B tokens) and in `q4_expert_gate_up_batch`, `q4_expert_down_batch`, `q4_matvec_iq1m_q8`, `q4_expert_iq1m_q8_impl`. All four IQ1_M kernels (`q4_dot_iq1m_q8_row_sum`, `q4_dot4_iq1m_sum`, `q4_dot4_iq1m_f32_sum`, `q4_dec_dot4`) read the buffer; old signatures wrap the same buffer/kernel for existing tests. Same values and accumulation order: tiny layer-1 rel_l2 **0.013200** (max_abs 489.912962, cosine 0.99991288, PASS); real row engine -0.187051475 vs Python -0.187051472 vs llama.cpp -0.187051445; final gate default/q4_0 **16.1508** unchanged, diagnostic F32-KV 16.1966, **GATE PASS** (`bench/accuracy_gate_step28_final.*`).
+
+Cooled paired fresh-1,008 A/B vs 53dea0b (`bench/step28_row_ab.log`, 3 rounds, both positive zones below 39 C and server killed before every phase):
+
+| Round | Prefill before / after s | Paired delta s | MoE before / after s | IQ1_M gate before / after ms | IQ1_M GMAC/s before / after |
+|---:|---:|---:|---:|---:|---:|
+| 1 | 103.082 / 103.284 | +0.201 | 31.932 / 30.950 | 5,442.9 / 4,475.3 | 24.86 / 30.23 |
+| 2 | 104.132 / 103.969 | -0.163 | 32.003 / 31.015 | 5,583.5 / 4,538.5 | 24.23 / 29.81 |
+| 3 | 104.722 / 103.071 | -1.651 | 32.109 / 31.127 | 5,333.8 / 4,505.3 | 25.37 / 30.03 |
+
+Median paired prefill delta **-0.163 s (-0.16%)**; median MoE delta **-0.982 s**; IQ1_M gate median **24.86 -> 30.03 GMAC/s (+20.8%)**, 5,442.9 -> 4,505.3 ms (-17.2%). Per-type median/range after: IQ1_S gate 44.86-45.64 GMAC/s, IQ1M gate 29.81-30.23, IQ2_XXS gate 47.06-48.64, IQ2_XXS down 37.13-37.29, IQ2_XS down 28.71-29.74; routed MoE total 39.10-39.23 GMAC/s. The precomputed-buffer path recovers most, not all, of the 22.4% loss vs pre-step-27 31.84 GMAC/s; the remaining ~1.8 GMAC/s is the residual per-8 correction lookup cost.
+
+Paired cooled 8-turn HTTP session vs 53dea0b (`bench/step28_session_pair.log`): baseline 314.85 s elapsed (prefill 198.56, decode 112.77, min MemAvailable **1,969-2,222 MiB**, starting zones 38.534/38.956 C), final 317.33 s (prefill 199.36, decode 114.56, min MemAvailable **1,944-2,431 MiB**, starting zones 38.523/38.945 C). Delta **+2.48 s (+0.79%)** total, +0.80 s prefill, +1.79 s decode; minimum memory 1,944 MiB (was 1,969, -25 MiB). Both phases completed all 8 turns, and prefix reuse worked on every reuse turn (turns 2-8).
+
+Next largest cost: routed MoE remains largest at median ~31.0 s (30.0% of ~103.2 s fresh prefill), led by IQ1_S gate ~9.0 s and IQ2_XXS down ~7.3 s; IQ1_M gate is now ~4.5 s. Non-MoE next is attention recurrence ~27 s and HC ~23 s (GPU). Lowest remaining MoE rate is IQ2_XS down ~29 GMAC/s; IQ1_M gate is now 30.03 GMAC/s.

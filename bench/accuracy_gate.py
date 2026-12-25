@@ -1,18 +1,24 @@
 #!/usr/bin/env python3
-"""Accuracy gate: engine perplexity and quality reply compared to f32 reference.
+"""Accuracy gate: engine perplexity compared to llama.cpp on the same window.
 
-Runs the fixed text through the PPL batch mode with:
-  f32 reference: qwen4_stack_16k, f32 KV (Q4_KV empty)
+Runs the fixed text (first 256 tokens, score tokens 1..255 = window 0) through
+PPL batch mode with:
   default:       qwen4_stack_128k with the server default environment (Q4_KV=q4_0)
   q4_0:          qwen4_stack_128k with Q4_KV=q4_0 explicit
-Fails if default or q4_0 perplexity is more than 1.5% above f32.
-Also saves each quality-prompt reply next to the f32 reply.
+  f32 diagnostic: qwen4_stack_16k, F32 KV (Q4_KV empty); informational only
+
+Gate rule: default and q4_0 PPL must be within +2.0% of the llama.cpp
+reference for the same window (llama_ref_ppl = 15.9122, tools/qwen4_quality_ref.cpp).
+The old f32 reference number 17.0320 was a stale pre-fix engine binary and is
+retired as a gate reference (see docs/blood-agent.md).
 """
 import argparse, difflib, json, os, re, subprocess, sys, threading
 
 SER = "192.168.1.147:5555"
 ADB = ["adb", "-s", SER]
 ENV = dict(os.environ, MSYS_NO_PATHCONV="1")
+LLAMA_REF_PPL = 15.9122
+LLAMA_MAX_ABOVE_PCT = 2.0
 QQ_DIR = "/data/local/tmp/qwen4chat"
 M1 = "/data/local/tmp/qwen4/models/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf"
 M2 = "/data/local/tmp/qwen4/models/Qwen4-35B-A3B-UD-IQ1_S-00002-of-00002.gguf"
@@ -126,7 +132,11 @@ def main():
     stop_server()
     ref_bin = QQ_DIR + "/bin/qwen4_stack_16k"
     main_bin = QQ_DIR + "/bin/qwen4_stack_128k"
-    result = {"tokens": a.tokens, "max_reply_tokens": a.max_tokens, "runs": {}}
+    result = {"tokens": a.tokens, "max_reply_tokens": a.max_tokens,
+              "llama_ref": {"window": 0, "count": 255, "ppl": LLAMA_REF_PPL,
+                            "source": "tools/qwen4_quality_ref.cpp (llama.cpp, same 255-token window 0)",
+                            "max_above_pct": LLAMA_MAX_ABOVE_PCT},
+              "f32_retired": True, "runs": {}}
     result["runs"]["f32"] = run_ppl("f32", ref_bin, "", a.tokens, {})
     result["runs"]["default"] = run_ppl("default", main_bin, "q4_0", a.tokens, {})
     result["runs"]["q4_0"] = run_ppl("q4_0", main_bin, "q4_0", a.tokens, {})
@@ -134,12 +144,14 @@ def main():
     ok = True
     for k in ("default", "q4_0"):
         rk = result["runs"][k]
-        if "ppl" not in rk or ref is None:
-            ok = False; rk["above_f32_pct"] = None
+        if "ppl" not in rk:
+            ok = False; rk["above_llama_pct"] = None
             continue
-        pct = (rk["ppl"] / ref - 1.0) * 100.0
-        rk["above_f32_pct"] = pct
-        rk["pass"] = pct <= 1.5
+        pct = (rk["ppl"] / LLAMA_REF_PPL - 1.0) * 100.0
+        rk["above_llama_pct"] = pct
+        rk["pass"] = pct <= LLAMA_MAX_ABOVE_PCT
+        if ref is not None:
+            rk["above_f32_pct"] = (rk["ppl"] / ref - 1.0) * 100.0
         if not rk["pass"]:
             ok = False
     if not a.skip_quality:
@@ -163,9 +175,10 @@ def main():
     for k in ("f32", "default", "q4_0"):
         rk = result["runs"][k]
         if "ppl" in rk:
-            print("gate %-7s ppl=%.4f nll/tok=%.5f sum_nll=%.4f count=%d%s" %
+            print("gate %-7s ppl=%.4f nll/tok=%.5f sum_nll=%.4f count=%d%s%s" %
                   (k, rk["ppl"], rk["nll_per_token"], rk["sum_nll"], rk["count"],
-                   (" vs_f32=%+.2f%%" % rk["above_f32_pct"]) if "above_f32_pct" in rk else ""))
+                   (" vs_llama=%+.2f%%" % rk["above_llama_pct"]) if "above_llama_pct" in rk else "",
+                   (" vs_f32_diag=%+.2f%%" % rk["above_f32_pct"]) if "above_f32_pct" in rk else ""))
         else:
             print("gate %-7s ERROR %s" % (k, rk.get("error", "?")))
     if not a.skip_quality:

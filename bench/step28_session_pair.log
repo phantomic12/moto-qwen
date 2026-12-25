@@ -1,0 +1,3 @@
+phase=base1 t0=38534,38956,35721 t1=44463,46462,36291 elapsed=314.85 prefill=198.56 decode=112.77 minmem=1969-2222 stopped=None
+phase=new1 t0=38523,38945,35790 t1=42990,44192,36428 elapsed=317.33 prefill=199.36 decode=114.56 minmem=1944-2431 stopped=None
+SESSIONPAIRDONE
