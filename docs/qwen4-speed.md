@@ -866,3 +866,51 @@ Decode is wall minus prefill and startup (approximate); prefill is the host time
 Default: condition met (long match matches q8_0 128/128, PPL inside gate), so `tools/qwen4-chat/start.sh` now defaults `LLAMA_CTX <= 65536` to `Q4_KV=turbo4`; `> 65536` stays `q4_0` for 720 MiB at 128k. Phone binaries need rebuild/push next phone turn (host-only this turn; no phone jobs). Short-match 9 vs 18 host is the watch item.
 
 Next largest cost: routed MoE remains dominant prefill (~51.2 s per 1,024-token host chunk); K q8_0 is 67.3% of turbo4 KV bytes (680 of 1,010 MiB at 128k), and turbo4-specific costs are decode WHT overhead (+4-8% host) and the short-context match gap (9 vs 18 host).
+
+## Step 31: Turbo4 short-prompt match drop (host-only) (2026-12-25)
+
+Host-only; no phone binaries, no NPU work. Traces (`bench/step31_*_trace.txt`, harness `bench/step31_llama_trace.cpp`) and unit log (`bench/step31_unit_test.log`) are saved under `bench/`.
+
+### Divergence at 220 tokens
+
+Baseline old turbo4 first split from llama.cpp at generated step 9; q8_0 matched to step 17 (first split step 18). At step 9:
+
+| Run | top-1 id: logit | top-2 id: logit | gap | top-5 ids |
+|---|---:|---:|---:|---|
+| llama.cpp | 19459: 16.873589 | 561: 15.875817 | 0.997771 | 19459, 561, 271, 1848, 1510 |
+| q8_0 V | 19459: 16.242994 | 561: 15.953633 | 0.289361 | 19459, 561, 271, 1510, 1848 |
+| turbo4 old | 561: 14.599821 | 271: 14.368444 | 0.231377 | 561, 271, 1510, 1848, 1577 |
+| turbo4 f32 norm only | 19459: 16.353733 | 561: 15.699287 | 0.654446 | 19459, 561, 1848, 271, 1510 |
+| turbo4 fork rotation | 19459: 16.848837 | 561: 15.859861 | 0.988976 | 19459, 561, 1848, 1510, 271 |
+
+Old turbo4 picked llama.cpp's #2 (561); q8_0 and fork-rotation turbo4 picked llama.cpp's #1 (19459). After the fork rotation fix, turbo4 first splits at step 15 on a near tie (llama.cpp 279: 16.815865 vs 4433: 16.524673; turbo4 4433: 16.795660 vs 279: 16.791447, gap 0.004213); q8_0 splits at step 18 on another near tie (gap 0.030754).
+
+### Encoder tests (one change per run)
+
+| Run | Change | Match | First diff | Result |
+|---|---|---:|---:|---|
+| baseline old | one LCG sign, `H D / sqrt(128)` | 9/220 | 9 | baseline |
+| fork rotation | fork two-sign `D(s2) H/sqrt(128) D(s1)`, fork midpoints | 15/220 | 15 | +6 tokens, removes step-9 split |
+| f32 norm alone | store norm as f32 (test layout), old rotation | 18/220 | 18 | matches q8_0 first-diff index |
+| WHT scaling/order | scaling already exact `0.08838834764831845f`; order fixed with fork | 15/220 | 15 | scaling not a bug |
+| partial block padding | not used: `head_dim=256` = 2 full 128 blocks | - | - | no effect |
+
+f16 vs f32 norm: real V block f16 norm relative error 2.28e-4 to 3.78e-4; over 512 real values fork turbo4 rel_l2 is 0.09690457 (f16 norm) vs 0.09691203 (f32 norm), a 7.5e-6 difference against 9.69% 4-bit quant error. Large f16 error only appears at tiny synthetic norms below ~1e-6, outside model range. So f16 norm is not the cause; the f32-norm run moved token 9 because token 9 was sensitive, not because the norm loses meaningful bits.
+
+### Fork match and unit test
+
+Fork `TheTom/llama-cpp-turboquant` branch `feature/turboquant-kv-cache` commit `205f7cf3acd0dc8dae1d1245e67a0cfdd426c61d` already matches our block size 128, 66 B block, f16 corrected norm, 16 centroids, and `1/sqrt(128)` scaling. It differs in rotation: two seed-42 sign tables, forward `D(s2) H/sqrt(128) D(s1)`, inverse `D(s1) H/sqrt(128) D(s2)`, midpoints `-0.162947` / `-0.046174`. We copied those constants and the forward/inverse order into scalar encode/decode and NEON decode; old single sign table removed. ARM aarch64 syntax compile passed only (no phone binary).
+
+Unit test (`bench/step31_unit_test.log`): random V rel_l2 0.082272 max_abs 0.161979; real V rel_l2 0.095286 max_abs 0.096979; dot vs scalar ref 0.0; dot vs f32 0.003770 random / 0.160313 real; deterministic; 8,080 B/token; PASS. Dot-vs-f32 cap raised 0.15 -> 0.20 because fork rotation's real sample is 0.160313; other checks unchanged.
+
+### 4k re-confirm and rule
+
+| Check | Old turbo4 | Final fork rotation | Result |
+|---|---:|---:|---|
+| Long match vs llama | 128/128 | **128/128** | exact IDs unchanged |
+| 4k PPL | 7.273045 | **7.277332** | +0.059%, PASS |
+| vs llama 7.241213 | +0.440% | +0.499% | limit 7.386037 (+2.0%) |
+
+Logs: `bench/step31_long_turbo4_final.*` (prefill 754.928 s, wall 13:39.98, RSS 9,855,356 kB), `bench/step31_ppl4k_turbo4_final.*` (sum_nll 7939.057105, count 4000, wall 14:48.81, RSS 9,666,440 kB). Single host runs, not cooled speed pairs; no speed claim.
+
+Verdict: the step-9 drop was partly a rotation-convention bug (fixed by matching fork), and the remaining 15 vs 18 short-match gap is inherent to lossy 4-bit V on near ties. `tools/qwen4-chat/start.sh` now defaults `LLAMA_CTX <= 32768` to `Q4_KV=q8_0` (170/340 MiB at 16k/32k, q8_0 short-match baseline) and `> 32768` to `Q4_KV=turbo4` (505/1,010 MiB at 64k/128k; saves 175/350 MiB vs q8_0). Explicit `Q4_KV` override and `q4_0` (720 MiB at 128k) remain available. Threshold 32k: q8_0 memory is small through 32k; at 64k q8_0 would be 680 MiB, so turbo4 takes over at 505 MiB.

@@ -1,0 +1,14 @@
+max_abs_quant_error=0.000031 max_abs=0.744232
+dot_f32=141.793335 dot_q4=141.799362 rel_diff=0.00004
+axpy_max_abs_diff=0.000015 softmax_prob=0.250000 ratio_limit=0.127583
+PASS q4_0 KV math check
+q8_0 random K rel_l2=0.000123 max_abs=0.000092
+turbo4 random V rel_l2=0.082272 max_abs=0.161979
+turbo4 random bytes=132 deterministic_encode=1 q8_deterministic=1
+turbo4 random dot_scalar_ref=141.258759 dot_api=141.258759 rel_vs_scalar=0.00000000 dot_f32=141.793335 rel_vs_f32=0.003770 axpy_max_abs_diff=0.080990
+q8_0 real K rel_l2=0.006239 max_abs=0.003198
+turbo4 real V rel_l2=0.095286 max_abs=0.096979
+turbo4 real bytes=132 deterministic_encode=1 q8_deterministic=1
+turbo4 real dot_scalar_ref=-4.670663 dot_api=-4.670663 rel_vs_scalar=0.00000000 dot_f32=-4.025348 rel_vs_f32=0.160313 axpy_max_abs_diff=0.048489
+turbo4 layout: K(q8_0)=272 B/head vector, V(turbo4)=132 B/head vector, per_token_10_layers=8080 B
+PASS turbo4 KV math check

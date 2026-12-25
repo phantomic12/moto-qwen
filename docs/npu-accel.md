@@ -598,3 +598,14 @@ about 7-8 ms per 128-token batch, so footprint/page-cache pressure would not be
 the blocker; quantization quality is. The NPU route for routed experts is
 parked for this model, and the next work returns to CPU MoE and the short-prompt
 turbo4 match drop. No KV, pager, boot script, or production binary was changed.
+
+### 9.5 NPU route parked (final)
+
+Qwen4 NPU work is stopped after three attempts: (1) the W8A16 head context lost
+to memory/page-cache pressure, (2) the exact blockwise W4 head context lost to
+memory/page-cache pressure, and (3) the sub-250 MB hot-expert-set context
+changed the answer (W8/W4 token ids), so its speed step was skipped. Each
+attempt either lost to memory pressure or changed the output. Do not start
+more NPU work on Qwen4 until something changes: a fused blockwise W4 op, or a
+much smaller quantization format that stays exact. The route is parked, not
+pending.

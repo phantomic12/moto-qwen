@@ -233,11 +233,14 @@ void q4_kv_axpy_q8_0(float p, const uint8_t *src, float *acc, size_t n) {
 
 /* TurboQuant turbo4: 128 values in 66 bytes: uint16 f16 corrected norm, then
  * 64 bytes of 4-bit centroid indices (even value in low nibble, odd in high).
- * Rotation: R = H * D / sqrt(128), D = fixed +/-1 signs, H = 128-pt FWHT.
+ * Rotation follows TheTom/llama-cpp-turboquant: R = D(s2) H / sqrt(128) D(s1),
+ * inverse R^T = D(s1) H / sqrt(128) D(s2), H = 128-pt FWHT with exact scaling.
  * Centroid table is the published N(0, 1/128) 4-bit Lloyd-Max table. */
 static const float q4t4_cent[16] = { -0.241529f, -0.182877f, -0.143016f, -0.111036f, -0.083292f, -0.058050f, -0.034299f, -0.011349f, 0.011349f, 0.034299f, 0.058050f, 0.083292f, 0.111036f, 0.143016f, 0.182877f, 0.241529f };
-static const float q4t4_mid[15] = { -0.212203f, -0.162946f, -0.127026f, -0.097164f, -0.070671f, -0.046175f, -0.022824f, 0.000000f, 0.022824f, 0.046175f, 0.070671f, 0.097164f, 0.127026f, 0.162946f, 0.212203f };
-static const float q4t4_sign[128] = { 1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, 1.0f, -1.0f, -1.0f, -1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.0f, -1.0f, -1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, -1.0f, 1.0f, 1.0f, -1.0f, -1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, 1.0f, 1.0f, -1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f, -1.0f, 1.0f, 1.0f, -1.0f, -1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f };
+static const float q4t4_mid[15] = { -0.212203f, -0.162947f, -0.127026f, -0.097164f, -0.070671f, -0.046174f, -0.022824f, 0.000000f, 0.022824f, 0.046174f, 0.070671f, 0.097164f, 0.127026f, 0.162947f, 0.212203f };
+/* Fixed +/-1 sign tables from TheTom/llama-cpp-turboquant (seed=42). */
+static const float q4t4_fork_s1[128] = { -1.0f, 1.0f, 1.0f, -1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f, -1.0f, 1.0f, 1.0f, -1.0f, -1.0f, -1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.0f, -1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, -1.0f, -1.0f, -1.0f, 1.0f, -1.0f, -1.0f, -1.0f, 1.0f, -1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, 1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f };
+static const float q4t4_fork_s2[128] = { 1.0f, 1.0f, 1.0f, 1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f, -1.0f, 1.0f, -1.0f, -1.0f, -1.0f, 1.0f, 1.0f, -1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.0f, 1.0f, 1.0f, 1.0f, -1.0f, -1.0f, -1.0f, 1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.0f, 1.0f, -1.0f, -1.0f, 1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, 1.0f, 1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f, -1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f, -1.0f, -1.0f, 1.0f, -1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.0f, 1.0f, -1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.0f, -1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, 1.0f, -1.0f, 1.0f, -1.0f, 1.0f, -1.0f, -1.0f, -1.0f, -1.0f, -1.0f, 1.0f, -1.0f };
 
 static inline void q4kv_fwht128(float *x) {
     for (int h = 1; h < 128; h <<= 1) {
@@ -263,8 +266,9 @@ void q4_kv_pack_turbo4(const float *src, uint8_t *dst, size_t n) {
         float norm = (float)sqrt(ss);
         if (!(norm > 0.0f) || !isfinite(norm)) { memset(d, 0, 66u); continue; }
         float tmp[128];
-        for (int i = 0; i < 128; i++) tmp[i] = (s[i] / norm) * q4t4_sign[i];
+        for (int i = 0; i < 128; i++) tmp[i] = (s[i] / norm) * q4t4_fork_s1[i];
         q4kv_fwht128(tmp);
+        for (int i = 0; i < 128; i++) tmp[i] *= q4t4_fork_s2[i];
         uint8_t idx[128];
         int cnt[16] = {0};
         for (int i = 0; i < 128; i++) {
@@ -298,9 +302,10 @@ void q4_kv_unpack_turbo4(const uint8_t *src, float *dst, size_t n) {
             tmp[2 * j] = q4t4_cent[q & 15u];
             tmp[2 * j + 1] = q4t4_cent[q >> 4];
         }
+        for (int i = 0; i < 128; i++) tmp[i] *= q4t4_fork_s2[i];
         q4kv_fwht128(tmp);
         for (int i = 0; i < 128; i++)
-            dst[b * 128u + (size_t)i] = norm * (tmp[i] * q4t4_sign[i]);
+            dst[b * 128u + (size_t)i] = norm * (tmp[i] * q4t4_fork_s1[i]);
     }
 }
 
@@ -697,10 +702,11 @@ static inline void q4kv_turbo4_deq128_neon(const uint8_t *src, float *dst) {
         tmp[2 * j] = q4t4_cent[q & 15u];
         tmp[2 * j + 1] = q4t4_cent[q >> 4];
     }
+    for (int i = 0; i < 128; i++) tmp[i] *= q4t4_fork_s2[i];
     q4kv_fwht128_neon(tmp);
     float32x4_t vn = vdupq_n_f32(norm);
     for (int i = 0; i < 128; i += 4)
-        vst1q_f32(dst + i, vmulq_f32(vn, vmulq_f32(vld1q_f32(tmp + i), vld1q_f32(q4t4_sign + i))));
+        vst1q_f32(dst + i, vmulq_f32(vn, vmulq_f32(vld1q_f32(tmp + i), vld1q_f32(q4t4_fork_s1 + i))));
 }
 
 static inline void q4kv_axpy_turbo4_regs(float *ap, float32x4_t p, const float *v) {

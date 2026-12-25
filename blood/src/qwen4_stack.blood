@@ -2524,10 +2524,22 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         }
         let gen: Vec<u64> = Vec.with_capacity<u64>(maxgen)
         let greedy: bool = match std.sys.Env.var("Q4_GREEDY") { .Some(v) => v == "1", .None => false }
+        let trace_path: str = match std.sys.Env.var("Q4_GREEDY_TRACE") { .Some(v) => v, .None => "" }
+        let trace_text: str = ""
         let rng: u64 = 12345u64
         let step: u64 = 0u64
         let stop: bool = false
         while step < maxgen && !stop {
+            if trace_path.len > 0u64 {
+                let tids: [i32; 5] = [0i32; 5]
+                let tvals: [f32; 5] = [0.0f32; 5]
+                top5(logits.view_of(), nv, mut tids, mut tvals)
+                trace_text.push("step ${step} top1 ${tids[0]} ${tvals[0]} top2 ${tids[1]} ${tvals[1]} gap ${tvals[0] - tvals[1]} top5")
+                for tk in 0..5u64 {
+                    trace_text.push(" ${tids[tk]} ${tvals[tk]}")
+                }
+                trace_text.push("\n")
+            }
             let chosen: u64 = if greedy {
                 argmax_v(logits.view_of(), nv)
             } else {
@@ -2570,6 +2582,7 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         let ids_text: str = ""
         for k in 0..gen.len() { ids_text.push("${gen[k]}\n") }
         write_text(outdir, ids_text)
+        if trace_path.len > 0u64 { write_text(trace_path, trace_text) }
         out.push("gen_ids:")
         for k in 0..gen.len() { out.push(" ${gen[k]}") }
         out.push("\n")
