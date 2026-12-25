@@ -337,3 +337,132 @@ so top-10/64 refinement is promising but needs a multi-token parity check).
 Otherwise keep the CPU head: it is only 32 ms of a 430 ms token (7.4%), and the
 largest next cost is still routed_experts (~207 ms, 48.8%), followed by dense
 layers/other_dense (~54 ms) and dense_qkvz (~44 ms).
+
+## 8. Quality path: blockwise W4, prefilter, and end-to-end test (2026-12-25)
+
+### 8.1 Inputs and reference
+
+I took **71 different real hidden states** from a GEN run with the current
+`qwen4_stack` source: the first 64 token IDs of the quality prompt
+(`qwen4_bench64.bin`, 256 bytes) with serial prefill (`Q4_PREFILL_BATCH=0`),
+plus 7 decode states. `Q4_ACCEL_DUMP_X` wrote `x.0..x.70` (8,192 bytes each).
+The CPU reference is the real Q4_K `output.weight` row (shard 1 absolute offset
+9179947104, rows 248,320, cols 2,048) using `q4_matvec_q4k_q8` with q8_K
+quantisation, through `tools/npu/head_ref.c`. It matches the existing Python
+`ref_q8k.py` to maxabs 2.6e-6 with identical top-5 on `x.0`. Reference top-5
+and argmax were stored for all 71 states.
+
+### 8.2 Step 1: blockwise W4
+
+For block size B (32, 64, 128 values, plus 256 as the only under-300 MB
+candidate), each Q4_K row is split into 2,048/B K-blocks. Each block is a
+separate MatMul `[1,B] x [B,248320]` with QNN per-row quantisation, which gives
+one weight scale per B values, and the block products are summed. The ONNX
+graph output is f32; QNN HTP still stores it as UFIXED16 with scale/offset,
+which the wrapper converts to float32 (the same output format as the earlier
+W4/W8 contexts). Built with `tools/npu/make_block_onnx.py` / `make_block_onnx_ext.py`
+and the same converter flags as section 2, calibrated on the 64 real states
+(`calib64.txt`). Quality was measured on the phone through `qnn_batch`
+(`tools/npu/qnn_batch_main.c`) against the 71 CPU references:
+
+| Variant | Blocks | Context bytes | NPU graph ms (71-state batch avg; first) | rms rel | cos | maxabs | raw argmax | raw top-5 set exact |
+|---|---:|---:|---|---:|---:|---:|---:|---:|
+| per-row W4 old calib (W4r) | 1 | 258,592,768 | 23.3 (10.9) | 0.342301 | 0.93959635 | 9.6855 | 26/71 | 19/71 |
+| per-row W4, 64-state calib | 1 | 258,592,768 | 24.5 (33.0) | 0.167565 | 0.98625028 | 9.4037 | 57/71 | 31/71 |
+| block 32 | 64 | 780,800,000 | 127.5 (127.8) | 0.113907 | 0.99355966 | 1.6838 | 64/71 | 42/71 |
+| block 64 | 32 | 390,205,440 | 69.1 (62.5) | 0.117646 | 0.99314904 | 1.7450 | 62/71 | 41/71 |
+| block 128 | 16 | 322,281,472 | 43.4 (45.7) | 0.127086 | 0.99202257 | 2.1670 | 63/71 | 43/71 |
+| block 256 | 8 | **288,374,784** | 30.8 (20.3); pair graph 17.1 | 0.136984 | 0.99074972 | 2.6853 | 59/71 | 37/71 |
+
+**No W4 variant got argmax and top-5 exact on its own.** Block 32 had the best
+raw quality but is 780.8 MB and 127.5 ms per head; block 128 is 322.3 MB (over
+the 300 MB rule); block 64 is 390.2 MB. Only block 256 is under 300 MB
+(288,374,784 bytes = 275 MiB / 288.4 MB). Per-row W4 is also not exact; wider
+64-state calibration improved rms from 0.342 to 0.168 but is still lossy.
+
+### 8.3 Step 2: prefilter plus exact CPU rescore
+
+Added an env-gated hook in `blood/src/qwen4_accel.c` (`Q4_ACCEL_PREFILTER=N`, off
+by default): after the NPU logits, it finds the top N indices, then recomputes
+those N rows exactly with `q4_matvec_q4k_q8` on the real Q4_K weights
+(`abs_off + row * 1152`, one row at a time) and replaces those logits. For N=32
+and N=64, hybrid top-5/argmax over all 71 states:
+
+| Variant | N=32 argmax / top-5 | N=64 argmax / top-5 | Other N |
+|---|---:|---:|---|
+| W4r old | 71/71 / 65/71 | 71/71 / 67/71 | N=256: 71/71 / 70/71 |
+| W4r 64-state calib | 71/71 / 68/71 | 71/71 / 70/71 | N=256: 71/71 / 71/71 |
+| block 32 | 71/71 / **71/71** | 71/71 / **71/71** | context 780.8 MB, graph 127.5 ms |
+| block 64 | 71/71 / **71/71** | 71/71 / **71/71** | context 390.2 MB, graph 69.1 ms |
+| block 128 | 71/71 / **71/71** | 71/71 / **71/71** | context 322.3 MB, graph 43.4 ms |
+| block 256 | 71/71 / **71/71** | 71/71 / **71/71** | context 288.4 MB, graph 17.1 ms |
+
+Live verification on the phone with `Q4_ACCEL_VERIFY=1` over the same serial
+64-token GEN run (71 head calls) gave **71/71 argmax matches and 71/71 identical
+top-5 lines for block 256 at both N=32 and N=64**; generated IDs were identical
+to the CPU run (`198 63 19226 14 7561 466 1510 13715`). See
+`bench/step32_pf_verify_gen.log` and `bench/step32_pf_verify_gen_n32.log`.
+Old W4r `top-5` misses 4 states at N=64 and the 64-state W4r misses 1 state at
+N=64 (N=256 is exact but costs 32 ms in the head because the 256 scattered
+rows are read while model pages are evicted). So the only blockwise W4 context
+that is both **under 300 MB and exact at N=32/64 over the 71 states is block
+256**, using the prefilter plus exact CPU rescore.
+
+Note: blocks 32/64/128 also pass prefilter quality, but their context sizes
+violate the sub-300 MB rule and their multi-MatMul graph is slow (43-128 ms).
+The multi-MatMul construction also explains why block 256 is smaller than block
+128: each extra MatMul adds QNN per-block scale/weight overhead, so fewer
+blocks = smaller context.
+
+### 8.4 Step 3: end-to-end cooled pairs on the phone
+
+Each pair is off/npu with 30 s cooling, same `Q4_THREADS=4 Q4_EXPERT_CACHE=0`,
+8-token BENCH (`bench/npu_pair.sh`). Battery was 100% (Charging, and once Not
+charging) and the script checked >=50% before each run. `graph` is
+`q4_accel avg_ms` (graphExecute only, including no rescore); head is
+`decode_profile sampling_head`; memory and faults are from the 250 ms sampling
+script (`bench/step32_npu_pairs.log`):
+
+| Pair (variant, N) | ms/token CPU -> NPU | delta | head CPU -> NPU | min MemAvailable CPU -> NPU (MiB) | min Cached CPU -> NPU (MiB) | max RssFile CPU -> NPU (MiB) | major faults/token CPU -> NPU |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| block 256, N=64 | 421.5 -> 445.4 | **+23.9** | 25.0 -> 24.1 | 3238 -> 2891 | 3018 -> 2556 | 2275 -> 1977 | 1270 -> 1331 |
+| block 256, N=64 (repeat) | 350.4 -> 417.5 | **+67.1** | 33.0 -> 22.4 | 3240 -> 2929 | 3010 -> 2716 | 2298 -> 2082 | 900 -> 1121 |
+| block 256, N=32 | 442.5 -> 477.8 | **+35.3** | 30.7 -> 21.3 | 3186 -> 2946 | 3105 -> 2808 | 2336 -> 2032 | 1615 -> 1205 |
+| old W4r, N=64 (not exact) | 428.9 -> 401.0 | -27.9 | 32.9 -> 16.1 | 3218 -> 2964 | 3051 -> 2801 | 2269 -> 2093 | 1159 -> 1059 |
+| W4r 64-cal, N=64 (not exact) | 380.1 -> 402.1 | +22.1 | 32.2 -> 15.4 | 3238 -> 2949 | 3024 -> 2690 | 2346 -> 1914 | 913 -> 1085 |
+| W4r 64-cal, N=256 (exact) | 408.6 -> 423.7 | +15.1 | 33.1 -> 32.3 | 3252 -> 2840 | 2882 -> 2673 | 2246 -> 2041 | 1152 -> 1345 |
+
+The block-256 NPU runs were **445.4, 417.5, 477.8 ms/token** (median 445.4,
+> the 418.1 ms/token warm CPU baseline), and in every cooled pair the NPU was
+slower than its paired CPU run (+23.9, +67.1, +35.3 ms/token). It still saves
+some head time (head 21-24 vs CPU 25-33 ms) but the 288.4 MB context evicts
+about 300-360 MiB of MemAvailable and ~250-460 MiB of cached/RssFile pages,
+so routed experts and other CPU phases slow down enough to lose end to end.
+The old W4r N=64 pair was the only NPU run that beat the CPU and the 418.1
+baseline (401.0 ms/token), but it fails exact top-5 (67/71) and is not a quality
+variant. W4r 64-cal exact N=256 lost its head saving to the 256-row rescore
+(32.3 ms head) and was also slower than its CPU pair.
+
+### 8.5 Conclusion and next step
+
+**A sub-300 MB head context did keep the exact answer on the 71-state test:
+block-256 blockwise W4 (288,374,784 bytes = 275 MiB) with N=32 or N=64
+prefilter plus exact CPU rescore.** However, **the NPU head is not a win**: its
+median cooled NPU time was 445.4 ms/token (vs 418.1 ms/token warm CPU baseline
+and 350-442 ms/token paired CPU), all three cooled pairs were slower, and it
+still causes page-cache pressure. The CPU head stays the default; `Q4_ACCEL=npu`
+remains opt-in and `Q4_ACCEL_PREFILTER` is a test hook (off by default). No KV,
+MoE kernel, llama.cpp pager, or boot script was changed. Production binaries
+were untouched; test files changed on the phone were
+`/data/local/tmp/q4android/qwen4_stack_npuprof` (overwritten with test binary
+sha256 `75f04a9720cb6cd6669c8c224e005cb1b6026f3d86f22e142a6dc1bf5a46d7da`),
+`/data/local/tmp/q4android/qwen4_stack_evalprof`, `/data/local/tmp/q4android/qnn_batch`,
+and new contexts in `/data/local/tmp/qnn-poc/ctx/` (`head_b32r.bin`,
+`head_b64r.bin`, `head_b128r.bin`, `head_b256r.bin`, `head_w4r64.bin`).
+
+Next recommendation: for the NPU head to win, reduce both the graph time (the
+block-256 graph is 17.1 ms vs 9.8 ms for the single MatMul per-row W4) and the
+context footprint well below ~250 MB so it does not evict the MoE dense pages;
+a fused blockwise MatMul or native blockwise W4 op would avoid the multi-MatMul
+overhead. Otherwise, move to the next largest cost as planned: routed experts
+(~207 ms, 48.8% of the token).

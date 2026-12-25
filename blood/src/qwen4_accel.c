@@ -534,6 +534,44 @@ void q4_accel_head(const float *x, size_t xlen, float *y, size_t ylen,
         for (size_t i = 0; i < g_acc.n_out; ++i) {
             y[i] = ((float)oq[i] + (float)g_acc.out_off) * g_acc.out_scale;
         }
+        const char *pf = getenv("Q4_ACCEL_PREFILTER");
+        if (pf && *pf && w && q8 && rows == g_acc.n_out && cols > 0) {
+            int topn = atoi(pf);
+            if (topn > 256) topn = 256;
+            if (topn > 0) {
+                int best_i[256];
+                float best_v[256];
+                int have = 0;
+                float min_v = -1e30f;
+                for (size_t i = 0; i < (size_t)rows; ++i) {
+                    float v = y[i];
+                    if (have < topn) {
+                        best_i[have] = (int)i;
+                        best_v[have] = v;
+                        have++;
+                        if (have == topn) {
+                            min_v = best_v[0];
+                            for (int k = 1; k < topn; ++k) if (best_v[k] < min_v) min_v = best_v[k];
+                        }
+                    } else if (v > min_v) {
+                        int mi = 0;
+                        for (int k = 1; k < topn; ++k) if (best_v[k] < best_v[mi]) mi = k;
+                        best_i[mi] = (int)i;
+                        best_v[mi] = v;
+                        min_v = best_v[(mi + 1) % topn];
+                        for (int k = 0; k < topn; ++k) if (best_v[k] < min_v) min_v = best_v[k];
+                    }
+                }
+                uint64_t rb = (cols / 256u) * 144u;
+                for (int k = 0; k < have; ++k) {
+                    uint64_t idx = (uint64_t)best_i[k];
+                    float exact = 0.0f;
+                    q4_matvec_q4k_q8(w, wlen, abs_off + idx * rb, 1u, cols,
+                                     q8, q8len, qd, qdlen, bs, bslen, &exact, 1u);
+                    y[idx] = exact;
+                }
+            }
+        }
         if (g_acc.verify) {
             verify_against_cpu(y, g_acc.n_out, rows, cols, w, wlen, abs_off,
                                q8, q8len, qd, qdlen, bs, bslen);

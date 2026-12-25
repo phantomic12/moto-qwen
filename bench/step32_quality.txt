@@ -1,0 +1,42 @@
+/home/yoav/npu-work/head_b32r.htp.bin 780800000
+/home/yoav/npu-work/head_b64r.htp.bin 390205440
+/home/yoav/npu-work/head_b128r.htp.bin 322281472
+/home/yoav/npu-work/head_b256r.htp.bin 288374784
+/home/yoav/npu-work/head_w4r64.htp.bin 258592768
+/home/yoav/npu-work/head_w4a16r.htp.bin 258592768
+w4r_old: rms_rel=0.342301 cos=0.93959635 maxabs=9.6855 raw_argmax=26/71 raw_top5set=19/71
+  prefilter N=16: argmax=68/71 top5set=58/71 top5ord=58/71
+  prefilter N=32: argmax=71/71 top5set=65/71 top5ord=65/71
+  prefilter N=64: argmax=71/71 top5set=67/71 top5ord=67/71
+  prefilter N=128: argmax=71/71 top5set=69/71 top5ord=69/71
+  prefilter N=256: argmax=71/71 top5set=70/71 top5ord=70/71
+w4r64: rms_rel=0.167565 cos=0.98625028 maxabs=9.4037 raw_argmax=57/71 raw_top5set=31/71
+  prefilter N=16: argmax=71/71 top5set=66/71 top5ord=66/71
+  prefilter N=32: argmax=71/71 top5set=68/71 top5ord=68/71
+  prefilter N=64: argmax=71/71 top5set=70/71 top5ord=70/71
+  prefilter N=128: argmax=71/71 top5set=70/71 top5ord=70/71
+  prefilter N=256: argmax=71/71 top5set=71/71 top5ord=71/71
+b128: rms_rel=0.127086 cos=0.99202257 maxabs=2.1670 raw_argmax=63/71 raw_top5set=43/71
+  prefilter N=16: argmax=71/71 top5set=71/71 top5ord=71/71
+  prefilter N=32: argmax=71/71 top5set=71/71 top5ord=71/71
+  prefilter N=64: argmax=71/71 top5set=71/71 top5ord=71/71
+  prefilter N=128: argmax=71/71 top5set=71/71 top5ord=71/71
+  prefilter N=256: argmax=71/71 top5set=71/71 top5ord=71/71
+b64: rms_rel=0.117646 cos=0.99314904 maxabs=1.7450 raw_argmax=62/71 raw_top5set=41/71
+  prefilter N=16: argmax=71/71 top5set=70/71 top5ord=70/71
+  prefilter N=32: argmax=71/71 top5set=71/71 top5ord=71/71
+  prefilter N=64: argmax=71/71 top5set=71/71 top5ord=71/71
+  prefilter N=128: argmax=71/71 top5set=71/71 top5ord=71/71
+  prefilter N=256: argmax=71/71 top5set=71/71 top5ord=71/71
+b256: rms_rel=0.136984 cos=0.99074972 maxabs=2.6853 raw_argmax=59/71 raw_top5set=37/71
+  prefilter N=16: argmax=71/71 top5set=70/71 top5ord=70/71
+  prefilter N=32: argmax=71/71 top5set=71/71 top5ord=71/71
+  prefilter N=64: argmax=71/71 top5set=71/71 top5ord=71/71
+  prefilter N=128: argmax=71/71 top5set=71/71 top5ord=71/71
+  prefilter N=256: argmax=71/71 top5set=71/71 top5ord=71/71
+b32: rms_rel=0.113907 cos=0.99355966 maxabs=1.6838 raw_argmax=64/71 raw_top5set=42/71
+  prefilter N=16: argmax=71/71 top5set=70/71 top5ord=70/71
+  prefilter N=32: argmax=71/71 top5set=71/71 top5ord=71/71
+  prefilter N=64: argmax=71/71 top5set=71/71 top5ord=71/71
+  prefilter N=128: argmax=71/71 top5set=71/71 top5ord=71/71
+  prefilter N=256: argmax=71/71 top5set=71/71 top5ord=71/71

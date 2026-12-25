@@ -1,0 +1,288 @@
+q4_accel: ready bin=/data/local/tmp/qnn-poc/ctx/head_b256r.bin graph=head_b256r in=2048 out=248320 in_scale=0.00205482496 in_off=-18834 out_scale=0.000546606665 out_off=-21817 verify=1 rss_kb=1591856
+[accel verify] cpu_head_ms=87.155
+[accel verify] n=248320 maxabs=1.884387 rms_rel=0.097016 cos=0.99534317 cpu_argmax=220 npu_argmax=220 match=1
+[accel verify] cpu top5: 220:12.6328 15380:12.3788 16867:11.3827 5261:10.5920 498:9.9541
+[accel verify] npu top5: 220:12.6328 15380:12.3788 16867:11.3827 5261:10.5920 498:9.9541
+[accel verify] cpu_head_ms=28.283
+[accel verify] n=248320 maxabs=1.688918 rms_rel=0.101782 cos=0.99496162 cpu_argmax=37698 npu_argmax=37698 match=1
+[accel verify] cpu top5: 37698:12.3888 3922:12.3387 7035:12.2801 383:11.9522 321:11.7896
+[accel verify] npu top5: 37698:12.3888 3922:12.3387 7035:12.2801 383:11.9522 321:11.7896
+[accel verify] cpu_head_ms=27.176
+[accel verify] n=248320 maxabs=2.262628 rms_rel=0.158508 cos=0.98769874 cpu_argmax=264 npu_argmax=264 match=1
+[accel verify] cpu top5: 264:16.2358 449:14.1658 279:12.8643 18076:12.7683 57582:12.1033
+[accel verify] npu top5: 264:16.2358 449:14.1658 279:12.8643 18076:12.7683 57582:12.1033
+[accel verify] cpu_head_ms=26.260
+[accel verify] n=248320 maxabs=2.258428 rms_rel=0.118310 cos=0.99302302 cpu_argmax=733 npu_argmax=733 match=1
+[accel verify] cpu top5: 733:14.5665 7831:14.3829 6543:14.3444 61456:14.2416 10446:13.9910
+[accel verify] npu top5: 733:14.5665 7831:14.3829 6543:14.3444 61456:14.2416 10446:13.9910
+[accel verify] cpu_head_ms=30.866
+[accel verify] n=248320 maxabs=2.345004 rms_rel=0.136799 cos=0.99079397 cpu_argmax=1558 npu_argmax=1558 match=1
+[accel verify] cpu top5: 1558:15.9815 10728:15.6975 5224:14.9779 3558:14.6170 5979:14.1741
+[accel verify] npu top5: 1558:15.9815 10728:15.6975 5224:14.9779 3558:14.6170 5979:14.1741
+[accel verify] cpu_head_ms=26.530
+[accel verify] n=248320 maxabs=2.143287 rms_rel=0.158703 cos=0.98768478 cpu_argmax=5224 npu_argmax=5224 match=1
+[accel verify] cpu top5: 5224:16.9688 303:16.8323 271:16.5726 25:16.2637 1785:16.1645
+[accel verify] npu top5: 5224:16.9688 303:16.8323 271:16.5726 25:16.2637 1785:16.1645
+[accel verify] cpu_head_ms=25.977
+[accel verify] n=248320 maxabs=2.326537 rms_rel=0.156641 cos=0.98793258 cpu_argmax=271 npu_argmax=271 match=1
+[accel verify] cpu top5: 271:19.4325 25:19.3856 364:17.9498 303:17.7584 198:17.2092
+[accel verify] npu top5: 271:19.4325 25:19.3856 364:17.9498 303:17.7584 198:17.2092
+[accel verify] cpu_head_ms=33.468
+[accel verify] n=248320 maxabs=2.060277 rms_rel=0.151375 cos=0.98870146 cpu_argmax=271 npu_argmax=271 match=1
+[accel verify] cpu top5: 271:19.3714 25:17.6082 364:16.9675 303:16.4512 198:16.2102
+[accel verify] npu top5: 271:19.3714 25:17.6082 364:16.9675 303:16.4512 198:16.2102
+[accel verify] cpu_head_ms=26.072
+[accel verify] n=248320 maxabs=2.685289 rms_rel=0.161118 cos=0.98747668 cpu_argmax=279 npu_argmax=279 match=1
+[accel verify] cpu top5: 279:14.5476 29122:12.7693 22551:12.7240 264:12.6888 19820:12.3688
+[accel verify] npu top5: 279:14.5476 29122:12.7693 22551:12.7240 264:12.6888 19820:12.3688
+[accel verify] cpu_head_ms=26.376
+[accel verify] n=248320 maxabs=1.818575 rms_rel=0.151282 cos=0.98874690 cpu_argmax=23658 npu_argmax=23658 match=1
+[accel verify] cpu top5: 23658:13.6867 271:13.6564 25:12.3252 18:12.2606 16520:12.0847
+[accel verify] npu top5: 23658:13.6867 271:13.6564 25:12.3252 18:12.2606 16520:12.0847
+[accel verify] cpu_head_ms=26.478
+[accel verify] n=248320 maxabs=1.897282 rms_rel=0.152468 cos=0.98862843 cpu_argmax=57217 npu_argmax=57217 match=1
+[accel verify] cpu top5: 57217:14.1747 271:13.9262 78597:13.3568 3086:12.5494 4243:12.4576
+[accel verify] npu top5: 57217:14.1747 271:13.9262 78597:13.3568 3086:12.5494 4243:12.4576
+[accel verify] cpu_head_ms=28.622
+[accel verify] n=248320 maxabs=2.056821 rms_rel=0.152317 cos=0.98857034 cpu_argmax=18 npu_argmax=18 match=1
+[accel verify] cpu top5: 18:18.4846 271:17.3820 17:15.9830 12:15.6870 16:14.8061
+[accel verify] npu top5: 18:18.4846 271:17.3820 17:15.9830 12:15.6870 16:14.8061
+[accel verify] cpu_head_ms=27.004
+[accel verify] n=248320 maxabs=2.444673 rms_rel=0.160677 cos=0.98731327 cpu_argmax=550 npu_argmax=550 match=1
+[accel verify] cpu top5: 550:16.6589 332:16.1014 49752:15.5741 1919:15.2040 40:15.0793
+[accel verify] npu top5: 550:16.6589 332:16.1014 49752:15.5741 1919:15.2040 40:15.0793
+[accel verify] cpu_head_ms=24.693
+[accel verify] n=248320 maxabs=1.800267 rms_rel=0.133513 cos=0.99116384 cpu_argmax=261 npu_argmax=261 match=1
+[accel verify] cpu top5: 261:15.1247 2468:14.9852 383:14.3162 539:13.8454 286:13.5329
+[accel verify] npu top5: 261:15.1247 2468:14.9852 383:14.3162 539:13.8454 286:13.5329
+[accel verify] cpu_head_ms=30.304
+[accel verify] n=248320 maxabs=2.090636 rms_rel=0.150623 cos=0.98879610 cpu_argmax=25 npu_argmax=25 match=1
+[accel verify] cpu top5: 25:20.3035 220:16.6413 369:16.6297 11:14.9256 10457:14.8676
+[accel verify] npu top5: 25:20.3035 220:16.6413 369:16.6297 11:14.9256 10457:14.8676
+[accel verify] cpu_head_ms=27.777
+[accel verify] n=248320 maxabs=1.794848 rms_rel=0.163050 cos=0.98686674 cpu_argmax=220 npu_argmax=220 match=1
+[accel verify] cpu top5: 220:21.4531 5361:17.0019 3114:16.9375 5589:16.7458 5632:16.2891
+[accel verify] npu top5: 220:21.4531 5361:17.0019 3114:16.9375 5589:16.7458 5632:16.2891
+[accel verify] cpu_head_ms=28.966
+[accel verify] n=248320 maxabs=1.320695 rms_rel=0.109948 cos=0.99405614 cpu_argmax=17 npu_argmax=17 match=1
+[accel verify] cpu top5: 17:22.3334 15:17.8490 16:17.6221 18:17.3190 21:16.2689
+[accel verify] npu top5: 17:22.3334 15:17.8490 16:17.6221 18:17.3190 21:16.2689
+[accel verify] cpu_head_ms=26.514
+[accel verify] n=248320 maxabs=1.130531 rms_rel=0.098453 cos=0.99532226 cpu_argmax=15 npu_argmax=15 match=1
+[accel verify] cpu top5: 15:23.3163 22:16.3430 23:16.2930 16:16.0556 21:16.0040
+[accel verify] npu top5: 15:23.3163 22:16.3430 23:16.2930 16:16.0556 21:16.0040
+[accel verify] cpu_head_ms=25.496
+[accel verify] n=248320 maxabs=1.220432 rms_rel=0.084263 cos=0.99653113 cpu_argmax=17 npu_argmax=17 match=1
+[accel verify] cpu top5: 17:21.2494 16:13.0247 15:10.6029 337:10.2884 12:10.1869
+[accel verify] npu top5: 17:21.2494 16:13.0247 15:10.6029 337:10.2884 12:10.1869
+[accel verify] cpu_head_ms=29.468
+[accel verify] n=248320 maxabs=1.026001 rms_rel=0.072272 cos=0.99750341 cpu_argmax=21 npu_argmax=21 match=1
+[accel verify] cpu top5: 21:23.5953 20:20.3486 19:18.4580 16:16.4219 15:16.0279
+[accel verify] npu top5: 21:23.5953 20:20.3486 19:18.4580 16:16.4219 15:16.0279
+[accel verify] cpu_head_ms=27.995
+[accel verify] n=248320 maxabs=1.173059 rms_rel=0.112410 cos=0.99386037 cpu_argmax=12 npu_argmax=12 match=1
+[accel verify] cpu top5: 12:22.1378 95859:14.0565 13:14.0476 220:13.9285 54087:13.7899
+[accel verify] npu top5: 12:22.1378 95859:14.0565 13:14.0476 220:13.9285 54087:13.7899
+[accel verify] cpu_head_ms=25.458
+[accel verify] n=248320 maxabs=1.021151 rms_rel=0.090097 cos=0.99601287 cpu_argmax=15 npu_argmax=15 match=1
+[accel verify] cpu top5: 15:21.8980 16:13.5752 18:11.6608 4010:10.7643 21:10.5804
+[accel verify] npu top5: 15:21.8980 16:13.5752 18:11.6608 4010:10.7643 21:10.5804
+[accel verify] cpu_head_ms=26.791
+[accel verify] n=248320 maxabs=0.881306 rms_rel=0.057050 cos=0.99838516 cpu_argmax=15 npu_argmax=15 match=1
+[accel verify] cpu top5: 15:17.4322 16:17.3074 17:16.3076 12:12.3463 22:10.5912
+[accel verify] npu top5: 15:17.4322 16:17.3074 17:16.3076 12:12.3463 22:10.5912
+[accel verify] cpu_head_ms=29.069
+[accel verify] n=248320 maxabs=1.374344 rms_rel=0.125768 cos=0.99213960 cpu_argmax=12 npu_argmax=12 match=1
+[accel verify] cpu top5: 12:20.6645 271:15.6481 13:15.0138 25:14.3697 198:14.0777
+[accel verify] npu top5: 12:20.6645 271:15.6481 13:15.0138 25:14.3697 198:14.0777
+[accel verify] cpu_head_ms=25.428
+[accel verify] n=248320 maxabs=1.049477 rms_rel=0.121729 cos=0.99267120 cpu_argmax=15 npu_argmax=15 match=1
+[accel verify] cpu top5: 15:21.3116 16:20.7711 17:20.0508 18:19.6010 24:16.1946
+[accel verify] npu top5: 15:21.3116 16:20.7711 17:20.0508 18:19.6010 24:16.1946
+[accel verify] cpu_head_ms=27.609
+[accel verify] n=248320 maxabs=1.153781 rms_rel=0.101990 cos=0.99482770 cpu_argmax=19 npu_argmax=19 match=1
+[accel verify] cpu top5: 19:19.4599 20:19.2004 15:18.8436 16:18.8066 17:18.6357
+[accel verify] npu top5: 19:19.4599 20:19.2004 15:18.8436 16:18.8066 17:18.6357
+[accel verify] cpu_head_ms=33.621
+[accel verify] n=248320 maxabs=1.822114 rms_rel=0.151454 cos=0.98885073 cpu_argmax=271 npu_argmax=271 match=1
+[accel verify] cpu top5: 271:17.6436 198:17.4202 318:16.5693 13:16.2130 51:15.1820
+[accel verify] npu top5: 271:17.6436 198:17.4202 318:16.5693 13:16.2130 51:15.1820
+[accel verify] cpu_head_ms=26.996
+[accel verify] n=248320 maxabs=2.051608 rms_rel=0.146894 cos=0.98947679 cpu_argmax=271 npu_argmax=271 match=1
+[accel verify] cpu top5: 271:17.3438 1061:16.1909 198:16.1322 561:15.3715 19459:14.8906
+[accel verify] npu top5: 271:17.3438 1061:16.1909 198:16.1322 561:15.3715 19459:14.8906
+[accel verify] cpu_head_ms=39.588
+[accel verify] n=248320 maxabs=2.333087 rms_rel=0.141258 cos=0.99024514 cpu_argmax=25 npu_argmax=25 match=1
+[accel verify] cpu top5: 25:19.9494 369:15.9280 5020:15.5584 314:14.4244 4952:13.9723
+[accel verify] npu top5: 25:19.9494 369:15.9280 5020:15.5584 314:14.4244 4952:13.9723
+[accel verify] cpu_head_ms=31.326
+[accel verify] n=248320 maxabs=2.174648 rms_rel=0.168065 cos=0.98635387 cpu_argmax=19459 npu_argmax=19459 match=1
+[accel verify] cpu top5: 19459:16.2353 279:14.0712 21322:14.0415 70475:13.8859 6340:13.5957
+[accel verify] npu top5: 19459:16.2353 279:14.0712 21322:14.0415 70475:13.8859 6340:13.5957
+[accel verify] cpu_head_ms=30.148
+[accel verify] n=248320 maxabs=1.975340 rms_rel=0.141207 cos=0.99015870 cpu_argmax=3302 npu_argmax=3302 match=1
+[accel verify] cpu top5: 3302:17.4089 2624:16.2613 321:15.7502 14934:15.4462 11:15.3989
+[accel verify] npu top5: 3302:17.4089 2624:16.2613 321:15.7502 14934:15.4462 11:15.3989
+[accel verify] cpu_head_ms=24.763
+[accel verify] n=248320 maxabs=1.954369 rms_rel=0.148077 cos=0.98952815 cpu_argmax=2136 npu_argmax=2136 match=1
+[accel verify] cpu top5: 2136:16.5173 31038:15.7663 771:15.2741 5839:14.9524 12182:14.7298
+[accel verify] npu top5: 2136:16.5173 31038:15.7663 771:15.2741 5839:14.9524 12182:14.7298
+[accel verify] cpu_head_ms=28.322
+[accel verify] n=248320 maxabs=1.970429 rms_rel=0.142481 cos=0.98997280 cpu_argmax=3302 npu_argmax=3302 match=1
+[accel verify] cpu top5: 3302:18.6394 8548:17.7687 2624:17.1516 5721:16.8424 7916:16.4943
+[accel verify] npu top5: 3302:18.6394 8548:17.7687 2624:17.1516 5721:16.8424 7916:16.4943
+[accel verify] cpu_head_ms=32.928
+[accel verify] n=248320 maxabs=1.953501 rms_rel=0.147161 cos=0.98930768 cpu_argmax=314 npu_argmax=314 match=1
+[accel verify] cpu top5: 314:20.4538 1132:19.9671 364:19.5565 11:18.6956 26:17.9268
+[accel verify] npu top5: 314:20.4538 1132:19.9671 364:19.5565 11:18.6956 26:17.9268
+[accel verify] cpu_head_ms=27.125
+[accel verify] n=248320 maxabs=1.552663 rms_rel=0.151256 cos=0.98874075 cpu_argmax=13 npu_argmax=13 match=1
+[accel verify] cpu top5: 13:22.0207 26:21.7774 11:20.3028 364:18.2005 1892:18.0138
+[accel verify] npu top5: 13:22.0207 26:21.7774 11:20.3028 364:18.2005 1892:18.0138
+[accel verify] cpu_head_ms=26.628
+[accel verify] n=248320 maxabs=1.903123 rms_rel=0.143284 cos=0.98997865 cpu_argmax=2233 npu_argmax=2233 match=1
+[accel verify] cpu top5: 2233:17.7437 561:16.3070 1061:16.3041 3054:15.7335 271:15.7195
+[accel verify] npu top5: 2233:17.7437 561:16.3070 1061:16.3041 3054:15.7335 271:15.7195
+[accel verify] cpu_head_ms=29.543
+[accel verify] n=248320 maxabs=1.891515 rms_rel=0.145226 cos=0.98964721 cpu_argmax=3425 npu_argmax=3425 match=1
+[accel verify] cpu top5: 3425:16.3000 1970:15.2019 70475:15.0254 2136:15.0073 7873:14.9582
+[accel verify] npu top5: 3425:16.3000 1970:15.2019 70475:15.0254 2136:15.0073 7873:14.9582
+[accel verify] cpu_head_ms=25.713
+[accel verify] n=248320 maxabs=1.736516 rms_rel=0.146544 cos=0.98941157 cpu_argmax=11 npu_argmax=11 match=1
+[accel verify] cpu top5: 11:17.5654 466:16.9190 23314:16.0998 557:15.8817 2528:15.4653
+[accel verify] npu top5: 11:17.5654 466:16.9190 23314:16.0998 557:15.8817 2528:15.4653
+[accel verify] cpu_head_ms=28.964
+[accel verify] n=248320 maxabs=2.139614 rms_rel=0.134314 cos=0.99121873 cpu_argmax=8173 npu_argmax=8173 match=1
+[accel verify] cpu top5: 8173:18.4650 67474:17.6513 1429:17.5242 23191:17.3547 10490:16.3269
+[accel verify] npu top5: 8173:18.4650 67474:17.6513 1429:17.5242 23191:17.3547 10490:16.3269
+[accel verify] cpu_head_ms=29.619
+[accel verify] n=248320 maxabs=2.082511 rms_rel=0.152379 cos=0.98855228 cpu_argmax=14844 npu_argmax=14844 match=1
+[accel verify] cpu top5: 14844:19.1143 2506:17.9223 1435:17.7824 54243:16.1004 47906:15.9731
+[accel verify] npu top5: 14844:19.1143 2506:17.9223 1435:17.7824 54243:16.1004 47906:15.9731
+[accel verify] cpu_head_ms=26.399
+[accel verify] n=248320 maxabs=1.897805 rms_rel=0.146259 cos=0.98950345 cpu_argmax=31975 npu_argmax=31975 match=1
+[accel verify] cpu top5: 31975:22.3521 2636:16.3214 1086:16.0832 47248:15.8347 2757:15.7688
+[accel verify] npu top5: 31975:22.3521 2636:16.3214 1086:16.0832 47248:15.8347 2757:15.7688
+[accel verify] cpu_head_ms=27.094
+[accel verify] n=248320 maxabs=1.726624 rms_rel=0.153063 cos=0.98848002 cpu_argmax=13 npu_argmax=13 match=1
+[accel verify] cpu top5: 13:22.2686 11:22.0350 321:21.5040 26:20.8967 364:20.2198
+[accel verify] npu top5: 13:22.2686 11:22.0350 321:21.5040 26:20.8967 364:20.2198
+[accel verify] cpu_head_ms=27.631
+[accel verify] n=248320 maxabs=2.049882 rms_rel=0.161380 cos=0.98727670 cpu_argmax=874 npu_argmax=874 match=1
+[accel verify] cpu top5: 874:19.5689 321:17.9577 67474:16.6945 4161:14.9967 39527:14.6987
+[accel verify] npu top5: 874:19.5689 321:17.9577 67474:16.6945 4161:14.9967 39527:14.6987
+[accel verify] cpu_head_ms=25.764
+[accel verify] n=248320 maxabs=2.097478 rms_rel=0.142955 cos=0.99007368 cpu_argmax=878 npu_argmax=878 match=1
+[accel verify] cpu top5: 878:14.5897 357:14.3322 60381:14.1938 999:14.0948 2605:13.8704
+[accel verify] npu top5: 878:14.5897 357:14.3322 60381:14.1938 999:14.0948 2605:13.8704
+[accel verify] cpu_head_ms=25.751
+[accel verify] n=248320 maxabs=1.626077 rms_rel=0.133217 cos=0.99122387 cpu_argmax=557 npu_argmax=557 match=1
+[accel verify] cpu top5: 557:22.1440 303:18.1816 466:18.0333 5324:17.6432 1172:17.0982
+[accel verify] npu top5: 557:22.1440 303:18.1816 466:18.0333 5324:17.6432 1172:17.0982
+[accel verify] cpu_head_ms=25.435
+[accel verify] n=248320 maxabs=1.669114 rms_rel=0.125932 cos=0.99219822 cpu_argmax=5324 npu_argmax=5324 match=1
+[accel verify] cpu top5: 5324:19.9039 5158:19.7959 15234:19.4046 1542:19.0993 18559:18.8708
+[accel verify] npu top5: 5324:19.9039 5158:19.7959 15234:19.4046 1542:19.0993 18559:18.8708
+[accel verify] cpu_head_ms=26.683
+[accel verify] n=248320 maxabs=2.044982 rms_rel=0.147499 cos=0.98924982 cpu_argmax=11 npu_argmax=11 match=1
+[accel verify] cpu top5: 11:23.9059 466:21.9881 13:21.0621 321:19.5290 364:18.7972
+[accel verify] npu top5: 11:23.9059 466:21.9881 13:21.0621 321:19.5290 364:18.7972
+[accel verify] cpu_head_ms=24.809
+[accel verify] n=248320 maxabs=1.946373 rms_rel=0.148215 cos=0.98903837 cpu_argmax=321 npu_argmax=321 match=1
+[accel verify] cpu top5: 321:22.4752 874:22.0690 4161:18.2925 1132:15.7480 279:15.4575
+[accel verify] npu top5: 321:22.4752 874:22.0690 4161:18.2925 1132:15.7480 279:15.4575
+[accel verify] cpu_head_ms=26.392
+[accel verify] n=248320 maxabs=1.782773 rms_rel=0.163455 cos=0.98680218 cpu_argmax=874 npu_argmax=874 match=1
+[accel verify] cpu top5: 874:20.2545 411:18.0161 279:17.8130 4161:17.3615 1396:16.9658
+[accel verify] npu top5: 874:20.2545 411:18.0161 279:17.8130 4161:17.3615 1396:16.9658
+[accel verify] cpu_head_ms=24.778
+[accel verify] n=248320 maxabs=1.789993 rms_rel=0.145894 cos=0.98949701 cpu_argmax=557 npu_argmax=557 match=1
+[accel verify] cpu top5: 557:20.7317 303:20.1702 1532:19.8606 369:18.3627 1172:18.1655
+[accel verify] npu top5: 557:20.7317 303:20.1702 1532:19.8606 369:18.3627 1172:18.1655
+[accel verify] cpu_head_ms=32.627
+[accel verify] n=248320 maxabs=1.638652 rms_rel=0.172668 cos=0.98542737 cpu_argmax=411 npu_argmax=411 match=1
+[accel verify] cpu top5: 411:18.8256 279:17.8589 36066:17.1103 1510:16.1781 70475:14.7984
+[accel verify] npu top5: 411:18.8256 279:17.8589 36066:17.1103 1510:16.1781 70475:14.7984
+[accel verify] cpu_head_ms=31.167
+[accel verify] n=248320 maxabs=2.114481 rms_rel=0.145696 cos=0.98951128 cpu_argmax=205586 npu_argmax=205586 match=1
+[accel verify] cpu top5: 205586:16.9982 22007:15.8484 34:15.1875 35:14.8183 13715:14.6827
+[accel verify] npu top5: 205586:16.9982 22007:15.8484 34:15.1875 35:14.8183 13715:14.6827
+[accel verify] cpu_head_ms=27.734
+[accel verify] n=248320 maxabs=2.389673 rms_rel=0.154455 cos=0.98821198 cpu_argmax=14 npu_argmax=14 match=1
+[accel verify] cpu top5: 14:16.5473 3082:16.0946 32773:14.9236 30683:14.6898 1074:14.1854
+[accel verify] npu top5: 14:16.5473 3082:16.0946 32773:14.9236 30683:14.6898 1074:14.1854
+[accel verify] cpu_head_ms=34.320
+[accel verify] n=248320 maxabs=1.748755 rms_rel=0.151296 cos=0.98865373 cpu_argmax=14 npu_argmax=14 match=1
+[accel verify] cpu top5: 14:15.2448 12:14.6525 63:14.1971 1395:14.1901 40551:13.8556
+[accel verify] npu top5: 14:15.2448 12:14.6525 63:14.1971 1395:14.1901 40551:13.8556
+[accel verify] cpu_head_ms=29.545
+[accel verify] n=248320 maxabs=2.161596 rms_rel=0.135869 cos=0.99084410 cpu_argmax=63 npu_argmax=63 match=1
+[accel verify] cpu top5: 63:19.9184 7561:17.2652 4689:15.7346 15:14.1449 17:13.7752
+[accel verify] npu top5: 63:19.9184 7561:17.2652 4689:15.7346 15:14.1449 17:13.7752
+[accel verify] cpu_head_ms=33.781
+[accel verify] n=248320 maxabs=1.914159 rms_rel=0.160675 cos=0.98731150 cpu_argmax=1510 npu_argmax=1510 match=1
+[accel verify] cpu top5: 1510:20.1424 198:17.4994 279:16.0733 71570:15.9848 36066:15.5583
+[accel verify] npu top5: 1510:20.1424 198:17.4994 279:16.0733 71570:15.9848 36066:15.5583
+[accel verify] cpu_head_ms=29.189
+[accel verify] n=248320 maxabs=2.333584 rms_rel=0.125846 cos=0.99212628 cpu_argmax=205586 npu_argmax=205586 match=1
+[accel verify] cpu top5: 205586:16.9789 408:15.9011 15449:14.7812 76:14.6744 658:14.4825
+[accel verify] npu top5: 205586:16.9789 408:15.9011 15449:14.7812 76:14.6744 658:14.4825
+[accel verify] cpu_head_ms=26.909
+[accel verify] n=248320 maxabs=1.844619 rms_rel=0.143890 cos=0.98975637 cpu_argmax=14 npu_argmax=14 match=1
+[accel verify] cpu top5: 14:19.1270 15087:18.9008 12:13.9867 32773:13.9261 7561:13.4017
+[accel verify] npu top5: 14:19.1270 15087:18.9008 12:13.9867 32773:13.9261 7561:13.4017
+[accel verify] cpu_head_ms=26.492
+[accel verify] n=248320 maxabs=1.580288 rms_rel=0.123661 cos=0.99233867 cpu_argmax=7561 npu_argmax=7561 match=1
+[accel verify] cpu top5: 7561:23.4356 63:18.8517 17:15.0251 15:13.9516 7700:12.9116
+[accel verify] npu top5: 7561:23.4356 63:18.8517 17:15.0251 15:13.9516 7700:12.9116
+[accel verify] cpu_head_ms=27.851
+[accel verify] n=248320 maxabs=1.652874 rms_rel=0.154952 cos=0.98814658 cpu_argmax=466 npu_argmax=466 match=1
+[accel verify] cpu top5: 466:21.2423 1510:20.0370 198:17.9635 321:15.5326 71570:15.3591
+[accel verify] npu top5: 466:21.2423 1510:20.0370 198:17.9635 321:15.5326 71570:15.3591
+[accel verify] cpu_head_ms=29.919
+[accel verify] n=248320 maxabs=2.188133 rms_rel=0.124531 cos=0.99221734 cpu_argmax=205586 npu_argmax=205586 match=1
+[accel verify] cpu top5: 205586:16.3769 13715:15.4461 15449:15.4170 19226:15.2118 76:14.6761
+[accel verify] npu top5: 205586:16.3769 13715:15.4461 15449:15.4170 19226:15.2118 76:14.6761
+[accel verify] cpu_head_ms=27.327
+[accel verify] n=248320 maxabs=2.082330 rms_rel=0.140383 cos=0.99024113 cpu_argmax=14 npu_argmax=14 match=1
+[accel verify] cpu top5: 14:21.6157 7561:15.7275 9026:15.3284 31355:14.9308 3082:14.3329
+[accel verify] npu top5: 14:21.6157 7561:15.7275 9026:15.3284 31355:14.9308 3082:14.3329
+[accel verify] cpu_head_ms=25.786
+[accel verify] n=248320 maxabs=1.071856 rms_rel=0.125788 cos=0.99213590 cpu_argmax=7561 npu_argmax=7561 match=1
+[accel verify] cpu top5: 7561:21.4063 63:19.6354 74927:11.8457 27653:11.6788 198:11.2758
+[accel verify] npu top5: 7561:21.4063 63:19.6354 74927:11.8457 27653:11.6788 198:11.2758
+[accel verify] cpu_head_ms=26.975
+[accel verify] n=248320 maxabs=1.617237 rms_rel=0.155537 cos=0.98803428 cpu_argmax=466 npu_argmax=466 match=1
+[accel verify] cpu top5: 466:21.2738 198:20.7401 1510:18.9387 279:15.9841 321:15.9513
+[accel verify] npu top5: 466:21.2738 198:20.7401 1510:18.9387 279:15.9841 321:15.9513
+[accel verify] cpu_head_ms=29.532
+[accel verify] n=248320 maxabs=2.570593 rms_rel=0.122285 cos=0.99252500 cpu_argmax=63 npu_argmax=63 match=1
+[accel verify] cpu top5: 63:20.3356 27653:17.7701 38508:17.1299 269:16.9691 76404:15.2626
+[accel verify] npu top5: 63:20.3356 27653:17.7701 38508:17.1299 269:16.9691 76404:15.2626
+[accel verify] cpu_head_ms=28.747
+[accel verify] n=248320 maxabs=1.928565 rms_rel=0.129447 cos=0.99161331 cpu_argmax=19226 npu_argmax=19226 match=1
+[accel verify] cpu top5: 19226:17.1975 13715:17.0166 15449:16.1347 3431:15.9714 673:15.3300
+[accel verify] npu top5: 19226:17.1975 13715:17.0166 15449:16.1347 3431:15.9714 673:15.3300
+[accel verify] cpu_head_ms=28.679
+[accel verify] n=248320 maxabs=1.705105 rms_rel=0.129640 cos=0.99164327 cpu_argmax=14 npu_argmax=14 match=1
+[accel verify] cpu top5: 14:22.5489 3082:16.4892 46773:16.3694 29594:16.3365 31355:15.4449
+[accel verify] npu top5: 14:22.5489 3082:16.4892 46773:16.3694 29594:16.3365 31355:15.4449
+[accel verify] cpu_head_ms=27.764
+[accel verify] n=248320 maxabs=1.324725 rms_rel=0.123865 cos=0.99240085 cpu_argmax=7561 npu_argmax=7561 match=1
+[accel verify] cpu top5: 7561:22.5280 63:20.5552 74927:12.9744 27653:12.7043 6847:12.4079
+[accel verify] npu top5: 7561:22.5280 63:20.5552 74927:12.9744 27653:12.7043 6847:12.4079
+[accel verify] cpu_head_ms=26.053
+[accel verify] n=248320 maxabs=1.822430 rms_rel=0.152030 cos=0.98856275 cpu_argmax=466 npu_argmax=466 match=1
+[accel verify] cpu top5: 466:20.9545 1510:20.6654 71570:17.6021 279:15.7980 25499:15.0206
+[accel verify] npu top5: 466:20.9545 1510:20.6654 71570:17.6021 279:15.7980 25499:15.0206
+[accel verify] cpu_head_ms=28.420
+[accel verify] n=248320 maxabs=1.981651 rms_rel=0.154674 cos=0.98822716 cpu_argmax=1510 npu_argmax=1510 match=1
+[accel verify] cpu top5: 1510:19.6041 279:17.2187 71570:17.0809 866:15.7800 6149:15.3808
+[accel verify] npu top5: 1510:19.6041 279:17.2187 71570:17.0809 866:15.7800 6149:15.3808
+[accel verify] cpu_head_ms=26.253
+[accel verify] n=248320 maxabs=2.041183 rms_rel=0.126894 cos=0.99198716 cpu_argmax=13715 npu_argmax=13715 match=1
+[accel verify] cpu top5: 13715:17.8085 15449:16.6750 205586:16.5772 3431:16.0974 673:15.2707
+[accel verify] npu top5: 13715:17.8085 15449:16.6750 205586:16.5772 3431:16.0974 673:15.2707
+gen_prefill tokens: 64 ms: 28586.523895 ms_per_token: 446.664435859375 tok_per_s: 2.2388171515737905
+gen_ids: 198 63 19226 14 7561 466 1510 13715
+q4_accel: calls=71 total_ms=1224.381 avg_ms=17.245 state=ready
