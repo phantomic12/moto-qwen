@@ -1,0 +1,68 @@
+{
+  "tokens": 255,
+  "max_reply_tokens": 64,
+  "runs": {
+    "f32": {
+      "label": "f32",
+      "count": 255,
+      "sum_nll": 722.949044120978,
+      "nll_per_token": 2.835094290670502,
+      "ppl": 17.032006183968164,
+      "gpu_calls": 445,
+      "gpu_syncs": 0
+    },
+    "default": {
+      "label": "default",
+      "count": 255,
+      "sum_nll": 709.4025394533813,
+      "nll_per_token": 2.7819707429544365,
+      "ppl": 16.15081871731676,
+      "gpu_calls": 445,
+      "gpu_syncs": 0,
+      "above_f32_pct": -5.173715046445004,
+      "pass": true
+    },
+    "q4_0": {
+      "label": "q4_0",
+      "count": 255,
+      "sum_nll": 709.4025394533813,
+      "nll_per_token": 2.7819707429544365,
+      "ppl": 16.15081871731676,
+      "gpu_calls": 445,
+      "gpu_syncs": 0,
+      "above_f32_pct": -5.173715046445004,
+      "pass": true
+    }
+  },
+  "replies": {
+    "f32": {
+      "label": "f32",
+      "prompt_tokens": 202,
+      "reply_tokens": 64,
+      "prefill_ms": 46471.214,
+      "total_ms": 116144.509,
+      "reply": "1. **Fix `test_parse_manifest`**: The manifest parser is reading the key as `\"ver\"` instead of `\"version\"`. Check the manifest parsing logic in `src/cache.blood` — likely a truncated key name or a typo in the key extraction.\r\n\r\n2. **Fix `test_evict_l"
+    },
+    "default": {
+      "label": "default",
+      "prompt_tokens": 202,
+      "reply_tokens": 64,
+      "prefill_ms": 41552.995,
+      "total_ms": 78117.221,
+      "reply": "1. **Fix the manifest key rename.** `test_parse_manifest` expects `\"version\"` but the code now uses `\"ver\"`. Either revert the key name back to `\"version\"` or update the test to match.\r\n\r\n2. **Fix the eviction logic.** `test_evict_lru` expects 3 entri",
+      "ratio_vs_f32": 0.20359281437125748,
+      "same_as_f32": false
+    },
+    "q4_0": {
+      "label": "q4_0",
+      "prompt_tokens": 202,
+      "reply_tokens": 64,
+      "prefill_ms": 42446.504,
+      "total_ms": 77000.083,
+      "reply": "1. **Fix the manifest key rename.** `test_parse_manifest` expects `\"version\"` but the code now uses `\"ver\"`. Either revert the key name back to `\"version\"` or update the test to match.\r\n\r\n2. **Fix the eviction logic.** `test_evict_lru` expects 3 entri",
+      "ratio_vs_f32": 0.20359281437125748,
+      "same_as_f32": false
+    }
+  },
+  "pass": true
+}

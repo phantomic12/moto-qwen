@@ -769,3 +769,17 @@ Cooled paired fresh-1,008 PPL, 3 rounds, same binary flag `0` vs `1`, zones belo
 Final default gate PASS (`bench/accuracy_gate_step26_final.json`): f32 17.0320, default/q4_0 16.8218 (-1.23%), reply unchanged ("Your edit changed the manifest"), ratio 0.036. Paired cooled 8-turn session baseline 016c093 vs final default (`bench/step26_session_pair.log`): baseline 304.91 s (prefill 195.80, decode 105.73, min Mem 1,823-2,227 MiB), final 317.67 s (prefill 198.43, decode 115.80, min Mem 1,952-2,269 MiB), delta +12.76 s (+4.18%) total, +2.63 s prefill, +10.07 s decode. Decode path is unchanged; the later run started 1.05 C hotter and decode climbed from turn 3, so this session shows state drift, not a code gain.
 
 Default changed to on. Fresh prefill 101.9-103.2 s; routed MoE remains the largest cost at ~30.5 s (29.9%), led by IQ1_S gate ~8.9 s and IQ2_XXS down ~7.3 s; non-MoE next is attention recurrence ~27.1 s and HC ~22.9 s (GPU). Lowest MoE rates are now IQ2_XS down 29.61 and IQ1_M gate 31.74 GMAC/s; next target is remaining per-group dot/sum and per-row decode work, especially IQ2_XS and IQ1_M.
+
+## IQ1_M delta-term correctness fix (2026-12-25, step 27)
+
+Bug: IQ1_M dot used the 32-element q8 sum `bs16[2*ib]+bs16[2*ib+1]` for each 8-element `l` delta term. Real row dot was off by 20.9% (-0.147889987 vs Python/llama.cpp -0.187051472).
+
+Fix in `blood/src/qwen4_simd.c`, same math and accumulation order, only the IQ1_M kernels: `q4_dot_iq1m_q8_row`, `q4_dot4_iq1m`, `q4_dot4_iq1m_f32`, `q4_dec_dot4` IQ1_M branch now use the 8-element q8 sum per `l`. NEON computes the delta correction with `vdotq_s32` against a +/-1 delta-pattern table (`Q4_IQ1M_DELTA_TAB`), reusing loaded q8 vectors; `q4_row_decode` IQ1_M stores individual delta signs (`ds`) and pattern index (`dpat`). A first scalar/vaddlv version made IQ1_M gate 4.27 -> 14.43 s and was discarded; the sdot-pattern version is measured here.
+
+Verification: tiny `tiny_qwen4_f32check.py --layer 1` went from rel_l2 0.343 to **0.013200** (cosine 0.99991288, PASS); tiny full-row engine 2.37403631 vs Python 2.37403721 and llama 2.37403417; real row engine -0.187051475 vs Python -0.187051472 and llama -0.187051445. Final gate PASS (`bench/accuracy_gate_step27_final.json`): f32 PPL 17.0320, default/q4_0 **16.1508 (-5.17% vs f32)**. This is farther from f32 than the buggy 16.8218 (-1.23%), not closer; the saved reply changed as expected (ratio_vs_f32 0.204 vs 0.036) and matches a real llama.cpp run of the same prompt much better (normalized similarity 0.387 vs 0.135; prefix 26 vs 0 chars; `bench/step27_llama_quality.log`).
+
+Cooled paired fresh-1,008 A/B vs 90ce5d7 (`bench/step27_row_ab.log`), 3 rounds: prefill 103.528 -> 104.763 s (+1.235 s, +1.19%), 103.928 -> 105.097 s (+1.169 s, +1.13%), 103.451 -> 103.754 s (+0.304 s, +0.29%). Median paired delta **+1.169 s (+1.13%)**. IQ1_M gate rate median 31.84 -> **24.72 GMAC/s** (-22.4%; 4,249.4 -> 5,472.6 ms); MoE median 30,953.5 -> 32,123.2 ms; other types unchanged. All phases cooled below 39 C with server killed.
+
+Paired cooled 8-turn session vs 90ce5d7 (`bench/step27_session_pair.log`): baseline 316.36 s (prefill 199.62, decode 113.26, min Mem 1,930-2,340 MiB), fixed 319.70 s (prefill 201.32, decode 114.97, min Mem **1,901-2,045 MiB**), delta **+3.34 s (+1.06%)** total, +1.70 s prefill, +1.71 s decode.
+
+Next largest cost: routed MoE ~32.1 s, led by IQ1_S gate ~9.0 s, IQ2_XXS down ~7.4 s, IQ1_M gate ~5.5 s; non-MoE attention recurrence ~27 s and HC ~23 s. Lowest rates now IQ1_M gate 24.72 and IQ2_XS down ~29.3 GMAC/s.

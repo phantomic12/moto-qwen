@@ -1,0 +1,19 @@
+=== round 1 before ===
+phase=r01before t0=37977,38708,-273000,34613 t1=43095,44262,-273000,34636 tot_ms=103528.111 moe_ms=30953.5
+  IQ1S gate_ms=9047.6 gmac=405.9 gmac_s=44.86 | IQ1M gate_ms=4242.5 gmac=135.3 gmac_s=31.89 | IQ2XXS gate_ms=2821.0 gmac=135.3 gmac_s=47.96 down_ms=7424.3 gmac=270.6 gmac_s=36.45 | IQ2XS down_ms=2324.0 gmac=67.6 gmac_s=29.11 | tot_ms=25859.3 tot_gmac=1014.7 tot_gmac_s=39.24
+=== round 1 after ===
+phase=r01after t0=38435,38945,-273000,34687 t1=43348,44476,-273000,34777 tot_ms=104763.207 moe_ms=32104.3
+  IQ1S gate_ms=9024.3 gmac=405.9 gmac_s=44.98 | IQ1M gate_ms=5373.5 gmac=135.3 gmac_s=25.18 | IQ2XXS gate_ms=2823.6 gmac=135.3 gmac_s=47.91 down_ms=7358.7 gmac=270.6 gmac_s=36.77 | IQ2XS down_ms=2305.2 gmac=67.6 gmac_s=29.34 | tot_ms=26885.4 tot_gmac=1014.7 tot_gmac_s=37.74
+=== round 2 before ===
+phase=r02before t0=38336,38841,-273000,34847 t1=43166,38841,-273000,34811 tot_ms=103928.465 moe_ms=30950.7
+  IQ1S gate_ms=8989.1 gmac=405.9 gmac_s=45.15 | IQ1M gate_ms=4276.1 gmac=135.3 gmac_s=31.64 | IQ2XXS gate_ms=2834.6 gmac=135.3 gmac_s=47.73 down_ms=7345.7 gmac=270.6 gmac_s=36.84 | IQ2XS down_ms=2307.2 gmac=67.6 gmac_s=29.32 | tot_ms=25752.7 tot_gmac=1014.7 tot_gmac_s=39.40
+=== round 2 after ===
+phase=r02after t0=38418,38881,-273000,34847 t1=43348,44463,-273000,34906 tot_ms=105097.28 moe_ms=32470.6
+  IQ1S gate_ms=9108.5 gmac=405.9 gmac_s=44.56 | IQ1M gate_ms=5511.5 gmac=135.3 gmac_s=24.55 | IQ2XXS gate_ms=2765.9 gmac=135.3 gmac_s=48.91 down_ms=7493.5 gmac=270.6 gmac_s=36.11 | IQ2XS down_ms=2275.0 gmac=67.6 gmac_s=29.74 | tot_ms=27154.3 tot_gmac=1014.7 tot_gmac_s=37.37
+=== round 3 before ===
+phase=r03before t0=38441,38916,-273000,34942 t1=38441,44582,-273000,35013 tot_ms=103450.86 moe_ms=31212.3
+  IQ1S gate_ms=9200.6 gmac=405.9 gmac_s=44.11 | IQ1M gate_ms=4249.4 gmac=135.3 gmac_s=31.84 | IQ2XXS gate_ms=2867.5 gmac=135.3 gmac_s=47.18 down_ms=7409.1 gmac=270.6 gmac_s=36.52 | IQ2XS down_ms=2339.7 gmac=67.6 gmac_s=28.91 | tot_ms=26066.2 tot_gmac=1014.7 tot_gmac_s=38.93
+=== round 3 after ===
+phase=r03after t0=38277,38737,-273000,34984 t1=43348,44451,-273000,35013 tot_ms=103754.399 moe_ms=32123.2
+  IQ1S gate_ms=9125.9 gmac=405.9 gmac_s=44.47 | IQ1M gate_ms=5472.6 gmac=135.3 gmac_s=24.72 | IQ2XXS gate_ms=2766.0 gmac=135.3 gmac_s=48.91 down_ms=7433.9 gmac=270.6 gmac_s=36.40 | IQ2XS down_ms=2283.8 gmac=67.6 gmac_s=29.62 | tot_ms=27082.2 tot_gmac=1014.7 tot_gmac_s=37.47
+ABDONE

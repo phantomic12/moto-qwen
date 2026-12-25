@@ -1053,6 +1053,35 @@ Q4_TARGET void q4_matvec_iq1s_q8(const uint8_t *w, size_t wlen, uint64_t abs_off
 // ---------------------------------------------------------------------------
 // IQ1_M x q8_K
 // ---------------------------------------------------------------------------
+static inline int32_t q4_q8_sum8(const int8_t *a) {
+#if defined(Q4_USE_NEON)
+    return (int32_t)vaddlv_s8(vld1_s8(a));
+#else
+    int32_t s = 0;
+    for (int j = 0; j < 8; ++j) s += (int32_t)a[j];
+    return s;
+#endif
+}
+
+static const int8_t Q4_IQ1M_DELTA_TAB[16][32] = {
+    {1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1},
+    {-1,-1,-1,-1,-1,-1,-1,-1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1},
+    {1,1,1,1,1,1,1,1,-1,-1,-1,-1,-1,-1,-1,-1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1},
+    {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1},
+    {1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,-1,-1,-1,-1,-1,-1,-1,-1,1,1,1,1,1,1,1,1},
+    {-1,-1,-1,-1,-1,-1,-1,-1,1,1,1,1,1,1,1,1,-1,-1,-1,-1,-1,-1,-1,-1,1,1,1,1,1,1,1,1},
+    {1,1,1,1,1,1,1,1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,1,1,1,1,1,1,1,1},
+    {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,1,1,1,1,1,1,1,1},
+    {1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {-1,-1,-1,-1,-1,-1,-1,-1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {1,1,1,1,1,1,1,1,-1,-1,-1,-1,-1,-1,-1,-1,1,1,1,1,1,1,1,1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,1,1,1,1,1,1,1,1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {-1,-1,-1,-1,-1,-1,-1,-1,1,1,1,1,1,1,1,1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {1,1,1,1,1,1,1,1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1},
+    {-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1,-1}
+};
+
 Q4_TARGET static float q4_dot_iq1m_q8_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const int8_t *q8,
                                 const float *qd, const int16_t *bsum16) {
     uint64_t blocks = cols / 256u;
@@ -1095,7 +1124,7 @@ Q4_TARGET static float q4_dot_iq1m_q8_row(const uint8_t *w, uint64_t row_off, ui
             for (uint32_t l = 0; l < 4u; ++l) {
                 const int8_t *g = (const int8_t *)&Q4_IQ1S_GRID[idxs[l]];
                 int32_t lsum = q4_dot8_i8(g, aq + ib * 32u + l * 8u);
-                int32_t bsv = (int32_t)bs16[2u * ib] + (int32_t)bs16[2u * ib + 1u];
+                int32_t bsv = q4_q8_sum8(aq + ib * 32u + l * 8u);
                 bsum += dl[l] * ((double)lsum + (double)delta[l] * 0.125 * (double)bsv);
             }
         }
@@ -1615,8 +1644,6 @@ Q4_DOT4_TARGET static void q4_dot4_iq1m_f32(const uint8_t *w, uint64_t row_off, 
                 (qh1 & 0x80u) ? -1 : 1
             };
             uint64_t idxs[4] = {idx0, idx1, idx2, idx3};
-            int32_t bsv[4];
-            for (int t = 0; t < 4; ++t) bsv[t] = (int32_t)bsa[t][bi * 16u + 2u * ib] + (int32_t)bsa[t][bi * 16u + 2u * ib + 1u];
 #if defined(Q4_USE_NEON)
             if (q4_sdot_enabled()) {
                 int8x16_t g01 = vcombine_s8(vld1_s8((const int8_t *)&Q4_IQ1S_GRID[idxs[0]]),
@@ -1624,14 +1651,19 @@ Q4_DOT4_TARGET static void q4_dot4_iq1m_f32(const uint8_t *w, uint64_t row_off, 
                 int8x16_t g23 = vcombine_s8(vld1_s8((const int8_t *)&Q4_IQ1S_GRID[idxs[2]]),
                                             vld1_s8((const int8_t *)&Q4_IQ1S_GRID[idxs[3]]));
                 uint64_t off = bi * 256u + ib * 32u;
+                int pat = ((delta[0] < 0) ? 1 : 0) | ((delta[1] < 0) ? 2 : 0) |
+                          ((delta[2] < 0) ? 4 : 0) | ((delta[3] < 0) ? 8 : 0);
+                int8x16_t d01 = vld1q_s8(Q4_IQ1M_DELTA_TAB[pat]);
+                int8x16_t d23 = vld1q_s8(Q4_IQ1M_DELTA_TAB[pat] + 16);
                 for (int t = 0; t < 4; ++t) {
-                    int32x4_t s01 = vdupq_n_s32(0), s23 = vdupq_n_s32(0);
-                    s01 = vdotq_s32(s01, g01, vld1q_s8(q8a[t] + off));
-                    s23 = vdotq_s32(s23, g23, vld1q_s8(q8a[t] + off + 16u));
+                    int8x16_t a01 = vld1q_s8(q8a[t] + off), a23 = vld1q_s8(q8a[t] + off + 16u);
+                    int32x4_t s01 = vdotq_s32(vdupq_n_s32(0), g01, a01);
+                    int32x4_t s23 = vdotq_s32(vdupq_n_s32(0), g23, a23);
                     int32_t v01 = vaddvq_s32(s01), v23 = vaddvq_s32(s23);
-                    int32_t d01 = delta[0] + delta[1], d23 = delta[2] + delta[3];
-                    bsum[t] += dl[0] * ((double)v01 + (double)d01 * 0.125 * (double)bsv[t]);
-                    bsum[t] += dl[2] * ((double)v23 + (double)d23 * 0.125 * (double)bsv[t]);
+                    int32_t c01 = vaddvq_s32(vdotq_s32(vdupq_n_s32(0), d01, a01));
+                    int32_t c23 = vaddvq_s32(vdotq_s32(vdupq_n_s32(0), d23, a23));
+                    bsum[t] += dl[0] * ((double)v01 + (double)c01 * 0.125);
+                    bsum[t] += dl[2] * ((double)v23 + (double)c23 * 0.125);
                 }
             } else
 #endif
@@ -1640,7 +1672,8 @@ Q4_DOT4_TARGET static void q4_dot4_iq1m_f32(const uint8_t *w, uint64_t row_off, 
                     const int8_t *g = (const int8_t *)&Q4_IQ1S_GRID[idxs[l]];
                     for (int t = 0; t < 4; ++t) {
                         int32_t lsum = q4_dot8_i8(g, q8a[t] + bi * 256u + ib * 32u + l * 8u);
-                        bsum[t] += dl[l] * ((float)lsum + (float)delta[l] * 0.125f * (float)bsv[t]);
+                        int32_t bsv = q4_q8_sum8(q8a[t] + bi * 256u + ib * 32u + l * 8u);
+                        bsum[t] += dl[l] * ((float)lsum + (float)delta[l] * 0.125f * (float)bsv);
                     }
                 }
             }
@@ -1689,8 +1722,6 @@ Q4_DOT4_TARGET static void q4_dot4_iq1m(const uint8_t *w, uint64_t row_off, uint
                 (qh1 & 0x80u) ? -1 : 1
             };
             uint64_t idxs[4] = {idx0, idx1, idx2, idx3};
-            int32_t bsv[4];
-            for (int t = 0; t < 4; ++t) bsv[t] = (int32_t)bsa[t][bi * 16u + 2u * ib] + (int32_t)bsa[t][bi * 16u + 2u * ib + 1u];
 #if defined(Q4_USE_NEON)
             if (q4_sdot_enabled()) {
                 int8x16_t g01 = vcombine_s8(vld1_s8((const int8_t *)&Q4_IQ1S_GRID[idxs[0]]),
@@ -1698,14 +1729,19 @@ Q4_DOT4_TARGET static void q4_dot4_iq1m(const uint8_t *w, uint64_t row_off, uint
                 int8x16_t g23 = vcombine_s8(vld1_s8((const int8_t *)&Q4_IQ1S_GRID[idxs[2]]),
                                             vld1_s8((const int8_t *)&Q4_IQ1S_GRID[idxs[3]]));
                 uint64_t off = bi * 256u + ib * 32u;
+                int pat = ((delta[0] < 0) ? 1 : 0) | ((delta[1] < 0) ? 2 : 0) |
+                          ((delta[2] < 0) ? 4 : 0) | ((delta[3] < 0) ? 8 : 0);
+                int8x16_t d01 = vld1q_s8(Q4_IQ1M_DELTA_TAB[pat]);
+                int8x16_t d23 = vld1q_s8(Q4_IQ1M_DELTA_TAB[pat] + 16);
                 for (int t = 0; t < 4; ++t) {
-                    int32x4_t s01 = vdupq_n_s32(0), s23 = vdupq_n_s32(0);
-                    s01 = vdotq_s32(s01, g01, vld1q_s8(q8a[t] + off));
-                    s23 = vdotq_s32(s23, g23, vld1q_s8(q8a[t] + off + 16u));
+                    int8x16_t a01 = vld1q_s8(q8a[t] + off), a23 = vld1q_s8(q8a[t] + off + 16u);
+                    int32x4_t s01 = vdotq_s32(vdupq_n_s32(0), g01, a01);
+                    int32x4_t s23 = vdotq_s32(vdupq_n_s32(0), g23, a23);
                     int32_t v01 = vaddvq_s32(s01), v23 = vaddvq_s32(s23);
-                    int32_t d01 = delta[0] + delta[1], d23 = delta[2] + delta[3];
-                    bsum[t] += dl[0] * ((double)v01 + (double)d01 * 0.125 * (double)bsv[t]);
-                    bsum[t] += dl[2] * ((double)v23 + (double)d23 * 0.125 * (double)bsv[t]);
+                    int32_t c01 = vaddvq_s32(vdotq_s32(vdupq_n_s32(0), d01, a01));
+                    int32_t c23 = vaddvq_s32(vdotq_s32(vdupq_n_s32(0), d23, a23));
+                    bsum[t] += dl[0] * ((double)v01 + (double)c01 * 0.125);
+                    bsum[t] += dl[2] * ((double)v23 + (double)c23 * 0.125);
                 }
             } else
 #endif
@@ -1714,7 +1750,8 @@ Q4_DOT4_TARGET static void q4_dot4_iq1m(const uint8_t *w, uint64_t row_off, uint
                     const int8_t *g = (const int8_t *)&Q4_IQ1S_GRID[idxs[l]];
                     for (int t = 0; t < 4; ++t) {
                         int32_t lsum = q4_dot8_i8(g, q8a[t] + bi * 256u + ib * 32u + l * 8u);
-                        bsum[t] += dl[l] * ((double)lsum + (double)delta[l] * 0.125 * (double)bsv[t]);
+                        int32_t bsv = q4_q8_sum8(q8a[t] + bi * 256u + ib * 32u + l * 8u);
+                        bsum[t] += dl[l] * ((double)lsum + (double)delta[l] * 0.125 * (double)bsv);
                     }
                 }
             }
@@ -2410,6 +2447,8 @@ typedef struct {
     double p1[Q4_DR_MAX_IB];   // IQ1_M: dl2, IQ2_XS: db1
     int32_t s0[Q4_DR_MAX_IB];  // IQ1_S: ls, IQ1_M: delta01, IQ2_XXS: ls
     int32_t s1[Q4_DR_MAX_IB];  // IQ1_S: delta, IQ1_M: delta23
+    int8_t ds[Q4_DR_MAX_IB * 4u]; // IQ1_M: individual delta signs per l
+    int8_t dpat[Q4_DR_MAX_IB]; // IQ1_M: delta pattern index for table
     float d[Q4_DR_MAX_BLOCKS];
 } Q4DecodedRow;
 
@@ -2476,6 +2515,12 @@ static void q4_row_decode(Q4DecodedRow *dr, int op, const uint8_t *w, uint64_t r
                 int32_t d3 = (qh1 & 0x80u) ? -1 : 1;
                 dr->s0[k] = d0 + d1;
                 dr->s1[k] = d2 + d3;
+                dr->ds[k * 4u + 0u] = (int8_t)d0;
+                dr->ds[k * 4u + 1u] = (int8_t)d1;
+                dr->ds[k * 4u + 2u] = (int8_t)d2;
+                dr->ds[k * 4u + 3u] = (int8_t)d3;
+                dr->dpat[k] = (int8_t)((d0 < 0 ? 1 : 0) | (d1 < 0 ? 2 : 0) |
+                                       (d2 < 0 ? 4 : 0) | (d3 < 0 ? 8 : 0));
             }
         }
     } else if (op == Q4_OP_IQ2XXS) {
@@ -2586,14 +2631,31 @@ Q4_DOT4_TARGET static void q4_dec_dot4(const Q4DecodedRow *dr, const int8_t *q8a
                 uint64_t off = bi * 256u + ib * 32u;
                 const int8_t *g = dr->w + off;
                 uint32_t k = (uint32_t)(bi * 8u + ib);
-                int32_t bsv[4];
-                for (int t = 0; t < 4; ++t) bsv[t] = (int32_t)bsa[t][bi * 16u + 2u * ib] + (int32_t)bsa[t][bi * 16u + 2u * ib + 1u];
+#if defined(Q4_USE_NEON)
+                int8x16_t g01 = vld1q_s8(g), g23 = vld1q_s8(g + 16u);
+                int8x16_t d01 = vld1q_s8(Q4_IQ1M_DELTA_TAB[dr->dpat[k]]);
+                int8x16_t d23 = vld1q_s8(Q4_IQ1M_DELTA_TAB[dr->dpat[k]] + 16);
+                for (int t = 0; t < 4; ++t) {
+                    int8x16_t a01 = vld1q_s8(q8a[t] + off), a23 = vld1q_s8(q8a[t] + off + 16u);
+                    int32_t v01 = vaddvq_s32(vdotq_s32(vdupq_n_s32(0), g01, a01));
+                    int32_t v23 = vaddvq_s32(vdotq_s32(vdupq_n_s32(0), g23, a23));
+                    int32_t c01 = vaddvq_s32(vdotq_s32(vdupq_n_s32(0), d01, a01));
+                    int32_t c23 = vaddvq_s32(vdotq_s32(vdupq_n_s32(0), d23, a23));
+                    bsum[t] += dr->p0[k] * ((double)v01 + (double)c01 * 0.125);
+                    bsum[t] += dr->p1[k] * ((double)v23 + (double)c23 * 0.125);
+                }
+#else
                 for (int t = 0; t < 4; ++t) {
                     int32_t v01 = q4_dec_sum16(g, q8a[t] + off);
                     int32_t v23 = q4_dec_sum16(g + 16u, q8a[t] + off + 16u);
-                    bsum[t] += dr->p0[k] * ((double)v01 + (double)dr->s0[k] * 0.125 * (double)bsv[t]);
-                    bsum[t] += dr->p1[k] * ((double)v23 + (double)dr->s1[k] * 0.125 * (double)bsv[t]);
+                    int32_t q0 = q4_q8_sum8(q8a[t] + off), q1 = q4_q8_sum8(q8a[t] + off + 8u);
+                    int32_t q2 = q4_q8_sum8(q8a[t] + off + 16u), q3 = q4_q8_sum8(q8a[t] + off + 24u);
+                    bsum[t] += dr->p0[k] * ((double)v01 + ((double)dr->ds[k * 4u + 0u] * 0.125 * (double)q0 +
+                                                         (double)dr->ds[k * 4u + 1u] * 0.125 * (double)q1));
+                    bsum[t] += dr->p1[k] * ((double)v23 + ((double)dr->ds[k * 4u + 2u] * 0.125 * (double)q2 +
+                                                         (double)dr->ds[k * 4u + 3u] * 0.125 * (double)q3));
                 }
+#endif
             }
             for (int t = 0; t < 4; ++t) sumf[t] += bsum[t] * (double)qda[t][bi];
         }
