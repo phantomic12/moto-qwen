@@ -1331,7 +1331,7 @@ fn prefill_ffn(m: bl.model.Model, all: [u8], il: u64, mixed_batch: [f32], B: u64
 
 fn q4_kv_env_on() -> bool needs { std.sys.Env } {
     match std.sys.Env.var("Q4_KV") {
-        .Some(v) => v == "q4_0" || v == "q8_0" || v == "mix_ends" || v == "mix_even" || v == "f32c",
+        .Some(v) => v == "q4_0" || v == "q8_0" || v == "mix_ends" || v == "mix_even" || v == "f32c" || v == "turbo4",
         .None => false,
     }
 }

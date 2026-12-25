@@ -1,0 +1,23 @@
+	Command being timed: "env Q4_THREADS=8 Q4_ACCEL=off Q4_PREFILL_BATCH=1024 Q4_PROFILE=1 Q4_GREEDY=1 Q4_KV=q8_0 ./bin/qwen4_stack_t4host16k /home/yoav/models/qwen4-35b-a3b/UD-IQ1_S/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf /home/yoav/models/qwen4-35b-a3b/UD-IQ1_S/Qwen4-35B-A3B-UD-IQ1_S-00002-of-00002.gguf GEN /home/yoav/q4tmp/step29_long_gen_tokens.bin /home/yoav/q4tmp/step30_long_q8_0_ids.txt 128"
+	User time (seconds): 6194.69
+	System time (seconds): 29.39
+	Percent of CPU this job got: 760%
+	Elapsed (wall clock) time (h:mm:ss or m:ss): 13:37.89
+	Average shared text size (kbytes): 0
+	Average unshared data size (kbytes): 0
+	Average stack size (kbytes): 0
+	Average total size (kbytes): 0
+	Maximum resident set size (kbytes): 9606964
+	Average resident set size (kbytes): 0
+	Major (requiring I/O) page faults: 37120
+	Minor (reclaiming a frame) page faults: 9735448
+	Voluntary context switches: 132758
+	Involuntary context switches: 149641
+	Swaps: 0
+	File system inputs: 1956224
+	File system outputs: 320
+	Socket messages sent: 0
+	Socket messages received: 0
+	Signals delivered: 0
+	Page size (bytes): 4096
+	Exit status: 0

@@ -1,0 +1,104 @@
+{
+  "llama_ppl4k": 7.241212773,
+  "llama_ppl4k_limit": 7.38603702846,
+  "short": {
+    "tokens": 220,
+    "ref_match": {
+      "q8_0": 18,
+      "turbo4": 9
+    },
+    "turbo_vs_q8": 9,
+    "q8_0": {
+      "prefill_ms": 34412.608566,
+      "wall_s": 101.18,
+      "decode_s_derived": 66.767433,
+      "prefill_ms_per_tok": 134.4242522109375
+    },
+    "turbo4": {
+      "prefill_ms": 35914.751318,
+      "wall_s": 107.8,
+      "decode_s_derived": 71.885249,
+      "prefill_ms_per_tok": 140.2919973359375
+    },
+    "prefill_delta_pct": 4.3655,
+    "decode_delta_pct": 7.665
+  },
+  "long": {
+    "tokens_prompt": 4256,
+    "gen": 128,
+    "ref_match": {
+      "q8_0": 128,
+      "turbo4": 128
+    },
+    "turbo_vs_q8": 128,
+    "q8_0": {
+      "prefill_ms": 755626.372681,
+      "wall_s": 817.89,
+      "decode_s_derived": 62.263628,
+      "prefill_ms_per_tok": 177.54379057354325
+    },
+    "turbo4": {
+      "prefill_ms": 775235.780999,
+      "wall_s": 840.17,
+      "decode_s_derived": 64.934219,
+      "prefill_ms_per_tok": 182.15126433247178
+    },
+    "prefill_delta_pct": 2.5948,
+    "decode_delta_pct": 4.289
+  },
+  "ppl4k": {
+    "count": 4000,
+    "q8_0": {
+      "sum_nll": 7932.804188639405,
+      "ppl": 7.2659644937666235,
+      "vs_llama_pct": 0.3418173383733958,
+      "elapsed_s": 837.66,
+      "rss_kb": 9576216
+    },
+    "turbo4": {
+      "sum_nll": 7936.700243606618,
+      "ppl": 7.273045090770616,
+      "vs_llama_pct": 0.43959926007570704,
+      "vs_q8_pct": 0.09744882472335625,
+      "elapsed_s": 841.5,
+      "rss_kb": 9559896
+    }
+  },
+  "memory": {
+    "bytes_per_token": 8080,
+    "k_q8_bytes_per_token": 5440,
+    "v_turbo4_bytes_per_token": 2640,
+    "at_128k_bytes": 1059061760,
+    "at_128k_mib": 1010.0,
+    "k_mib_128k": 680.0,
+    "v_mib_128k": 330.0,
+    "q8_0_128k_mib": 1360.0,
+    "q4_0_128k_mib": 720.0,
+    "saves_vs_q8_mib": 350.0,
+    "delta_vs_q4_mib": 290.0,
+    "at_64k_mib": 505.0,
+    "saves_vs_q8_64k_mib": 175.0
+  },
+  "unit_test": {
+    "q4_0": "PASS",
+    "q8_0_random_rel_l2": 0.000123,
+    "q8_0_real_rel_l2": 0.006239,
+    "turbo4_random_rel_l2": 0.086629,
+    "turbo4_real_rel_l2": 0.088324,
+    "turbo4_dot_scalar_ref_rel": 0.0,
+    "turbo4_dot_f32_random_rel": 0.003796,
+    "turbo4_dot_f32_real_rel": 0.038644,
+    "deterministic_encode": 1,
+    "bytes_per_block": 66,
+    "values_per_block": 128
+  },
+  "host_binary_sha256": "b21c0f993fa602b6ac8b7ad40eee90c2cf9a30e1fda3d8a3f05df15f17812c97",
+  "host_env": {
+    "host": "Fedora x86_64",
+    "threads": 8,
+    "accel": "off",
+    "prefill_batch": 1024,
+    "maxseq": 16384
+  },
+  "default": "turbo4 for <=65536; q4_0 for >65536"
+}

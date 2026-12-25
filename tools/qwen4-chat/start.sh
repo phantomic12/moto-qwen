@@ -3,7 +3,8 @@
 # Uses only its own files under /data/local/tmp/qwen4chat; does not touch
 # llama-server-pager (8080) or boot-ai-proxy (8000).
 # Default KV type by context length (LLAMA_CTX):
-#   <= 65536: q8_0 KV (matches llama.cpp 128/128 greedy tokens at 4k context)
+#   <= 65536: turbo4 KV (q8_0 K + turbo4 V; 8,080 B/token, 505 MiB at 64k;
+#             host 4k match 128/128 and PPL 7.2730 inside +2.0% gate)
 #   >  65536: q4_0 KV (128k keeps the KV budget at 720 MiB)
 # Default binary follows LLAMA_CTX: qwen4_stack_16k / qwen4_stack_64k / qwen4_stack_128k.
 # Override with QWEN4_CHAT_BLOOD and/or Q4_KV (Q4_KV= keeps f32 KV on a 16k build).
@@ -47,7 +48,7 @@ export Q4_GPU_TB="${Q4_GPU_TB:-4}"
 export Q4_GPU_LWS="${Q4_GPU_LWS:-64}"
 export Q4_PREFILL_BATCH="${Q4_PREFILL_BATCH:-1024}"
 if [ -z "${Q4_KV+x}" ]; then
-  if [ "$CTX" -le 65536 ]; then Q4_KV=q8_0; else Q4_KV=q4_0; fi
+  if [ "$CTX" -le 65536 ]; then Q4_KV=turbo4; else Q4_KV=q4_0; fi
 fi
 export Q4_KV
 export LLAMA_CTX="$CTX"

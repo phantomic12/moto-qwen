@@ -837,3 +837,32 @@ Token match vs llama.cpp F32 KV. Short: 256-token prompt, 220 greedy tokens (`be
 Default rule now in `tools/qwen4-chat/start.sh`: `LLAMA_CTX <= 16384` -> `qwen4_stack_16k` + `q8_0`; `<= 65536` -> `qwen4_stack_64k` + `q8_0`; `> 65536` -> `qwen4_stack_128k` + `q4_0`. Explicit `Q4_KV`/`QWEN4_CHAT_BLOOD` override. q8_0 is the default up to 64k (64k q8_0 KV 680 MiB, close to the 128k q4_0 720 MiB budget) and is the safer agent-loop choice because q4_0 lost the short-prompt match earlier (11 vs 32); the 4k test matched 128/128 for q8_0, q4_0 and mix_even, but that is one long prompt/seed, so it does not remove the short-prompt risk. Keep q4_0 at 128k for its 720 MiB KV cache (q8_0 would be 1,360 MiB). f32 is diagnostic/override only.
 
 Next largest cost: routed MoE remains the largest prefill cost from step 28 (~31.0 s of ~103.2 s at 1,008 tokens). For KV, the next largest memory cost is q8_0 at 128k (1,360 MiB, 640 MiB over q4_0), and the next largest quality cost is the remaining non-KV short-prompt divergence (f32 first differs at 18, q8_0 at 32), plus the pending q4_0 4k PPL number.
+
+## Step 30: TurboQuant turbo4 V, q8_0 K (host-only) (2026-12-25)
+
+`Q4_KV=turbo4` = q8_0 K (272 B per 256-value head vector) + turbo4 V (2 × 66 B blocks = 132 B per head vector, 128 values/block). Layout follows `docs/kv-quant-research.md`: f16 corrected norm + 64 B nibbles, deterministic ±1 signs (LCG seed `0x9E3779B9`), 7-stage FWHT scaled `1/sqrt(128)`, published 4-bit `N(0, 1/128)` Lloyd-Max centroids; inverse rotation is `D H / sqrt(128)` (correction to the doc's "self-inverse" wording). Scalar reference plus NEON decode/WHT/axpy path guarded by `Q4_KV_VERIFY=1`; host x86 uses scalar fallback. Existing KV types unchanged.
+
+Unit test (`bench/step30_unit_test.log`, x86 clang): q4_0 PASS; q8_0 random K rel_l2 0.000123, real K 0.006239; turbo4 random V rel_l2 0.086629 max_abs 0.406905, real V 0.088324 max_abs 0.097305; turbo4 dot vs scalar ref rel 0.00000000 (random and real), dot vs f32 rel 0.003796 random / 0.038644 real; deterministic encode 1; **8,080 B/token**; PASS turbo4 KV math check.
+
+Host paired accuracy (Fedora x86_64, 8 threads, `Q4_ACCEL=off`, `Q4_PREFILL_BATCH=1024`, 30 s cool gaps, `MAXSEQ=16384`, binary sha256 `b21c0f99…`):
+
+| V | Short match vs llama | Long match vs llama | Long vs host q8_0 | 4k PPL | vs llama | Gate |
+|---|---:|---:|---:|---:|---:|---|
+| q8_0 | 18/220 | 128/128 | - | 7.265964 | +0.342% | PASS |
+| turbo4 | 9/220 | **128/128** | **128/128** | **7.273045** | +0.440% | PASS |
+
+4k PPL gate: llama same window 7.241213, +2.0% limit 7.386037; turbo4 is +0.097% vs host q8_0. Host short q8_0 match is 18 (phone q8_0 was 32); this is the host scalar baseline, not a phone run. Host RSS at 4k PPL: q8_0 9,576,216 kB, turbo4 9,559,896 kB.
+
+Memory: 5,440 B K + 2,640 B V = **8,080 B/token**; at 128k = **1,010 MiB** (680 MiB K + 330 MiB V), 350 MiB below q8_0 (1,360 MiB), 290 MiB above q4_0 (720 MiB); at 64k = 505 MiB, 175 MiB below q8_0.
+
+| Run | q8_0 prefill | turbo4 prefill | Prefill delta | q8_0 wall | turbo4 wall | q8_0 decode (derived) | turbo4 decode (derived) | Decode delta |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| short 256/220 | 34.413 s | 35.915 s | +4.37% | 101.18 s | 107.80 s | 66.77 s (303.5 ms/tok) | 71.89 s (326.8 ms/tok) | +7.68% |
+| long 4256/128 | 755.626 s | 775.236 s | +2.59% | 13:37.89 | 14:00.17 | 62.26 s (486.4 ms/tok) | 64.93 s (507.3 ms/tok) | +4.29% |
+| 4k PPL | - | - | - | 13:57.66 | 14:01.50 | - | - | +0.46% wall |
+
+Decode is wall minus prefill and startup (approximate); prefill is the host timer. Speed cost is host scalar x86; NEON path was cross-compiled only and not run this turn. Thermal log raw values are in `bench/step30_thermal.log`.
+
+Default: condition met (long match matches q8_0 128/128, PPL inside gate), so `tools/qwen4-chat/start.sh` now defaults `LLAMA_CTX <= 65536` to `Q4_KV=turbo4`; `> 65536` stays `q4_0` for 720 MiB at 128k. Phone binaries need rebuild/push next phone turn (host-only this turn; no phone jobs). Short-match 9 vs 18 host is the watch item.
+
+Next largest cost: routed MoE remains dominant prefill (~51.2 s per 1,024-token host chunk); K q8_0 is 67.3% of turbo4 KV bytes (680 of 1,010 MiB at 128k), and turbo4-specific costs are decode WHT overhead (+4-8% host) and the short-context match gap (9 vs 18 host).
