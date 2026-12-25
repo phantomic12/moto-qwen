@@ -1217,3 +1217,76 @@ The unchanged types also ran faster in this 1,024-token run because host frequen
 8-turn host SERVE session, same-state cooled pair with Step 35 vs Step 36 binaries (`bench/s36_sess_old.log`, `bench/s36_sess_new.log`, 90 s cool, turbo4, 8 threads): Step 35 210.82 s (prefill 148.14, decode 59.75) -> Step 36 **194.43 s** (prefill 133.01, decode 58.52), **-16.39 s (-7.8%)**. The earlier Step 35 session was 193.22 s, so the paired Step 35 arm ran ~9% slow in this pair; the same-state paired delta is the meaningful one.
 
 Phone rate for the new code is unmeasured (no phone binaries). Host 256-token IQ1_M gate rate is **27.89-27.95 GMAC/s** (was 24.57-24.68 in the same 3-round pairs), and 1,024-token rate is **25.77 GMAC/s** (was 21.68). Next largest cost: int32 block sums are still 57-63% of IQ1_M gate cycles; the remaining per-token q8/q8sum loads (now shared across gate/up) are ~11%, and row decode is 13% at 256 tokens.
+## Step 37: IQ1_M fused gate+up int32 lane accumulation (host-only) (2026-12-25)
+
+No phone binaries were built or deployed, no NPU/KV/pager/boot changes, no `tools/qwen4-chat/start.sh` changes, and `q4_kv` and the default KV rule are untouched. ARM NEON syntax compile passed (NDK r29 clang, `--target=aarch64-linux-android28 -O3 -march=armv8.2-a+dotprod -Isrc -c`). Phone rates for the new code are unmeasured. Host is the same x86_64 Intel i5-10210U, 8 threads, `Q4_ACCEL=off`, `Q4_PREFILL_BATCH=1024`.
+
+### Part A: profile of the fused IQ1_M block-sum work at 1,024 tokens
+
+Source is the Step 36 default (`Q4_IQ1M_GUFUSE=1`, no `Q4_IQ1M_LANE`). Built symbol binary `step37_sym_16k` (sha256 `318b9003eb27360aa63eb185839fedafbd89868dc35da0bcdaf868b43b85be41`) with `--symbols` and recorded one real 1,024-token PPL prefill with host `perf 7.3.11`, `perf record -e cycles:u -F 6000`. Log `bench/s37_prof1024.log` is bit-exact (`sum_nll=2278.28734490142`); profile run IQ1_M gate was 5,647.2 ms (24.34 GMAC/s) with mean CPU 2,760 MHz, median 2,700 MHz (688 active samples over 181 s). Annotate counts are in `bench/s37_ann1024_q4_*.txt`; summary in `bench/s37_profile_summary.txt`.
+
+The compiler inlines `q4_dec_dot4_iq1m_gu` into `q4_moe_gate_row`. In `q4_moe_gate_row` (240,333 cycles:u samples), the fused per-`ib` loop at `0xb8740-0xb8bbf` is 220,066 samples (91.6%); setup/before-loop is 16,825 (7.0%); the per-block double finish/after-loop is 3,442 (1.4%). `q4_row_decode` is a separate symbol with 58,696 samples. The per-`ib` loop repeats 8 times per block and processes 4 tokens x gate/up together; weight loads/conversion and q8 loads are already hoisted across tokens and rows by the compiler.
+
+Inside the fused per-`ib` loop (220,066 samples; samples track cycles:u, so shares are cycle shares):
+
+| Work inside the block-sum loop | Samples | Share |
+|---|---:|---:|
+| SIMD moves/broadcast (`vmovd/vmovdqa/vmovaps/vpbroadcastd`) | 39,627 | 18.0% |
+| Int32 adds (`vpaddd`): reduction/packing + correction | 46,896 | 21.3% |
+| - reduction/packing adds | 19,207 | 8.7% |
+| - correction adds | 27,689 | 12.6% |
+| Horizontal shift/extract (`vextracti128/vpsrldq`) | 29,412 | 13.4% |
+| Loop/address/scalar loads (`movzbl/movzwl/leaq/addq...`) | 27,639 | 12.6% |
+| Pack/correction shuffles (`vpunpck*/vpshufd/vpinsrw...`) | 20,685 | 9.4% |
+| Int32 dot multiply-add (`vpmaddwd`) | 19,370 | 8.8% |
+| q8 byte loads + sign extension (`vpmovsxbw`) | 18,227 | 8.3% |
+| Shifts/sign extension (`vpslld` + `vpmovsxwd`) | 14,733 | 6.7% |
+| Weight byte loads + sign extension (4 per `ib`) | 2,751 | 1.3% |
+| `vpmulld` (odd/correction multiply) | 726 | 0.3% |
+
+Dot multiply-add plus its per-`ib` horizontal reduction (`vpmaddwd` 8.8% + `vextracti128/vpsrldq` 13.4% + reduction `vpaddd` 8.7%) is 30.9% of the fused-loop cycles. The q8sum correction gather/pack/arithmetic and SIMD moves are another large share. Per-8 (`ib`) grouping is 91.6% of gate-row samples; per-block finish is only 1.4%. The biggest removable cost is the per-`ib` horizontal reduction: `q4_dec_sum16` reduces each 16-byte dot to a scalar twice per row, token and `ib`, then packs the 4 token results into vector lanes for `vpmulld` and correction adds.
+
+### Part B: lane accumulation with pre-scaled weights (`Q4_IQ1M_LANE`, default on)
+
+The decoded IQ1_M grid values are only -1, 0 and 1, and `odd` is 1..15, so a decoded weight multiplied by `odd` still fits signed int8 ([-15, 15]). `q4_dec_dot4_iq1m_gu` and `q4_dec_dot1_iq1m_gu` now pre-scale each 16-byte weight vector once per `ib` and keep partial sums in int32 lanes across all 8 `ib` of a block:
+- NEON: `vmulq_s8` scales the weight once, then `vdotq_s32` accumulates directly into `int32x4_t` lanes for each token and row; one `vaddvq_s32` per token/row at block end.
+- AVX2: weights are widened to int16 once, scaled with `vpmullw`, and accumulated with `vpmaddwd` into `int32x8` lanes; one horizontal sum per block.
+- Scalar fallback: keeps the same integer formula in scalar form.
+
+q8sum corrections stay in separate int32 scalars: `ga[t] = 8 * sum(lanes) + sum(odd0*c01 + odd1*c23)`. This is the same integer value as Step 36 (`sum(odd0*(8*v01+c01) + odd1*(8*v23+c23))`, integer add/multiply distributive and associative), and the per-block double finish order `(d/8 * (double)ga) * qda` is unchanged. The Step 35/36 integer bound still applies: max per `ib` 552,960; max block 4,423,680 < 2^23, fits int32. `Q4_IQ1M_LANE=0` restores the Step 36 per-`ib` reduction path. `Q4_IQ1M_GUFUSE` stays default on; all other types and non-intacc paths are unchanged.
+
+### Cooled paired A/B measurements
+
+3 interleaved cooled pairs per size, 35 s idle (256) / 45 s idle (1,024) before each arm, explicit `Q4_IQ1M_LANE=0` vs `=1`; logs `bench/s37_ab256_*.log`, `bench/s37_ab1024_*.log`. Every arm is bit-exact: 256 `sum_nll=711.2224518943068` (`ppl=16.090237195827545`), 1,024 `sum_nll=2278.28734490142` (`ppl=9.252464840355097`). The first 256 off arm (r1) was an outlier with prefill 44.3 s and slower unchanged types (host state/frequency drift); r2/r3 and all 1,024 rounds were stable. The Step 36 frequency note still applies: active frequency drift can be ~14% between runs, so the paired median is the result and the cycle profile above explains the change. Rounds 2 and 3 agree with the medians.
+
+256-token pairs:
+
+| Round | IQ1M gate off -> on | Delta | Rate off -> on | MoE off -> on | MoE delta | Prefill delta |
+|---:|---|---:|---|---:|---:|---:|
+| 1 | 1,388.5 -> 817.8 ms | -570.7 ms (-41.10%) | 24.75 -> 42.01 GMAC/s | 8,843.0 -> 6,872.1 ms | -22.29% | -7,578.4 ms |
+| 2 | 1,237.2 -> 818.5 ms | -418.7 ms (-33.84%) | 27.77 -> 41.98 | 7,358.8 -> 6,900.5 ms | -6.23% | -434.5 ms |
+| 3 | 1,236.2 -> 829.6 ms | -406.6 ms (-32.89%) | 27.80 -> 41.41 | 7,340.1 -> 6,903.7 ms | -5.95% | -388.0 ms |
+
+256 median: IQ1M gate **1,237.2 -> 818.5 ms (-418.7 ms, -33.84%)**, rate **27.77 -> 41.98 GMAC/s (+14.21, +51.2%)**; MoE **-458.3 ms (-6.23%)**; prefill -434.5 ms (-1.16%).
+
+1,024-token pairs:
+
+| Round | IQ1M gate off -> on | Delta | Rate off -> on | MoE off -> on | MoE delta | Prefill delta |
+|---:|---|---:|---|---:|---:|---:|
+| 1 | 5,655.2 -> 3,240.6 ms | -2,414.6 ms (-42.70%) | 24.30 -> 42.41 GMAC/s | 32,284.2 -> 28,271.2 ms | -12.43% | -6,012.9 ms |
+| 2 | 5,354.5 -> 3,239.1 ms | -2,115.4 ms (-39.51%) | 25.67 -> 42.43 | 30,267.5 -> 28,180.8 ms | -6.89% | -69.2 ms |
+| 3 | 5,350.2 -> 3,237.0 ms | -2,113.2 ms (-39.50%) | 25.69 -> 42.46 | 30,604.1 -> 28,626.6 ms | -6.46% | -1,166.7 ms |
+
+1,024 median: IQ1M gate **5,354.5 -> 3,239.1 ms (-2,115.4 ms, -39.51%)**, rate **25.67 -> 42.43 GMAC/s (+16.77, +65.3%)**; MoE **-2,086.7 ms (-6.89%)**; prefill -1,166.7 ms (-0.71%). IQ2_XS down is unchanged within noise (median -4.5 ms / -0.19%, rate 28.10 -> 28.87 GMAC/s).
+
+### Final checks and numbers
+
+Final binary `step37_final_16k`, sha256 `d3c02f7b7a8c4491a8861ccd95db1a38ad2e9f3fa092d19fabbe9f8f6ef1380a`; defaults add `Q4_IQ1M_LANE=1` to Step 36 defaults. 256 and 1,024 PPL outputs are bit-exact in all A/B arms; 4,000-token PPL (`bench/s37_ppl4k.log`): count 4000, chunk sums 2278.28734490142 / 2164.17322396262 / 1887.2700830191839 / 1609.3264533140339, total `sum_nll=7939.057105197258`, `ppl=7.277332` exact (wall 12:32.92, max RSS 9,869,692 KiB).
+
+- 256 tokens: IQ1_M gate **41.98 GMAC/s** median (was 27.77 paired off; Step 36 final 27.89), MoE 7,358.8 -> 6,900.5 ms median.
+- 1,024 tokens: IQ1_M gate **42.43 GMAC/s** median (was 25.67 paired off; Step 36 final 25.77), MoE 30,604.1 -> 28,271.2 ms median.
+- 8-turn host SERVE session, same-state cooled pair (`bench/s37_sess_old.log`, `bench/s37_sess_new.log`, 90 s cool, turbo4, 8 threads): Step 36 203.08 s (prefill 141.50, decode 58.66) -> Step 37 **192.77 s** (prefill 131.38, decode 58.48), **-10.31 s (-5.08%)**. The earlier Step 36 session was 194.43 s, and the earlier Step 35 session was 193.22 s, so the paired Step 36 arm ran slow in this pair; the same-state paired delta is the meaningful one.
+
+IQ2_XS check (slowest routed type after this step, down at 28.1-29.2 GMAC/s): it uses `q4_dec_dot4` with default `Q4_IQ2XS_INTACC=0`, `Q4_IQ2XS_VEC=0`, `Q4_IQ2XS_BATCH=0`, i.e. the per-`ib` double chain `bsum[t] += p0*(double)v01 + p1*(double)v23`, which must keep its exact floating association. The int32 and vector variants were already measured as losses in Step 35/36 and stay off; the lane trick cannot be applied to this double chain without changing rounding, so it was not changed here.
+
+Next largest cost in IQ1_M gate: after removing the per-`ib` horizontal reduction (30.9% of the fused loop in Part A), what remains is the q8sum correction gather/pack/arithmetic, SIMD moves, and `vpmaddwd` dot work. Overall the slowest routed type is now IQ2_XS down at ~29 GMAC/s (bit-exact double path).
