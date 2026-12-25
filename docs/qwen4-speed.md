@@ -803,3 +803,37 @@ Median paired prefill delta **-0.163 s (-0.16%)**; median MoE delta **-0.982 s**
 Paired cooled 8-turn HTTP session vs 53dea0b (`bench/step28_session_pair.log`): baseline 314.85 s elapsed (prefill 198.56, decode 112.77, min MemAvailable **1,969-2,222 MiB**, starting zones 38.534/38.956 C), final 317.33 s (prefill 199.36, decode 114.56, min MemAvailable **1,944-2,431 MiB**, starting zones 38.523/38.945 C). Delta **+2.48 s (+0.79%)** total, +0.80 s prefill, +1.79 s decode; minimum memory 1,944 MiB (was 1,969, -25 MiB). Both phases completed all 8 turns, and prefix reuse worked on every reuse turn (turns 2-8).
 
 Next largest cost: routed MoE remains largest at median ~31.0 s (30.0% of ~103.2 s fresh prefill), led by IQ1_S gate ~9.0 s and IQ2_XXS down ~7.3 s; IQ1_M gate is now ~4.5 s. Non-MoE next is attention recurrence ~27 s and HC ~23 s (GPU). Lowest remaining MoE rate is IQ2_XS down ~29 GMAC/s; IQ1_M gate is now 30.03 GMAC/s.
+
+## Step 29: KV cache ladder and context-dependent default (2026-12-25)
+
+`blood/src/q4_kv.c` adds q8_0 KV (34 B per 32 values), mixed per-slot formats (`mix_ends`: q8_0 on full-attention slots 0 and 9, q4_0 on 1..8; `mix_even`: q8_0 on even slots), and `f32c` (f32 KV through the fast C/NEON attention path). Weight math is unchanged. Exact KV cost:
+
+| KV | Bytes/token | KiB/token | 16k | 32k | 48k | 64k | 128k |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| f32 | 40,960 | 40.0 | 640 MiB | 1,280 MiB | 1,920 MiB | 2,560 MiB | 5,120 MiB |
+| q8_0 | 10,880 | 10.625 | 170 MiB | 340 MiB | 510 MiB | 680 MiB | 1,360 MiB |
+| q4_0 | 5,760 | 5.625 | 90 MiB | 180 MiB | 270 MiB | 360 MiB | 720 MiB |
+| mix_ends | 6,784 | 6.625 | 106 MiB | 212 MiB | 318 MiB | 424 MiB | 848 MiB |
+| mix_even | 8,320 | 8.125 | 130 MiB | 260 MiB | 390 MiB | 520 MiB | 1,040 MiB |
+
+Token match vs llama.cpp F32 KV. Short: 256-token prompt, 220 greedy tokens (`bench/step29_short_ladder.json`). Long: 4,000 tokens of real text (`docs/blood-engine.md` first 20,000 bytes) plus the 256-token prompt = 4,256 prompt tokens, 128 greedy tokens (`bench/step29_long_ladder.json`).
+
+| KV | Short match | Short first diff | Long match | Long first diff | Short min Mem / VmHWM | Long min Mem / VmHWM |
+|---|---:|---:|---:|---:|---:|---:|
+| f32 | 18 | 18 | not run | - | 1,927,300 / 3,314,536 kB | - |
+| q8_0 | 32 | 32 | **128/128** | none | 2,015,620 / 3,369,604 kB | 1,645,792 / 3,424,600 kB |
+| q4_0 | 11 | 11 | **128/128** | none | 2,038,156 / 3,407,316 kB | 1,534,248 / 3,553,180 kB |
+| mix_ends | 12 | 12 | not run | - | 1,964,364 / 3,406,732 kB | - |
+| mix_even | 18 | 18 | **128/128** | none | 1,995,252 / 3,351,620 kB | 1,636,568 / 3,514,580 kB |
+
+4k PPL gate: first 4,000 tokens of the first 20,000 bytes of `docs/blood-engine.md`, llama.cpp F32 KV same window **7.241212773** (sum_nll 7919.154810); +2.0% limit 7.386037 (`bench/step29_llama_ppl4k_result.txt`, `bench/step29_ppl_4k_result.json`).
+
+| KV | Count | Sum NLL | PPL | vs llama | Result |
+|---|---:|---:|---:|---:|---|
+| f32 (`f32c`) | 4000 | 7924.303617 | **7.250540** | +0.13% | PASS |
+| q8_0 | 4000 | 7919.066027 | **7.241052** | -0.002% | PASS |
+| q4_0 | - | - | **pending** | - | Not run: phone battery 34% < 50% run rule |
+
+Default rule now in `tools/qwen4-chat/start.sh`: `LLAMA_CTX <= 16384` -> `qwen4_stack_16k` + `q8_0`; `<= 65536` -> `qwen4_stack_64k` + `q8_0`; `> 65536` -> `qwen4_stack_128k` + `q4_0`. Explicit `Q4_KV`/`QWEN4_CHAT_BLOOD` override. q8_0 is the default up to 64k (64k q8_0 KV 680 MiB, close to the 128k q4_0 720 MiB budget) and is the safer agent-loop choice because q4_0 lost the short-prompt match earlier (11 vs 32); the 4k test matched 128/128 for q8_0, q4_0 and mix_even, but that is one long prompt/seed, so it does not remove the short-prompt risk. Keep q4_0 at 128k for its 720 MiB KV cache (q8_0 would be 1,360 MiB). f32 is diagnostic/override only.
+
+Next largest cost: routed MoE remains the largest prefill cost from step 28 (~31.0 s of ~103.2 s at 1,008 tokens). For KV, the next largest memory cost is q8_0 at 128k (1,360 MiB, 640 MiB over q4_0), and the next largest quality cost is the remaining non-KV short-prompt divergence (f32 first differs at 18, q8_0 at 32), plus the pending q4_0 4k PPL number.

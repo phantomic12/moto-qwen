@@ -1,0 +1,27 @@
+{
+  "window": "first 4000 tokens of first 20000 bytes of docs/blood-engine.md",
+  "llama_ppl": 7.241212773,
+  "llama_limit_ppl_2pct": 7.3860370284600005,
+  "runs": {
+    "f32": {
+      "sum_nll": 7924.3036172436805,
+      "count": 4000,
+      "nll_per_token": 1.98107590431092,
+      "ppl": 7.250539677056742,
+      "above_llama_pct": 0.12880306585547618,
+      "pass": true
+    },
+    "q8_0": {
+      "sum_nll": 7919.06602699336,
+      "count": 4000,
+      "nll_per_token": 1.9797665067483399,
+      "ppl": 7.241052050969012,
+      "above_llama_pct": -0.0022195457587859124,
+      "pass": true
+    }
+  },
+  "q4_0": {
+    "status": "pending",
+    "reason": "phone battery 34% below 50% run rule"
+  }
+}

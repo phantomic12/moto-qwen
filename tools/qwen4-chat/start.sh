@@ -2,16 +2,28 @@
 # Start the Blood chat HTTP server on the phone, port 8090.
 # Uses only its own files under /data/local/tmp/qwen4chat; does not touch
 # llama-server-pager (8080) or boot-ai-proxy (8000).
-# Real path: qwen4_stack_128k (MAXSEQ=131072) with q4_0 KV and GPU prefill.
-# Fallback (f32, 16k MAXSEQ):
-#   QWEN4_CHAT_BLOOD=$DIR/bin/qwen4_stack_16k Q4_KV= Q4_ACCEL=off \
-#   Q4_PREFILL_BATCH=128 LLAMA_CTX=16384 QWEN4_CHAT_PORT=8090 sh $DIR/start.sh
+# Default KV type by context length (LLAMA_CTX):
+#   <= 65536: q8_0 KV (matches llama.cpp 128/128 greedy tokens at 4k context)
+#   >  65536: q4_0 KV (128k keeps the KV budget at 720 MiB)
+# Default binary follows LLAMA_CTX: qwen4_stack_16k / qwen4_stack_64k / qwen4_stack_128k.
+# Override with QWEN4_CHAT_BLOOD and/or Q4_KV (Q4_KV= keeps f32 KV on a 16k build).
 set -eu
 DIR=/data/local/tmp/qwen4chat
 PORT="${QWEN4_CHAT_PORT:-8090}"
 LISTEN="${QWEN4_CHAT_LISTEN:-0.0.0.0:$PORT}"
 BIN="$DIR/qwen4-chat-server"
-BLOOD="${QWEN4_CHAT_BLOOD:-$DIR/bin/qwen4_stack_128k}"
+CTX="${LLAMA_CTX:-131072}"
+if [ -n "${QWEN4_CHAT_BLOOD:-}" ]; then
+  BLOOD="$QWEN4_CHAT_BLOOD"
+else
+  if [ "$CTX" -le 16384 ] && [ -x "$DIR/bin/qwen4_stack_16k" ]; then
+    BLOOD="$DIR/bin/qwen4_stack_16k"
+  elif [ "$CTX" -le 65536 ] && [ -x "$DIR/bin/qwen4_stack_64k" ]; then
+    BLOOD="$DIR/bin/qwen4_stack_64k"
+  else
+    BLOOD="$DIR/bin/qwen4_stack_128k"
+  fi
+fi
 M1=/data/local/tmp/qwen4/models/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf
 M2=/data/local/tmp/qwen4/models/Qwen4-35B-A3B-UD-IQ1_S-00002-of-00002.gguf
 PIDFILE="$DIR/qwen4-chat.pid"
@@ -28,14 +40,17 @@ fi
 if [ ! -x "$BIN" ]; then echo "missing $BIN"; exit 1; fi
 if [ ! -x "$BLOOD" ]; then echo "missing $BLOOD"; exit 1; fi
 # Prefill default: GPU TB=4, batch 1024 (one chunk for 1,000-token suffixes).
-# Context is set by the MAXSEQ build (qwen4_stack_128k = 131072); LLAMA_CTX is
-# exported for compatibility and matches it.
+# Context is set by the MAXSEQ build chosen above; LLAMA_CTX selects the
+# build and the default KV type.
 export Q4_ACCEL="${Q4_ACCEL:-gpu}"
 export Q4_GPU_TB="${Q4_GPU_TB:-4}"
 export Q4_GPU_LWS="${Q4_GPU_LWS:-64}"
 export Q4_PREFILL_BATCH="${Q4_PREFILL_BATCH:-1024}"
-export Q4_KV="${Q4_KV-q4_0}"
-export LLAMA_CTX="${LLAMA_CTX:-131072}"
+if [ -z "${Q4_KV+x}" ]; then
+  if [ "$CTX" -le 65536 ]; then Q4_KV=q8_0; else Q4_KV=q4_0; fi
+fi
+export Q4_KV
+export LLAMA_CTX="$CTX"
 cd "$DIR"
 nohup "$BIN" -listen "$LISTEN" -blood "$BLOOD" -shard1 "$M1" -shard2 "$M2" >"$LOG" 2>&1 </dev/null &
 pid=$!

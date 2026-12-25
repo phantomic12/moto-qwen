@@ -1,0 +1,1 @@
+q4_gpu: ready build_ms=2858.2 cache_max_mb=1408 verify=0 tb_force=4 lws_force=64 lws_dim=-1
