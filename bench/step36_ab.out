@@ -1,0 +1,25 @@
+=== s36_g_off_r1 Q4_IQ1M_GUFUSE=0 ===
+ppl_result: count=256 sum_nll=711.2224518943068 nll_per_token=2.778212702712136 ppl=16.090237195827545
+prefill_phase: start=0 B=256 tot_ms=37089.918 emb_ms=2 ple_ms=406 hc_ms=5627 attn_recr_ms=12087 attn_full_ms=2724 ffn_ms=8962 head_ms=7272
+prefill_moe_types: IQ1S gate_ms=2914.1 gmac=103.1 gmac_s=35.37 | IQ1M gate_ms=1394.8 gmac=34.4 gmac_s=24.63 | IQ2XXS gate_ms=820.3 gmac=34.4 gmac_s=41.89 down_ms=1640.9 gmac=68.7 gmac_s=41.88 | IQ2XS down_ms=578.5 gmac=17.2 gmac_s=29.69 | tot_ms=7348.6 tot_gmac=257.7 tot_gmac_s=35.07
+=== s36_g_on_r1 Q4_IQ1M_GUFUSE=1 ===
+ppl_result: count=256 sum_nll=711.2224518943068 nll_per_token=2.778212702712136 ppl=16.090237195827545
+prefill_phase: start=0 B=256 tot_ms=37421.294 emb_ms=2 ple_ms=418 hc_ms=5695 attn_recr_ms=12343 attn_full_ms=2786 ffn_ms=8924 head_ms=7244
+prefill_moe_types: IQ1S gate_ms=2940.0 gmac=103.1 gmac_s=35.06 | IQ1M gate_ms=1229.8 gmac=34.4 gmac_s=27.94 | IQ2XXS gate_ms=872.9 gmac=34.4 gmac_s=39.36 down_ms=1644.7 gmac=68.7 gmac_s=41.78 | IQ2XS down_ms=615.9 gmac=17.2 gmac_s=27.89 | tot_ms=7303.4 tot_gmac=257.7 tot_gmac_s=35.28
+=== s36_g_off_r2 Q4_IQ1M_GUFUSE=0 ===
+ppl_result: count=256 sum_nll=711.2224518943068 nll_per_token=2.778212702712136 ppl=16.090237195827545
+prefill_phase: start=0 B=256 tot_ms=37507.286 emb_ms=2 ple_ms=421 hc_ms=5714 attn_recr_ms=12226 attn_full_ms=2765 ffn_ms=9124 head_ms=7245
+prefill_moe_types: IQ1S gate_ms=2934.6 gmac=103.1 gmac_s=35.12 | IQ1M gate_ms=1398.3 gmac=34.4 gmac_s=24.57 | IQ2XXS gate_ms=891.2 gmac=34.4 gmac_s=38.56 down_ms=1648.2 gmac=68.7 gmac_s=41.69 | IQ2XS down_ms=624.9 gmac=17.2 gmac_s=27.49 | tot_ms=7497.2 tot_gmac=257.7 tot_gmac_s=34.37
+=== s36_g_on_r2 Q4_IQ1M_GUFUSE=1 ===
+ppl_result: count=256 sum_nll=711.2224518943068 nll_per_token=2.778212702712136 ppl=16.090237195827545
+prefill_phase: start=0 B=256 tot_ms=37559.757 emb_ms=2 ple_ms=416 hc_ms=5776 attn_recr_ms=12406 attn_full_ms=2763 ffn_ms=8946 head_ms=7241
+prefill_moe_types: IQ1S gate_ms=2935.8 gmac=103.1 gmac_s=35.11 | IQ1M gate_ms=1229.5 gmac=34.4 gmac_s=27.95 | IQ2XXS gate_ms=889.2 gmac=34.4 gmac_s=38.64 down_ms=1653.3 gmac=68.7 gmac_s=41.57 | IQ2XS down_ms=625.5 gmac=17.2 gmac_s=27.47 | tot_ms=7333.2 tot_gmac=257.7 tot_gmac_s=35.14
+=== s36_g_off_r3 Q4_IQ1M_GUFUSE=0 ===
+ppl_result: count=256 sum_nll=711.2224518943068 nll_per_token=2.778212702712136 ppl=16.090237195827545
+prefill_phase: start=0 B=256 tot_ms=37447.708 emb_ms=2 ple_ms=418 hc_ms=5679 attn_recr_ms=12243 attn_full_ms=2758 ffn_ms=9099 head_ms=7240
+prefill_moe_types: IQ1S gate_ms=2923.3 gmac=103.1 gmac_s=35.26 | IQ1M gate_ms=1392.1 gmac=34.4 gmac_s=24.68 | IQ2XXS gate_ms=872.7 gmac=34.4 gmac_s=39.37 down_ms=1656.5 gmac=68.7 gmac_s=41.49 | IQ2XS down_ms=620.5 gmac=17.2 gmac_s=27.69 | tot_ms=7465.2 tot_gmac=257.7 tot_gmac_s=34.52
+=== s36_g_on_r3 Q4_IQ1M_GUFUSE=1 ===
+ppl_result: count=256 sum_nll=711.2224518943068 nll_per_token=2.778212702712136 ppl=16.090237195827545
+prefill_phase: start=0 B=256 tot_ms=37312.126 emb_ms=2 ple_ms=422 hc_ms=5654 attn_recr_ms=12304 attn_full_ms=2734 ffn_ms=8948 head_ms=7238
+prefill_moe_types: IQ1S gate_ms=2929.6 gmac=103.1 gmac_s=35.19 | IQ1M gate_ms=1240.3 gmac=34.4 gmac_s=27.70 | IQ2XXS gate_ms=869.1 gmac=34.4 gmac_s=39.54 down_ms=1663.5 gmac=68.7 gmac_s=41.31 | IQ2XS down_ms=615.0 gmac=17.2 gmac_s=27.94 | tot_ms=7317.4 tot_gmac=257.7 tot_gmac_s=35.22
+AB36_DONE

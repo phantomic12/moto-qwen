@@ -1135,3 +1135,85 @@ The 1,024-token run was slower across unchanged types too (IQ2_XXS down +4.0%, I
 8-turn host SERVE session, same-state cooled pair with Step 34 vs Step 35 binaries (`bench/s35_sess_old_now.log`, `bench/s35_sess_new_now.log`, 90 s cool, turbo4, 8 threads): elapsed **195.84 -> 193.22 s (-2.62 s, -1.34%)**, prefill **135.83 -> 132.42 s (-3.41 s, -2.51%)**, decode 57.05 -> 57.90 s (+0.85 s, noise), min MemAvailable 13,678 -> 13,603 MiB; all turns reused prefixes. Session number is now **193.22 s** (within noise of Step 34's 193.11 s; the paired delta is -1.34%).
 
 Phone rate for the new code is unmeasured (no phone binaries). Host 256-token IQ1_M gate rate is now **25.04-25.09 GMAC/s** (was 22.55-22.61, +11.0%); at 1,024 tokens it is 21.68 GMAC/s (Step 34: 21.28). Next largest cost: IQ1_M gate is still the slowest routed type (remaining per-`ib` dot, q8sum loads and loop work), and IQ2_XS down still keeps its double chain because the integer rework was slower on host; a new phone simpleperf split is needed before the next change.
+## Step 36: Why IQ1_M gate slows at 1,024 tokens, and gate/up fusion (host-only) (2026-12-25)
+
+No phone binaries were built or deployed, no NPU work, no KV changes, and no changes to the llama.cpp pager path, boot script or `tools/qwen4-chat/start.sh`. ARM NEON syntax compile passed (NDK r29 clang, `--target=aarch64-linux-android28 -O3 -march=armv8.2-a+dotprod -c`); phone rates for the new code are unmeasured. Host runs are x86_64 (Intel i5-10210U, 4 cores / 8 threads, 256 KiB L2 per core, 6 MiB L3), 8 threads, `Q4_ACCEL=off`, `Q4_PREFILL_BATCH=1024`.
+
+### Part A: profile of IQ1_M gate at 256 and 1,024 tokens
+
+The Fedora host has no phone/adb and no simpleperf. To profile the kernel, a symbol build of the same Step 35 source (`step36_sym_16k`, `--symbols`) was recorded with host `perf 7.3.11`, `perf record -e cycles:u -F 6000`, and the existing `Q4_PROFILE` counters. Active CPU frequency was sampled from `scaling_cur_freq` every 0.25 s. Logs: `bench/s36_prof256.log`, `bench/s36_prof1024.log`, summary `bench/s36_profile_summary.txt`, instruction counts `bench/s36_ann{256,1024}_n_*.txt`. Both profile runs are bit-exact (256 `sum_nll=711.2224518943068`; 1,024 `sum_nll=2278.28734490142`). Perf data files (68 MB / 304 MB) were not committed.
+
+Perf event counts were 932,086,180,903 cycles:u / 1,796,458 samples at 256 and 3,585,208,209,629 / 7,960,442 at 1,024. IQ1_M gate tokens are B*8 experts*8 layers = 16,384 and 65,536.
+
+**Frequency, not a kernel shape bug, explains the gap:**
+
+| Run | Active time | Mean CPU MHz | Median CPU MHz | IQ1_M gate wall/token | IQ1_M gate rate |
+|---|---:|---:|---:|---:|---:|
+| 256 | 41.8 s | 3,250 | 3,400 | 87.7 us | 23.91 GMAC/s |
+| 1,024 | 176.5 s | 2,790 | 2,700 | 96.5 us | 21.73 GMAC/s |
+
+Mean active frequency fell from 3.25 to 2.79 GHz (-14.2%) as the longer AVX2 run moved down the mobile power/thermal curve. Gate wall per token rose +10.0%, while total gate cycles per token **fell** from 2,127.5k to 2,052.3k (-3.5%). The 4k chunk log shows the same drift across chunks for every type: IQ1_M gate 22.39 -> 20.40 -> 19.41 -> 19.38 GMAC/s in consecutive 1,024-token chunks, with IQ1_S and IQ2_XS falling by a similar 15-20%. No kernel change can remove this wall gap.
+
+**Cycle split, IQ1_M gate only** (dot4 + dot1 remainder + `q4_row_decode` IQ1_M + `q4_moe_gate_row` self), k cycles per gate token:
+
+| Component | 256 k cycles | Share | 1,024 k cycles | Share | Change/token |
+|---|---:|---:|---:|---:|---:|
+| Int32 block sums (arithmetic) | 1,210.0 | 56.9% | 1,295.3 | 63.1% | +7.05% |
+| Row decode | 285.2 | 13.4% | 96.6 | 4.7% | -66.1% |
+| Loop/address/pointer setup | 282.0 | 13.3% | 298.6 | 14.6% | +5.88% |
+| q8 activation byte loads | 125.4 | 5.9% | 135.4 | 6.6% | +8.05% |
+| q8sum correction loads | 85.7 | 4.0% | 93.2 | 4.5% | +8.84% |
+| Scale loads (odd0/odd1, dpat) | 54.5 | 2.6% | 54.6 | 2.7% | +0.26% |
+| Double finish per block | 45.0 | 2.1% | 38.9 | 1.9% | -13.6% |
+| Output write | 36.0 | 1.7% | 37.8 | 1.8% | +5.0% |
+| Weight byte loads | 2.3 | 0.1% | 1.1 | 0.1% | -52.2% |
+| Other | 1.3 | 0.1% | 0.7 | 0.0% | - |
+| **Total** | **2,127.5** | 100% | **2,052.3** | 100% | **-3.54%** |
+
+Suspects checked:
+- **Row decode is once per row for the whole batch.** `q4_moe_gate_row` calls `q4_row_decode` for gate and up before the token-group loop; it is not repeated per 4-token group. Confirmed by disassembly and by decode cycles/token falling 285k -> 97k (-66%) at 1,024 tokens because ~4x more tokens share each decoded row.
+- **Double finish scales with tokens, not rows.** Each 4-token `q4_dec_dot4` applies the per-block scale to 4 token accumulators; cycles/token are 45.0k -> 38.9k (-13.6%), not growing.
+- **No allocation or zeroing in the hot loop.** `q4_moe_gate_row`, `q4_dec_dot4_iq1m_gu` and `q4_row_decode` do no malloc/calloc/memset. Allocations in `q4_prefill_moe_layer` happen once per expert/layer outside the gate timer; `gsumall` is filled once per layer before the gate phase.
+- **What grew in cycles:** int32 block sums +7.1%, q8/q8sum/q8 activation loads +8-9% per token, loop/address +5.9%. That matches more cache pressure from the 2 MB `q8all` + 1.5 MB `gsumall` working set at 1,024 tokens (vs 512 KB + 384 KB at 256), but it is much smaller than the frequency drop and total cycles/token still fell.
+
+### Part B: gate/up fusion for IQ1_M int32 path (landed, flag default on)
+
+The biggest cost is int32 block sums (57-63%), which are inherent per-token work. The repeated per-token work found on one weight-row pair is the q8 and q8sum load stream: `q4_moe_gate_row` called `q4_dec_dot4` separately for gate and up, so each token's q8 bytes and q8sum corrections were loaded twice per row pair. New `q4_dec_dot4_iq1m_gu` and `q4_dec_dot1_iq1m_gu` run gate and up decoded rows in one block/ib/token loop, share the q8 and q8sum loads, and keep each row's own int32 accumulation and double block finish unchanged. `Q4_IQ1M_GUFUSE` (default on; `=0` disables) applies only to IQ1M row-once intacc (4-token groups and 1-token remainder); all other types and non-intacc paths are unchanged.
+
+Exactness bound: no new accumulator or scale bound is introduced. The IQ1_M bound from Step 35 still applies: max per `ib` = 2*15*(8*2048+2048) = 552,960; max 8 `ib` per block = 4,423,680 < 2^23, fits int32. Scales remain exact (f16 `d` times odd <=15, `/8` power of two), and each row keeps the same `sumf += ((d/8)*acc) * qda[bi]` order. Only shared read-only q8/q8sum loads are merged, so the result is bit-exact.
+
+Three cooled interleaved 256-token pairs (`bench/step36_ab.out`, `bench/s36_g_*`, 35 s idle before each arm; each arm bit-exact `sum_nll=711.2224518943068`, `ppl=16.090237195827545`):
+
+| Round | IQ1M gate off -> on | Delta | Rate off -> on | MoE off -> on | MoE delta | Prefill delta |
+|---:|---|---:|---|---:|---:|---:|
+| 1 | 1,394.8 -> 1,229.8 ms | -165.0 ms (-11.83%) | 24.63 -> 27.94 GMAC/s | 7,348.6 -> 7,303.4 ms | -45.2 ms (-0.62%) | +331.4 ms |
+| 2 | 1,398.3 -> 1,229.5 ms | -168.8 ms (-12.07%) | 24.57 -> 27.95 | 7,497.2 -> 7,333.2 ms | -164.0 ms (-2.19%) | +52.5 ms |
+| 3 | 1,392.1 -> 1,240.3 ms | -151.8 ms (-10.90%) | 24.68 -> 27.70 | 7,465.2 -> 7,317.4 ms | -147.8 ms (-1.98%) | -135.6 ms |
+
+Median deltas: IQ1M gate **-165.0 ms (-11.83%)**, rate **24.63 -> 27.94 GMAC/s (+3.31, +13.4%)**; MoE **-147.8 ms (-1.98%)**; prefill +52.5 ms (+0.14%, noise). IQ2_XS down is unchanged (median +0.60 ms, rate 29.69 -> 27.89 / 27.49 -> 27.47 / 27.69 -> 27.94 across rounds). No extra IQ2_XS variant was added: its per-block int32 accumulator already fits (43.7M < 2^26 from Step 35), so a wider accumulator does not change the bound, and a different block grouping cannot combine different per-block scales without a per-block conversion; it stays on the double path.
+
+### Final measurements
+
+Final binary `step36_final_16k`, sha256 `bc82dcf57cc9b2a44b07b15e80c98d07aebc9c3547ef31f2130debd1e05dd583`; defaults add `Q4_IQ1M_GUFUSE=1` to Step 35 defaults (`Q4_IQ1M_INTACC=1`, `Q4_IQ2XS_INTACC=0`, `Q4_IQ2XS_BATCH=0`, `Q4_DOWN_TILE=32`, `Q4_DEC_REM=1`, `Q4_IQ1M_VEC=1`, `Q4_IQ2XS_VEC=0`, `Q4_ROW_PACK64=0`). 256/1,024/4,000-token PPL outputs are bit-exact against Step 35 (`bench/s36_final256.log`, `bench/s36_1024.log`, `bench/s36_ppl4k.log`):
+
+- 256: count 256, `sum_nll=711.2224518943068`, `ppl=16.090237195827545` exact.
+- 1,024: count 1024, `sum_nll=2278.28734490142`, `ppl=9.252464840355097` exact.
+- 4,000: count 4000, `sum_nll=7939.057105197258`, `ppl=7.277332` exact (wall 12:23.67, max RSS 9,826,796 KiB; `bench/s36_ppl4k.log`).
+
+1,024-token host run, Step 35 final vs Step 36 final:
+
+| Metric (1,024 tokens) | Step 35 final | Step 36 final | Delta |
+|---|---:|---:|---:|
+| Prefill total | 160.543 s | 160.505 s | -0.038 s (-0.02%) |
+| MoE phase total | 31.642 s | 29.867 s | **-1.775 s (-5.61%)** |
+| IQ1_S gate | 12,331.2 ms (33.44 GMAC/s) | 12,259.0 ms (33.63) | +0.57% rate |
+| IQ1_M gate | 6,338.6 ms (21.68) | **5,334.2 ms (25.77)** | **-1,004.4 ms (-15.8%), +18.9% rate** |
+| IQ2_XXS gate | 3,632.3 ms (37.84) | 3,314.4 ms (41.47) | +9.6% rate |
+| IQ2_XXS down | 6,828.6 ms (40.25) | 6,630.1 ms (41.46) | +3.0% rate |
+| IQ2_XS down | 2,511.7 ms (27.36) | 2,329.5 ms (29.50) | +7.8% rate |
+
+The unchanged types also ran faster in this 1,024-token run because host frequency drift dominates single runs; the 3-round 256-token cooled pairs above are the direct comparison for the fusion gain. Final 256-token run vs Step 35 final: IQ1_M gate 1,381.9 -> 1,231.8 ms (24.86 -> 27.89 GMAC/s, +12.2%), MoE 7,225.4 -> 7,060.2 ms (-2.29%), prefill 36.462 -> 36.284 s (-0.49%). The fusion helps 1,024 tokens more than 256 because it halves the q8/q8sum working-set stream that grew between those sizes.
+
+8-turn host SERVE session, same-state cooled pair with Step 35 vs Step 36 binaries (`bench/s36_sess_old.log`, `bench/s36_sess_new.log`, 90 s cool, turbo4, 8 threads): Step 35 210.82 s (prefill 148.14, decode 59.75) -> Step 36 **194.43 s** (prefill 133.01, decode 58.52), **-16.39 s (-7.8%)**. The earlier Step 35 session was 193.22 s, so the paired Step 35 arm ran ~9% slow in this pair; the same-state paired delta is the meaningful one.
+
+Phone rate for the new code is unmeasured (no phone binaries). Host 256-token IQ1_M gate rate is **27.89-27.95 GMAC/s** (was 24.57-24.68 in the same 3-round pairs), and 1,024-token rate is **25.77 GMAC/s** (was 21.68). Next largest cost: int32 block sums are still 57-63% of IQ1_M gate cycles; the remaining per-token q8/q8sum loads (now shared across gate/up) are ~11%, and row decode is 13% at 256 tokens.

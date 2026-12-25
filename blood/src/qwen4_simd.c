@@ -2563,6 +2563,12 @@ static int q4_iq1m_intacc_enabled(void) {
     return mode;
 }
 
+static int q4_iq1m_gufuse_enabled(void) {
+    static int mode = -1;
+    if (mode < 0) { const char *e = getenv("Q4_IQ1M_GUFUSE"); mode = (e && e[0] == '0') ? 0 : 1; }
+    return mode;
+}
+
 static int q4_down_tile_width(void) {
     static int mode = -1;
     if (mode < 0) {
@@ -3284,6 +3290,85 @@ Q4_DOT4_TARGET static void q4_dec_dot8(const Q4DecodedRow *dr, const int8_t *q8a
     }
 }
 
+Q4_DOT4_TARGET static void q4_dec_dot4_iq1m_gu(const Q4DecodedRow *gd, const Q4DecodedRow *ud,
+                                                const int8_t *q8a[4], const float *qda[4],
+                                                const int16_t **q8sum, float gout[4], float uout[4]) {
+    uint64_t blocks = gd->blocks;
+    double gsumf[4] = {0.0, 0.0, 0.0, 0.0};
+    double usumf[4] = {0.0, 0.0, 0.0, 0.0};
+    for (uint64_t bi = 0; bi < blocks; ++bi) {
+        int32_t ga[4] = {0, 0, 0, 0};
+        int32_t ua[4] = {0, 0, 0, 0};
+        for (uint32_t ib = 0; ib < 8u; ++ib) {
+            uint64_t off = bi * 256u + ib * 32u;
+            const int8_t *gw = gd->w + off;
+            const int8_t *uw = ud->w + off;
+            uint32_t k = (uint32_t)(bi * 8u + ib);
+            uint64_t si = (uint64_t)k * 12u;
+            int gp01 = gd->dpat[k] & 3, gp23 = (gd->dpat[k] >> 2) & 3;
+            int up01 = ud->dpat[k] & 3, up23 = (ud->dpat[k] >> 2) & 3;
+            int32_t go0 = (int32_t)gd->odd0[k], go1 = (int32_t)gd->odd1[k];
+            int32_t uo0 = (int32_t)ud->odd0[k], uo1 = (int32_t)ud->odd1[k];
+            for (int t = 0; t < 4; ++t) {
+                const int8_t *aq = q8a[t] + off;
+                const int16_t *qs = q8sum[t] + si;
+                int32_t gc01 = (int32_t)qs[4 + gp01], gc23 = (int32_t)qs[8 + gp23];
+                int32_t uc01 = (int32_t)qs[4 + up01], uc23 = (int32_t)qs[8 + up23];
+                int32_t gv01 = q4_dec_sum16(gw, aq);
+                int32_t gv23 = q4_dec_sum16(gw + 16u, aq + 16u);
+                int32_t uv01 = q4_dec_sum16(uw, aq);
+                int32_t uv23 = q4_dec_sum16(uw + 16u, aq + 16u);
+                ga[t] += go0 * (8 * gv01 + gc01) + go1 * (8 * gv23 + gc23);
+                ua[t] += uo0 * (8 * uv01 + uc01) + uo1 * (8 * uv23 + uc23);
+            }
+        }
+        double gdsc = (double)gd->d[bi] * 0.125;
+        double udsc = (double)ud->d[bi] * 0.125;
+        for (int t = 0; t < 4; ++t) {
+            double qv = (double)qda[t][bi];
+            gsumf[t] += (gdsc * (double)ga[t]) * qv;
+            usumf[t] += (udsc * (double)ua[t]) * qv;
+        }
+    }
+    for (int t = 0; t < 4; ++t) { gout[t] = (float)gsumf[t]; uout[t] = (float)usumf[t]; }
+}
+
+Q4_DOT4_TARGET static void q4_dec_dot1_iq1m_gu(const Q4DecodedRow *gd, const Q4DecodedRow *ud,
+                                                const int8_t *q8, const float *qd,
+                                                const int16_t *q8sum, float *gout, float *uout) {
+    uint64_t blocks = gd->blocks;
+    double gsumf = 0.0, usumf = 0.0;
+    for (uint64_t bi = 0; bi < blocks; ++bi) {
+        int32_t ga = 0, ua = 0;
+        for (uint32_t ib = 0; ib < 8u; ++ib) {
+            uint64_t off = bi * 256u + ib * 32u;
+            uint32_t k = (uint32_t)(bi * 8u + ib);
+            uint64_t si = (uint64_t)k * 12u;
+            const int8_t *aq = q8 + off;
+            int gp01 = gd->dpat[k] & 3, gp23 = (gd->dpat[k] >> 2) & 3;
+            int up01 = ud->dpat[k] & 3, up23 = (ud->dpat[k] >> 2) & 3;
+            int32_t go0 = (int32_t)gd->odd0[k], go1 = (int32_t)gd->odd1[k];
+            int32_t uo0 = (int32_t)ud->odd0[k], uo1 = (int32_t)ud->odd1[k];
+            int32_t gc01 = (int32_t)q8sum[si + 4u + (uint64_t)gp01];
+            int32_t gc23 = (int32_t)q8sum[si + 8u + (uint64_t)gp23];
+            int32_t uc01 = (int32_t)q8sum[si + 4u + (uint64_t)up01];
+            int32_t uc23 = (int32_t)q8sum[si + 8u + (uint64_t)up23];
+            int32_t gv01 = q4_dec_sum16(gd->w + off, aq);
+            int32_t gv23 = q4_dec_sum16(gd->w + off + 16u, aq + 16u);
+            int32_t uv01 = q4_dec_sum16(ud->w + off, aq);
+            int32_t uv23 = q4_dec_sum16(ud->w + off + 16u, aq + 16u);
+            ga += go0 * (8 * gv01 + gc01) + go1 * (8 * gv23 + gc23);
+            ua += uo0 * (8 * uv01 + uc01) + uo1 * (8 * uv23 + uc23);
+        }
+        double gdsc = (double)gd->d[bi] * 0.125;
+        double udsc = (double)ud->d[bi] * 0.125;
+        gsumf += (gdsc * (double)ga) * (double)qd[bi];
+        usumf += (udsc * (double)ua) * (double)qd[bi];
+    }
+    *gout = (float)gsumf;
+    *uout = (float)usumf;
+}
+
 typedef struct {
     int op;
     const uint8_t *w;
@@ -3304,6 +3389,8 @@ static void q4_moe_gate_row(void *vc, uint64_t r) {
     uint64_t uoff = c->up_base + r * c->rb;
     int row_once = q4_row_decode_once_enabled() && q4_sdot_enabled() && !q4_moe_dot8_enabled() &&
                    (c->op == Q4_OP_IQ1S || c->op == Q4_OP_IQ1M || c->op == Q4_OP_IQ2XXS);
+    int gufuse = row_once && c->op == Q4_OP_IQ1M && c->ssp &&
+                 q4_iq1m_intacc_enabled() && q4_iq1m_gufuse_enabled();
     Q4DecodedRow gdr, udr;
     if (row_once) {
         q4_row_decode(&gdr, c->op, c->w, goff, 2048u);
@@ -3370,7 +3457,9 @@ static void q4_moe_gate_row(void *vc, uint64_t r) {
         float g[4], u[4];
         const int16_t *sss[4] = {NULL, NULL, NULL, NULL};
         if (c->ssp) for (int t = 0; t < 4; ++t) sss[t] = c->ssp[base0 + (uint64_t)t];
-        if (row_once) {
+        if (gufuse) {
+            q4_dec_dot4_iq1m_gu(&gdr, &udr, q8s, qds, sss, g, u);
+        } else if (row_once) {
             q4_dec_dot4(&gdr, q8s, qds, bss, sss, g);
             q4_dec_dot4(&udr, q8s, qds, bss, sss, u);
         } else if (c->op == Q4_OP_IQ1S) {
@@ -3417,7 +3506,9 @@ static void q4_moe_gate_row(void *vc, uint64_t r) {
         const float *qd = c->qdp[base0];
         const int16_t *bs = c->bsp[base0];
         float g, u;
-        if (row_once && q4_dec_rem_enabled()) {
+        if (gufuse && q4_dec_rem_enabled()) {
+            q4_dec_dot1_iq1m_gu(&gdr, &udr, q8, qd, c->ssp[base0], &g, &u);
+        } else if (row_once && q4_dec_rem_enabled()) {
             const int16_t *ss = c->ssp ? c->ssp[base0] : NULL;
             g = q4_dec_dot1(&gdr, q8, qd, bs, ss);
             u = q4_dec_dot1(&udr, q8, qd, bs, ss);

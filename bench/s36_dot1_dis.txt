@@ -1,0 +1,924 @@
+
+/home/yoav/blood/proj/bin/step36_sym_16k:     file format elf64-x86-64
+
+
+Disassembly of section .text:
+
+00000000000c3b10 <q4_dec_dot1>:
+   c3b10:	8b 07                	mov    (%rdi),%eax
+   c3b12:	c5 f8 57 c0          	vxorps %xmm0,%xmm0,%xmm0
+   c3b16:	83 c0 fa             	add    $0xfffffffa,%eax
+   c3b19:	83 f8 03             	cmp    $0x3,%eax
+   c3b1c:	0f 87 df 14 00 00    	ja     c5001 <q4_dec_dot1+0x14f1>
+   c3b22:	55                   	push   %rbp
+   c3b23:	41 57                	push   %r15
+   c3b25:	41 56                	push   %r14
+   c3b27:	41 55                	push   %r13
+   c3b29:	41 54                	push   %r12
+   c3b2b:	53                   	push   %rbx
+   c3b2c:	48 83 ec 38          	sub    $0x38,%rsp
+   c3b30:	49 89 d4             	mov    %rdx,%r12
+   c3b33:	4c 8b 6f 08          	mov    0x8(%rdi),%r13
+   c3b37:	48 8d 15 06 e9 f5 ff 	lea    -0xa16fa(%rip),%rdx        # 22444 <qconst_val_bbc1f2ada2c6849309e08ba00c5883b4+0x14fc>
+   c3b3e:	48 63 04 82          	movslq (%rdx,%rax,4),%rax
+   c3b42:	48 01 d0             	add    %rdx,%rax
+   c3b45:	ff e0                	jmp    *%rax
+   c3b47:	4d 85 ed             	test   %r13,%r13
+   c3b4a:	0f 84 a3 14 00 00    	je     c4ff3 <q4_dec_dot1+0x14e3>
+   c3b50:	c5 f8 57 c0          	vxorps %xmm0,%xmm0,%xmm0
+   c3b54:	b8 3c 00 00 00       	mov    $0x3c,%eax
+   c3b59:	45 31 c0             	xor    %r8d,%r8d
+   c3b5c:	45 31 c9             	xor    %r9d,%r9d
+   c3b5f:	90                   	nop
+   c3b60:	c5 fb 11 44 24 08    	vmovsd %xmm0,0x8(%rsp)
+   c3b66:	45 89 ca             	mov    %r9d,%r10d
+   c3b69:	c4 e2 7d 20 9c 87 20 	vpmovsxbw -0xe0(%rdi,%rax,4),%ymm3
+   c3b70:	ff ff ff 
+   c3b73:	c4 e2 7d 20 a4 87 30 	vpmovsxbw -0xd0(%rdi,%rax,4),%ymm4
+   c3b7a:	ff ff ff 
+   c3b7d:	c4 e2 7d 20 ac 86 10 	vpmovsxbw -0xf0(%rsi,%rax,4),%ymm5
+   c3b84:	ff ff ff 
+   c3b87:	c4 e2 7d 20 bc 86 20 	vpmovsxbw -0xe0(%rsi,%rax,4),%ymm7
+   c3b8e:	ff ff ff 
+   c3b91:	c4 62 7d 20 84 87 40 	vpmovsxbw -0xc0(%rdi,%rax,4),%ymm8
+   c3b98:	ff ff ff 
+   c3b9b:	c4 62 7d 20 8c 87 50 	vpmovsxbw -0xb0(%rdi,%rax,4),%ymm9
+   c3ba2:	ff ff ff 
+   c3ba5:	c4 62 7d 20 94 86 30 	vpmovsxbw -0xd0(%rsi,%rax,4),%ymm10
+   c3bac:	ff ff ff 
+   c3baf:	41 83 e2 f8          	and    $0xfffffff8,%r10d
+   c3bb3:	c4 62 7d 20 9c 86 40 	vpmovsxbw -0xc0(%rsi,%rax,4),%ymm11
+   c3bba:	ff ff ff 
+   c3bbd:	c5 e5 f5 f5          	vpmaddwd %ymm5,%ymm3,%ymm6
+   c3bc1:	c5 dd f5 ef          	vpmaddwd %ymm7,%ymm4,%ymm5
+   c3bc5:	c4 e2 7d 20 9c 87 60 	vpmovsxbw -0xa0(%rdi,%rax,4),%ymm3
+   c3bcc:	ff ff ff 
+   c3bcf:	c4 e3 7d 39 f7 01    	vextracti128 $0x1,%ymm6,%xmm7
+   c3bd5:	c4 41 3d f5 c2       	vpmaddwd %ymm10,%ymm8,%ymm8
+   c3bda:	c4 e2 7d 20 a4 87 70 	vpmovsxbw -0x90(%rdi,%rax,4),%ymm4
+   c3be1:	ff ff ff 
+   c3be4:	c4 c3 7d 39 ea 01    	vextracti128 $0x1,%ymm5,%xmm10
+   c3bea:	c4 41 35 f5 cb       	vpmaddwd %ymm11,%ymm9,%ymm9
+   c3bef:	c4 62 7d 20 9c 86 50 	vpmovsxbw -0xb0(%rsi,%rax,4),%ymm11
+   c3bf6:	ff ff ff 
+   c3bf9:	c4 43 7d 39 c4 01    	vextracti128 $0x1,%ymm8,%xmm12
+   c3bff:	c5 a5 f5 db          	vpmaddwd %ymm3,%ymm11,%ymm3
+   c3c03:	c4 62 7d 20 9c 86 60 	vpmovsxbw -0xa0(%rsi,%rax,4),%ymm11
+   c3c0a:	ff ff ff 
+   c3c0d:	c4 43 7d 39 cd 01    	vextracti128 $0x1,%ymm9,%xmm13
+   c3c13:	c5 a5 f5 e4          	vpmaddwd %ymm4,%ymm11,%ymm4
+   c3c17:	c4 62 7d 20 5c 87 80 	vpmovsxbw -0x80(%rdi,%rax,4),%ymm11
+   c3c1e:	c5 c9 fe f7          	vpaddd %xmm7,%xmm6,%xmm6
+   c3c22:	c4 e3 7d 39 df 01    	vextracti128 $0x1,%ymm3,%xmm7
+   c3c28:	c4 62 7d 20 74 87 90 	vpmovsxbw -0x70(%rdi,%rax,4),%ymm14
+   c3c2f:	c5 29 fe d5          	vpaddd %xmm5,%xmm10,%xmm10
+   c3c33:	c4 c3 7d 39 e7 01    	vextracti128 $0x1,%ymm4,%xmm15
+   c3c39:	c4 e2 7d 20 94 86 70 	vpmovsxbw -0x90(%rsi,%rax,4),%ymm2
+   c3c40:	ff ff ff 
+   c3c43:	c4 c1 39 fe ec       	vpaddd %xmm12,%xmm8,%xmm5
+   c3c48:	c5 a5 f5 d2          	vpmaddwd %ymm2,%ymm11,%ymm2
+   c3c4c:	c4 62 7d 20 44 86 80 	vpmovsxbw -0x80(%rsi,%rax,4),%ymm8
+   c3c53:	c4 41 11 fe c9       	vpaddd %xmm9,%xmm13,%xmm9
+   c3c58:	c4 41 0d f5 c0       	vpmaddwd %ymm8,%ymm14,%ymm8
+   c3c5d:	c4 62 7d 20 5c 87 a0 	vpmovsxbw -0x60(%rdi,%rax,4),%ymm11
+   c3c64:	c5 e1 fe ff          	vpaddd %xmm7,%xmm3,%xmm7
+   c3c68:	c4 e3 7d 39 d3 01    	vextracti128 $0x1,%ymm2,%xmm3
+   c3c6e:	c4 62 7d 20 64 87 b0 	vpmovsxbw -0x50(%rdi,%rax,4),%ymm12
+   c3c75:	c5 01 fe ec          	vpaddd %xmm4,%xmm15,%xmm13
+   c3c79:	c4 63 7d 39 c4 01    	vextracti128 $0x1,%ymm8,%xmm4
+   c3c7f:	c4 62 7d 20 74 86 90 	vpmovsxbw -0x70(%rsi,%rax,4),%ymm14
+   c3c86:	c5 e9 fe d3          	vpaddd %xmm3,%xmm2,%xmm2
+   c3c8a:	c5 39 fe c4          	vpaddd %xmm4,%xmm8,%xmm8
+   c3c8e:	c4 e2 7d 20 5c 86 a0 	vpmovsxbw -0x60(%rsi,%rax,4),%ymm3
+   c3c95:	c5 a9 fe e6          	vpaddd %xmm6,%xmm10,%xmm4
+   c3c99:	c4 c1 25 f5 f6       	vpmaddwd %ymm14,%ymm11,%ymm6
+   c3c9e:	c5 1d f5 d3          	vpmaddwd %ymm3,%ymm12,%ymm10
+   c3ca2:	c4 c3 7d 39 f3 01    	vextracti128 $0x1,%ymm6,%xmm11
+   c3ca8:	c5 b1 fe dd          	vpaddd %xmm5,%xmm9,%xmm3
+   c3cac:	c4 43 7d 39 d1 01    	vextracti128 $0x1,%ymm10,%xmm9
+   c3cb2:	c4 62 7d 20 64 87 c0 	vpmovsxbw -0x40(%rdi,%rax,4),%ymm12
+   c3cb9:	c5 91 fe ef          	vpaddd %xmm7,%xmm13,%xmm5
+   c3cbd:	c5 a1 fe fe          	vpaddd %xmm6,%xmm11,%xmm7
+   c3cc1:	c4 62 7d 20 5c 87 d0 	vpmovsxbw -0x30(%rdi,%rax,4),%ymm11
+   c3cc8:	c5 b9 fe f2          	vpaddd %xmm2,%xmm8,%xmm6
+   c3ccc:	c4 c1 31 fe d2       	vpaddd %xmm10,%xmm9,%xmm2
+   c3cd1:	c4 62 7d 20 44 86 b0 	vpmovsxbw -0x50(%rsi,%rax,4),%ymm8
+   c3cd8:	c5 c1 fe fa          	vpaddd %xmm2,%xmm7,%xmm7
+   c3cdc:	c4 c1 1d f5 d0       	vpmaddwd %ymm8,%ymm12,%ymm2
+   c3ce1:	c4 62 7d 20 44 86 c0 	vpmovsxbw -0x40(%rsi,%rax,4),%ymm8
+   c3ce8:	c5 79 70 cc ee       	vpshufd $0xee,%xmm4,%xmm9
+   c3ced:	c4 41 25 f5 c0       	vpmaddwd %ymm8,%ymm11,%ymm8
+   c3cf2:	c4 c3 7d 39 d2 01    	vextracti128 $0x1,%ymm2,%xmm10
+   c3cf8:	c4 43 7d 39 c3 01    	vextracti128 $0x1,%ymm8,%xmm11
+   c3cfe:	c5 f9 70 c3 ee       	vpshufd $0xee,%xmm3,%xmm0
+   c3d03:	c5 f9 7f 44 24 10    	vmovdqa %xmm0,0x10(%rsp)
+   c3d09:	c5 a9 fe d2          	vpaddd %xmm2,%xmm10,%xmm2
+   c3d0d:	c4 62 7d 20 54 87 e0 	vpmovsxbw -0x20(%rdi,%rax,4),%ymm10
+   c3d14:	c5 91 73 dd 08       	vpsrldq $0x8,%xmm5,%xmm13
+   c3d19:	c4 41 21 fe c0       	vpaddd %xmm8,%xmm11,%xmm8
+   c3d1e:	c4 62 7d 20 5c 87 f0 	vpmovsxbw -0x10(%rdi,%rax,4),%ymm11
+   c3d25:	c5 89 73 de 08       	vpsrldq $0x8,%xmm6,%xmm14
+   c3d2a:	c5 b9 fe d2          	vpaddd %xmm2,%xmm8,%xmm2
+   c3d2e:	c4 62 7d 20 44 86 d0 	vpmovsxbw -0x30(%rsi,%rax,4),%ymm8
+   c3d35:	c5 81 73 df 08       	vpsrldq $0x8,%xmm7,%xmm15
+   c3d3a:	c4 41 2d f5 d0       	vpmaddwd %ymm8,%ymm10,%ymm10
+   c3d3f:	c4 62 7d 20 44 86 e0 	vpmovsxbw -0x20(%rsi,%rax,4),%ymm8
+   c3d46:	c5 99 73 da 08       	vpsrldq $0x8,%xmm2,%xmm12
+   c3d4b:	c4 41 25 f5 d8       	vpmaddwd %ymm8,%ymm11,%ymm11
+   c3d50:	c4 63 7d 39 d0 01    	vextracti128 $0x1,%ymm10,%xmm0
+   c3d56:	c4 63 7d 39 d9 01    	vextracti128 $0x1,%ymm11,%xmm1
+   c3d5c:	c5 31 fe c4          	vpaddd %xmm4,%xmm9,%xmm8
+   c3d60:	c5 a9 fe c0          	vpaddd %xmm0,%xmm10,%xmm0
+   c3d64:	c4 e2 7d 20 24 87    	vpmovsxbw (%rdi,%rax,4),%ymm4
+   c3d6a:	c5 61 fe 54 24 10    	vpaddd 0x10(%rsp),%xmm3,%xmm10
+   c3d70:	c5 a1 fe c9          	vpaddd %xmm1,%xmm11,%xmm1
+   c3d74:	c4 62 7d 20 5c 87 10 	vpmovsxbw 0x10(%rdi,%rax,4),%ymm11
+   c3d7b:	c5 11 fe ed          	vpaddd %xmm5,%xmm13,%xmm13
+   c3d7f:	c5 f9 fe c1          	vpaddd %xmm1,%xmm0,%xmm0
+   c3d83:	c4 e2 7d 20 4c 86 f0 	vpmovsxbw -0x10(%rsi,%rax,4),%ymm1
+   c3d8a:	c5 09 fe ce          	vpaddd %xmm6,%xmm14,%xmm9
+   c3d8e:	c5 dd f5 c9          	vpmaddwd %ymm1,%ymm4,%ymm1
+   c3d92:	c4 e2 7d 20 24 86    	vpmovsxbw (%rsi,%rax,4),%ymm4
+   c3d98:	c5 81 fe df          	vpaddd %xmm7,%xmm15,%xmm3
+   c3d9c:	c5 d1 73 d8 08       	vpsrldq $0x8,%xmm0,%xmm5
+   c3da1:	c5 a5 f5 f4          	vpmaddwd %ymm4,%ymm11,%ymm6
+   c3da5:	c4 e3 7d 39 cf 01    	vextracti128 $0x1,%ymm1,%xmm7
+   c3dab:	c5 99 fe e2          	vpaddd %xmm2,%xmm12,%xmm4
+   c3daf:	c5 f1 fe cf          	vpaddd %xmm7,%xmm1,%xmm1
+   c3db3:	c4 e3 7d 39 f2 01    	vextracti128 $0x1,%ymm6,%xmm2
+   c3db9:	c5 e9 fe d6          	vpaddd %xmm6,%xmm2,%xmm2
+   c3dbd:	c5 f9 fe ed          	vpaddd %xmm5,%xmm0,%xmm5
+   c3dc1:	c5 f1 fe c2          	vpaddd %xmm2,%xmm1,%xmm0
+   c3dc5:	c5 f1 73 d8 08       	vpsrldq $0x8,%xmm0,%xmm1
+   c3dca:	c4 a1 7a 6f 14 c1    	vmovdqu (%rcx,%r8,8),%xmm2
+   c3dd0:	c5 f9 fe f1          	vpaddd %xmm1,%xmm0,%xmm6
+   c3dd4:	c4 a1 7a 6f 44 c1 10 	vmovdqu 0x10(%rcx,%r8,8),%xmm0
+   c3ddb:	c4 c2 39 02 ca       	vphaddd %xmm10,%xmm8,%xmm1
+   c3de0:	c4 41 29 ef d2       	vpxor  %xmm10,%xmm10,%xmm10
+   c3de5:	c4 c3 79 0e fa aa    	vpblendw $0xaa,%xmm10,%xmm0,%xmm7
+   c3deb:	c4 42 11 02 c5       	vphaddd %xmm13,%xmm13,%xmm8
+   c3df0:	c4 43 69 0e d2 aa    	vpblendw $0xaa,%xmm10,%xmm2,%xmm10
+   c3df6:	c4 e2 29 2b ff       	vpackusdw %xmm7,%xmm10,%xmm7
+   c3dfb:	c5 f9 72 d0 10       	vpsrld $0x10,%xmm0,%xmm0
+   c3e00:	c4 41 79 70 d1 55    	vpshufd $0x55,%xmm9,%xmm10
+   c3e06:	c5 e9 72 d2 10       	vpsrld $0x10,%xmm2,%xmm2
+   c3e0b:	c4 e2 69 2b c0       	vpackusdw %xmm0,%xmm2,%xmm0
+   c3e10:	c4 a1 7e 6f 94 97 10 	vmovdqu 0xc10(%rdi,%r10,4),%ymm2
+   c3e17:	0c 00 00 
+   c3e1a:	c4 41 31 fe ca       	vpaddd %xmm10,%xmm9,%xmm9
+   c3e1f:	c4 e2 7d 23 ff       	vpmovsxwd %xmm7,%ymm7
+   c3e24:	c4 e2 7d 23 c0       	vpmovsxwd %xmm0,%ymm0
+   c3e29:	c5 fd fe c7          	vpaddd %ymm7,%ymm0,%ymm0
+   c3e2d:	c4 c1 70 c6 c8 c8    	vshufps $0xc8,%xmm8,%xmm1,%xmm1
+   c3e33:	c4 a2 6d 40 bc 97 10 	vpmulld 0xd10(%rdi,%r10,4),%ymm2,%ymm7
+   c3e3a:	0d 00 00 
+   c3e3d:	c4 c3 71 21 c9 30    	vinsertps $0x30,%xmm9,%xmm1,%xmm1
+   c3e43:	c5 79 70 c3 55       	vpshufd $0x55,%xmm3,%xmm8
+   c3e48:	c5 b9 fe db          	vpaddd %xmm3,%xmm8,%xmm3
+   c3e4c:	c5 79 70 c4 55       	vpshufd $0x55,%xmm4,%xmm8
+   c3e51:	c4 e3 75 18 cb 01    	vinsertf128 $0x1,%xmm3,%ymm1,%ymm1
+   c3e57:	c5 b9 fe dc          	vpaddd %xmm4,%xmm8,%xmm3
+   c3e5b:	c4 e2 7d 58 db       	vpbroadcastd %xmm3,%ymm3
+   c3e60:	c5 f9 70 e5 55       	vpshufd $0x55,%xmm5,%xmm4
+   c3e65:	c4 e3 75 0c cb 20    	vblendps $0x20,%ymm3,%ymm1,%ymm1
+   c3e6b:	c5 d1 fe dc          	vpaddd %xmm4,%xmm5,%xmm3
+   c3e6f:	c4 e2 7d 59 db       	vpbroadcastq %xmm3,%ymm3
+   c3e74:	c5 f9 70 e6 55       	vpshufd $0x55,%xmm6,%xmm4
+   c3e79:	c4 e3 75 0c cb c0    	vblendps $0xc0,%ymm3,%ymm1,%ymm1
+   c3e7f:	c5 c9 fe dc          	vpaddd %xmm4,%xmm6,%xmm3
+   c3e83:	c4 e2 7d 58 db       	vpbroadcastd %xmm3,%ymm3
+   c3e88:	c4 e2 45 40 c0       	vpmulld %ymm0,%ymm7,%ymm0
+   c3e8d:	c4 e3 75 0c cb 80    	vblendps $0x80,%ymm3,%ymm1,%ymm1
+   c3e93:	c4 e2 75 40 ca       	vpmulld %ymm2,%ymm1,%ymm1
+   c3e98:	c4 e3 7d 39 ca 01    	vextracti128 $0x1,%ymm1,%xmm2
+   c3e9e:	c5 f1 fe ca          	vpaddd %xmm2,%xmm1,%xmm1
+   c3ea2:	c5 f9 70 d1 ee       	vpshufd $0xee,%xmm1,%xmm2
+   c3ea7:	c4 e3 7d 39 c3 01    	vextracti128 $0x1,%ymm0,%xmm3
+   c3ead:	c5 f1 fe ca          	vpaddd %xmm2,%xmm1,%xmm1
+   c3eb1:	c5 f9 fe c3          	vpaddd %xmm3,%xmm0,%xmm0
+   c3eb5:	c5 f9 70 d0 ee       	vpshufd $0xee,%xmm0,%xmm2
+   c3eba:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c3ebe:	c5 f9 70 d1 55       	vpshufd $0x55,%xmm1,%xmm2
+   c3ec3:	c5 f9 70 d8 55       	vpshufd $0x55,%xmm0,%xmm3
+   c3ec8:	c5 f9 fe c3          	vpaddd %xmm3,%xmm0,%xmm0
+   c3ecc:	c5 f8 5b c0          	vcvtdq2ps %xmm0,%xmm0
+   c3ed0:	c5 f1 fe ca          	vpaddd %xmm2,%xmm1,%xmm1
+   c3ed4:	c4 a1 7a 10 94 07 d0 	vmovss 0xfd0(%rdi,%r8,1),%xmm2
+   c3edb:	0f 00 00 
+   c3ede:	c5 ea 5a d2          	vcvtss2sd %xmm2,%xmm2,%xmm2
+   c3ee2:	c5 f8 5b c9          	vcvtdq2ps %xmm1,%xmm1
+   c3ee6:	c4 81 7a 10 1c 04    	vmovss (%r12,%r8,1),%xmm3
+   c3eec:	c5 e2 5a db          	vcvtss2sd %xmm3,%xmm3,%xmm3
+   c3ef0:	c4 e2 71 99 05 13 d2 	vfmadd132ss -0xa2ded(%rip),%xmm1,%xmm0        # 2110c <qconst_val_bbc1f2ada2c6849309e08ba00c5883b4+0x1c4>
+   c3ef7:	f5 ff 
+   c3ef9:	c5 eb 59 cb          	vmulsd %xmm3,%xmm2,%xmm1
+   c3efd:	c5 fa 5a c0          	vcvtss2sd %xmm0,%xmm0,%xmm0
+   c3f01:	c5 fb 10 54 24 08    	vmovsd 0x8(%rsp),%xmm2
+   c3f07:	c4 e2 f1 b9 d0       	vfmadd231sd %xmm0,%xmm1,%xmm2
+   c3f0c:	c5 fb 11 54 24 08    	vmovsd %xmm2,0x8(%rsp)
+   c3f12:	c5 fb 10 44 24 08    	vmovsd 0x8(%rsp),%xmm0
+   c3f18:	49 83 c1 08          	add    $0x8,%r9
+   c3f1c:	49 83 c0 04          	add    $0x4,%r8
+   c3f20:	48 83 c0 40          	add    $0x40,%rax
+   c3f24:	49 ff cd             	dec    %r13
+   c3f27:	0f 85 33 fc ff ff    	jne    c3b60 <q4_dec_dot1+0x50>
+   c3f2d:	e9 bd 10 00 00       	jmp    c4fef <q4_dec_dot1+0x14df>
+   c3f32:	4d 85 ed             	test   %r13,%r13
+   c3f35:	0f 84 b8 10 00 00    	je     c4ff3 <q4_dec_dot1+0x14e3>
+   c3f3b:	49 f7 dd             	neg    %r13
+   c3f3e:	c5 f8 57 c0          	vxorps %xmm0,%xmm0,%xmm0
+   c3f42:	b8 f4 03 00 00       	mov    $0x3f4,%eax
+   c3f47:	b9 3c 00 00 00       	mov    $0x3c,%ecx
+   c3f4c:	45 31 c0             	xor    %r8d,%r8d
+   c3f4f:	90                   	nop
+   c3f50:	c4 e2 7d 20 8c 8f 20 	vpmovsxbw -0xe0(%rdi,%rcx,4),%ymm1
+   c3f57:	ff ff ff 
+   c3f5a:	c4 e2 7d 20 94 8f 30 	vpmovsxbw -0xd0(%rdi,%rcx,4),%ymm2
+   c3f61:	ff ff ff 
+   c3f64:	c4 e2 7d 20 9c 8e 10 	vpmovsxbw -0xf0(%rsi,%rcx,4),%ymm3
+   c3f6b:	ff ff ff 
+   c3f6e:	c4 e2 7d 20 a4 8e 20 	vpmovsxbw -0xe0(%rsi,%rcx,4),%ymm4
+   c3f75:	ff ff ff 
+   c3f78:	c4 e2 7d 20 ac 8f 40 	vpmovsxbw -0xc0(%rdi,%rcx,4),%ymm5
+   c3f7f:	ff ff ff 
+   c3f82:	c4 e2 7d 20 bc 8f 50 	vpmovsxbw -0xb0(%rdi,%rcx,4),%ymm7
+   c3f89:	ff ff ff 
+   c3f8c:	c4 62 7d 20 84 8e 30 	vpmovsxbw -0xd0(%rsi,%rcx,4),%ymm8
+   c3f93:	ff ff ff 
+   c3f96:	c5 f5 f5 db          	vpmaddwd %ymm3,%ymm1,%ymm3
+   c3f9a:	c4 e2 7d 20 8c 8e 40 	vpmovsxbw -0xc0(%rsi,%rcx,4),%ymm1
+   c3fa1:	ff ff ff 
+   c3fa4:	c5 ed f5 f4          	vpmaddwd %ymm4,%ymm2,%ymm6
+   c3fa8:	c5 bd f5 e5          	vpmaddwd %ymm5,%ymm8,%ymm4
+   c3fac:	c4 e2 7d 20 94 8f 60 	vpmovsxbw -0xa0(%rdi,%rcx,4),%ymm2
+   c3fb3:	ff ff ff 
+   c3fb6:	c4 c3 7d 39 d8 01    	vextracti128 $0x1,%ymm3,%xmm8
+   c3fbc:	c5 c5 f5 f9          	vpmaddwd %ymm1,%ymm7,%ymm7
+   c3fc0:	c4 e2 7d 20 ac 8f 70 	vpmovsxbw -0x90(%rdi,%rcx,4),%ymm5
+   c3fc7:	ff ff ff 
+   c3fca:	c4 c3 7d 39 f1 01    	vextracti128 $0x1,%ymm6,%xmm9
+   c3fd0:	c4 e2 7d 20 8c 8e 50 	vpmovsxbw -0xb0(%rsi,%rcx,4),%ymm1
+   c3fd7:	ff ff ff 
+   c3fda:	c5 ed f5 c9          	vpmaddwd %ymm1,%ymm2,%ymm1
+   c3fde:	c4 c3 7d 39 e2 01    	vextracti128 $0x1,%ymm4,%xmm10
+   c3fe4:	c4 e2 7d 20 94 8e 60 	vpmovsxbw -0xa0(%rsi,%rcx,4),%ymm2
+   c3feb:	ff ff ff 
+   c3fee:	c5 d5 f5 d2          	vpmaddwd %ymm2,%ymm5,%ymm2
+   c3ff2:	c4 c3 7d 39 fb 01    	vextracti128 $0x1,%ymm7,%xmm11
+   c3ff8:	c4 e3 7d 39 cd 01    	vextracti128 $0x1,%ymm1,%xmm5
+   c3ffe:	c4 62 7d 20 64 8f 80 	vpmovsxbw -0x80(%rdi,%rcx,4),%ymm12
+   c4005:	c5 b9 fe db          	vpaddd %xmm3,%xmm8,%xmm3
+   c4009:	c4 c3 7d 39 d0 01    	vextracti128 $0x1,%ymm2,%xmm8
+   c400f:	c4 62 7d 20 6c 8f 90 	vpmovsxbw -0x70(%rdi,%rcx,4),%ymm13
+   c4016:	c5 b1 fe f6          	vpaddd %xmm6,%xmm9,%xmm6
+   c401a:	c4 62 7d 20 8c 8e 70 	vpmovsxbw -0x90(%rsi,%rcx,4),%ymm9
+   c4021:	ff ff ff 
+   c4024:	c4 41 1d f5 c9       	vpmaddwd %ymm9,%ymm12,%ymm9
+   c4029:	c5 a9 fe e4          	vpaddd %xmm4,%xmm10,%xmm4
+   c402d:	c4 62 7d 20 54 8e 80 	vpmovsxbw -0x80(%rsi,%rcx,4),%ymm10
+   c4034:	c4 41 15 f5 d2       	vpmaddwd %ymm10,%ymm13,%ymm10
+   c4039:	c5 a1 fe ff          	vpaddd %xmm7,%xmm11,%xmm7
+   c403d:	c4 43 7d 39 cb 01    	vextracti128 $0x1,%ymm9,%xmm11
+   c4043:	c4 62 7d 20 64 8f a0 	vpmovsxbw -0x60(%rdi,%rcx,4),%ymm12
+   c404a:	c5 f1 fe cd          	vpaddd %xmm5,%xmm1,%xmm1
+   c404e:	c4 63 7d 39 d5 01    	vextracti128 $0x1,%ymm10,%xmm5
+   c4054:	c4 62 7d 20 6c 8f b0 	vpmovsxbw -0x50(%rdi,%rcx,4),%ymm13
+   c405b:	c5 39 fe c2          	vpaddd %xmm2,%xmm8,%xmm8
+   c405f:	c4 41 31 fe cb       	vpaddd %xmm11,%xmm9,%xmm9
+   c4064:	c4 e2 7d 20 54 8e 90 	vpmovsxbw -0x70(%rsi,%rcx,4),%ymm2
+   c406b:	c5 a9 fe ed          	vpaddd %xmm5,%xmm10,%xmm5
+   c406f:	c5 1d f5 d2          	vpmaddwd %ymm2,%ymm12,%ymm10
+   c4073:	c4 62 7d 20 5c 8e a0 	vpmovsxbw -0x60(%rsi,%rcx,4),%ymm11
+   c407a:	c5 e1 fe d6          	vpaddd %xmm6,%xmm3,%xmm2
+   c407e:	c4 c1 15 f5 f3       	vpmaddwd %ymm11,%ymm13,%ymm6
+   c4083:	c4 43 7d 39 d3 01    	vextracti128 $0x1,%ymm10,%xmm11
+   c4089:	c4 c3 7d 39 f4 01    	vextracti128 $0x1,%ymm6,%xmm12
+   c408f:	c5 d9 fe df          	vpaddd %xmm7,%xmm4,%xmm3
+   c4093:	c4 c1 29 fe fb       	vpaddd %xmm11,%xmm10,%xmm7
+   c4098:	c4 62 7d 20 54 8f c0 	vpmovsxbw -0x40(%rdi,%rcx,4),%ymm10
+   c409f:	c5 b9 fe e1          	vpaddd %xmm1,%xmm8,%xmm4
+   c40a3:	c5 99 fe ce          	vpaddd %xmm6,%xmm12,%xmm1
+   c40a7:	c4 e2 7d 20 74 8f d0 	vpmovsxbw -0x30(%rdi,%rcx,4),%ymm6
+   c40ae:	c5 b1 fe ed          	vpaddd %xmm5,%xmm9,%xmm5
+   c40b2:	c5 c1 fe c9          	vpaddd %xmm1,%xmm7,%xmm1
+   c40b6:	c4 e2 7d 20 7c 8e b0 	vpmovsxbw -0x50(%rsi,%rcx,4),%ymm7
+   c40bd:	c5 b9 73 da 08       	vpsrldq $0x8,%xmm2,%xmm8
+   c40c2:	c5 ad f5 ff          	vpmaddwd %ymm7,%ymm10,%ymm7
+   c40c6:	c4 62 7d 20 4c 8e c0 	vpmovsxbw -0x40(%rsi,%rcx,4),%ymm9
+   c40cd:	c5 a9 73 db 08       	vpsrldq $0x8,%xmm3,%xmm10
+   c40d2:	c5 b5 f5 f6          	vpmaddwd %ymm6,%ymm9,%ymm6
+   c40d6:	c4 c3 7d 39 f9 01    	vextracti128 $0x1,%ymm7,%xmm9
+   c40dc:	c4 c3 7d 39 f3 01    	vextracti128 $0x1,%ymm6,%xmm11
+   c40e2:	c5 99 73 dc 08       	vpsrldq $0x8,%xmm4,%xmm12
+   c40e7:	c5 b1 fe ff          	vpaddd %xmm7,%xmm9,%xmm7
+   c40eb:	c4 62 7d 20 4c 8f e0 	vpmovsxbw -0x20(%rdi,%rcx,4),%ymm9
+   c40f2:	c5 91 73 dd 08       	vpsrldq $0x8,%xmm5,%xmm13
+   c40f7:	c5 a1 fe f6          	vpaddd %xmm6,%xmm11,%xmm6
+   c40fb:	c4 62 7d 20 5c 8f f0 	vpmovsxbw -0x10(%rdi,%rcx,4),%ymm11
+   c4102:	c5 89 73 d9 08       	vpsrldq $0x8,%xmm1,%xmm14
+   c4107:	c5 c1 fe f6          	vpaddd %xmm6,%xmm7,%xmm6
+   c410b:	c4 e2 7d 20 7c 8e d0 	vpmovsxbw -0x30(%rsi,%rcx,4),%ymm7
+   c4112:	c5 81 73 de 08       	vpsrldq $0x8,%xmm6,%xmm15
+   c4117:	c5 b5 f5 ff          	vpmaddwd %ymm7,%ymm9,%ymm7
+   c411b:	c4 62 7d 20 4c 8e e0 	vpmovsxbw -0x20(%rsi,%rcx,4),%ymm9
+   c4122:	c5 b9 fe d2          	vpaddd %xmm2,%xmm8,%xmm2
+   c4126:	c4 41 25 f5 c1       	vpmaddwd %ymm9,%ymm11,%ymm8
+   c412b:	c4 c3 7d 39 f9 01    	vextracti128 $0x1,%ymm7,%xmm9
+   c4131:	c4 43 7d 39 c3 01    	vextracti128 $0x1,%ymm8,%xmm11
+   c4137:	c5 a9 fe db          	vpaddd %xmm3,%xmm10,%xmm3
+   c413b:	c5 b1 fe ff          	vpaddd %xmm7,%xmm9,%xmm7
+   c413f:	c4 62 7d 20 0c 8f    	vpmovsxbw (%rdi,%rcx,4),%ymm9
+   c4145:	c5 99 fe e4          	vpaddd %xmm4,%xmm12,%xmm4
+   c4149:	c4 41 21 fe c0       	vpaddd %xmm8,%xmm11,%xmm8
+   c414e:	c4 62 7d 20 54 8f 10 	vpmovsxbw 0x10(%rdi,%rcx,4),%ymm10
+   c4155:	c5 91 fe ed          	vpaddd %xmm5,%xmm13,%xmm5
+   c4159:	c5 b9 fe ff          	vpaddd %xmm7,%xmm8,%xmm7
+   c415d:	c4 62 7d 20 44 8e f0 	vpmovsxbw -0x10(%rsi,%rcx,4),%ymm8
+   c4164:	c5 89 fe c9          	vpaddd %xmm1,%xmm14,%xmm1
+   c4168:	c4 41 35 f5 c0       	vpmaddwd %ymm8,%ymm9,%ymm8
+   c416d:	c4 62 7d 20 0c 8e    	vpmovsxbw (%rsi,%rcx,4),%ymm9
+   c4173:	c5 81 fe f6          	vpaddd %xmm6,%xmm15,%xmm6
+   c4177:	c5 a1 73 df 08       	vpsrldq $0x8,%xmm7,%xmm11
+   c417c:	c4 41 2d f5 c9       	vpmaddwd %ymm9,%ymm10,%ymm9
+   c4181:	c4 43 7d 39 c2 01    	vextracti128 $0x1,%ymm8,%xmm10
+   c4187:	c5 a1 fe ff          	vpaddd %xmm7,%xmm11,%xmm7
+   c418b:	c4 41 39 fe c2       	vpaddd %xmm10,%xmm8,%xmm8
+   c4190:	c5 69 62 d3          	vpunpckldq %xmm3,%xmm2,%xmm10
+   c4194:	c5 f9 70 d2 55       	vpshufd $0x55,%xmm2,%xmm2
+   c4199:	c4 e3 69 02 d3 02    	vpblendd $0x2,%xmm3,%xmm2,%xmm2
+   c419f:	c4 63 7d 39 cb 01    	vextracti128 $0x1,%ymm9,%xmm3
+   c41a5:	c5 b1 fe db          	vpaddd %xmm3,%xmm9,%xmm3
+   c41a9:	44 89 c2             	mov    %r8d,%edx
+   c41ac:	c5 29 6c cc          	vpunpcklqdq %xmm4,%xmm10,%xmm9
+   c41b0:	c4 e3 69 21 d4 68    	vinsertps $0x68,%xmm4,%xmm2,%xmm2
+   c41b6:	83 e2 f8             	and    $0xfffffff8,%edx
+   c41b9:	c5 b9 fe db          	vpaddd %xmm3,%xmm8,%xmm3
+   c41bd:	c4 e2 79 58 e5       	vpbroadcastd %xmm5,%xmm4
+   c41c2:	c4 e3 31 02 e4 08    	vpblendd $0x8,%xmm4,%xmm9,%xmm4
+   c41c8:	c5 b9 73 db 08       	vpsrldq $0x8,%xmm3,%xmm8
+   c41cd:	c5 b9 fe db          	vpaddd %xmm3,%xmm8,%xmm3
+   c41d1:	c5 71 62 c6          	vpunpckldq %xmm6,%xmm1,%xmm8
+   c41d5:	c4 e3 69 21 d5 70    	vinsertps $0x70,%xmm5,%xmm2,%xmm2
+   c41db:	c5 f9 70 c9 55       	vpshufd $0x55,%xmm1,%xmm1
+   c41e0:	c4 e3 71 02 ce 02    	vpblendd $0x2,%xmm6,%xmm1,%xmm1
+   c41e6:	c5 b9 6c ef          	vpunpcklqdq %xmm7,%xmm8,%xmm5
+   c41ea:	c5 d9 fe d2          	vpaddd %xmm2,%xmm4,%xmm2
+   c41ee:	c4 e3 71 21 cf 68    	vinsertps $0x68,%xmm7,%xmm1,%xmm1
+   c41f4:	c4 e2 69 40 94 97 10 	vpmulld 0xc10(%rdi,%rdx,4),%xmm2,%xmm2
+   c41fb:	0c 00 00 
+   c41fe:	c4 e2 79 58 e3       	vpbroadcastd %xmm3,%xmm4
+   c4203:	c4 e3 51 02 e4 08    	vpblendd $0x8,%xmm4,%xmm5,%xmm4
+   c4209:	c4 e3 71 21 cb 70    	vinsertps $0x70,%xmm3,%xmm1,%xmm1
+   c420f:	c5 d9 fe c9          	vpaddd %xmm1,%xmm4,%xmm1
+   c4213:	c4 e2 71 40 8c 97 20 	vpmulld 0xc20(%rdi,%rdx,4),%xmm1,%xmm1
+   c421a:	0c 00 00 
+   c421d:	c5 e9 fe c9          	vpaddd %xmm1,%xmm2,%xmm1
+   c4221:	c5 f9 70 d1 ee       	vpshufd $0xee,%xmm1,%xmm2
+   c4226:	c5 f1 fe ca          	vpaddd %xmm2,%xmm1,%xmm1
+   c422a:	c5 fa 10 14 87       	vmovss (%rdi,%rax,4),%xmm2
+   c422f:	c5 f9 70 d9 55       	vpshufd $0x55,%xmm1,%xmm3
+   c4234:	c5 ea 5a d2          	vcvtss2sd %xmm2,%xmm2,%xmm2
+   c4238:	c4 c1 7a 10 a4 84 30 	vmovss -0xfd0(%r12,%rax,4),%xmm4
+   c423f:	f0 ff ff 
+   c4242:	c5 f1 fe cb          	vpaddd %xmm3,%xmm1,%xmm1
+   c4246:	c5 da 5a dc          	vcvtss2sd %xmm4,%xmm4,%xmm3
+   c424a:	c5 eb 59 d3          	vmulsd %xmm3,%xmm2,%xmm2
+   c424e:	c5 f8 5b c9          	vcvtdq2ps %xmm1,%xmm1
+   c4252:	c5 f2 5a c9          	vcvtss2sd %xmm1,%xmm1,%xmm1
+   c4256:	c4 e2 e9 b9 c1       	vfmadd231sd %xmm1,%xmm2,%xmm0
+   c425b:	49 83 c0 08          	add    $0x8,%r8
+   c425f:	4a 8d 14 28          	lea    (%rax,%r13,1),%rdx
+   c4263:	48 ff c2             	inc    %rdx
+   c4266:	48 ff c0             	inc    %rax
+   c4269:	48 83 c1 40          	add    $0x40,%rcx
+   c426d:	48 81 fa f4 03 00 00 	cmp    $0x3f4,%rdx
+   c4274:	0f 85 d6 fc ff ff    	jne    c3f50 <q4_dec_dot1+0x440>
+   c427a:	c5 fb 5a c0          	vcvtsd2ss %xmm0,%xmm0,%xmm0
+   c427e:	c5 fa 59 05 86 ce f5 	vmulss -0xa317a(%rip),%xmm0,%xmm0        # 2110c <qconst_val_bbc1f2ada2c6849309e08ba00c5883b4+0x1c4>
+   c4285:	ff 
+   c4286:	e9 68 0d 00 00       	jmp    c4ff3 <q4_dec_dot1+0x14e3>
+   c428b:	8b 0d b7 d2 02 00    	mov    0x2d2b7(%rip),%ecx        # f1548 <q4_iq2xs_intacc_enabled.mode>
+   c4291:	85 c9                	test   %ecx,%ecx
+   c4293:	0f 88 63 06 00 00    	js     c48fc <q4_dec_dot1+0xdec>
+   c4299:	4d 85 ed             	test   %r13,%r13
+   c429c:	0f 84 8e 06 00 00    	je     c4930 <q4_dec_dot1+0xe20>
+   c42a2:	85 c9                	test   %ecx,%ecx
+   c42a4:	0f 84 bd 06 00 00    	je     c4967 <q4_dec_dot1+0xe57>
+   c42aa:	49 f7 dd             	neg    %r13
+   c42ad:	c5 e1 57 db          	vxorpd %xmm3,%xmm3,%xmm3
+   c42b1:	b8 f4 03 00 00       	mov    $0x3f4,%eax
+   c42b6:	b9 3c 00 00 00       	mov    $0x3c,%ecx
+   c42bb:	45 31 c0             	xor    %r8d,%r8d
+   c42be:	c5 fb 10 0d 32 d0 f5 	vmovsd -0xa2fce(%rip),%xmm1        # 212f8 <qconst_val_bbc1f2ada2c6849309e08ba00c5883b4+0x3b0>
+   c42c5:	ff 
+   c42c6:	66 2e 0f 1f 84 00 00 	cs nopw 0x0(%rax,%rax,1)
+   c42cd:	00 00 00 
+   c42d0:	45 89 c1             	mov    %r8d,%r9d
+   c42d3:	41 83 e1 f8          	and    $0xfffffff8,%r9d
+   c42d7:	42 0f b6 94 0f 50 0f 	movzbl 0xf50(%rdi,%r9,1),%edx
+   c42de:	00 00 
+   c42e0:	c4 e2 7d 20 84 8f 20 	vpmovsxbw -0xe0(%rdi,%rcx,4),%ymm0
+   c42e7:	ff ff ff 
+   c42ea:	46 0f b6 94 0f 90 0f 	movzbl 0xf90(%rdi,%r9,1),%r10d
+   c42f1:	00 00 
+   c42f3:	c4 e2 7d 20 94 8e 10 	vpmovsxbw -0xf0(%rsi,%rcx,4),%ymm2
+   c42fa:	ff ff ff 
+   c42fd:	c5 fd f5 c2          	vpmaddwd %ymm2,%ymm0,%ymm0
+   c4301:	c4 e3 7d 39 c2 01    	vextracti128 $0x1,%ymm0,%xmm2
+   c4307:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c430b:	c5 e9 73 d8 08       	vpsrldq $0x8,%xmm0,%xmm2
+   c4310:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c4314:	c5 f9 70 d0 55       	vpshufd $0x55,%xmm0,%xmm2
+   c4319:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c431d:	c5 f9 7e c3          	vmovd  %xmm0,%ebx
+   c4321:	0f af da             	imul   %edx,%ebx
+   c4324:	c4 e2 7d 20 84 8f 30 	vpmovsxbw -0xd0(%rdi,%rcx,4),%ymm0
+   c432b:	ff ff ff 
+   c432e:	c4 e2 7d 20 94 8e 20 	vpmovsxbw -0xe0(%rsi,%rcx,4),%ymm2
+   c4335:	ff ff ff 
+   c4338:	c5 fd f5 c2          	vpmaddwd %ymm2,%ymm0,%ymm0
+   c433c:	c4 e3 7d 39 c2 01    	vextracti128 $0x1,%ymm0,%xmm2
+   c4342:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c4346:	c5 e9 73 d8 08       	vpsrldq $0x8,%xmm0,%xmm2
+   c434b:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c434f:	c5 f9 70 d0 55       	vpshufd $0x55,%xmm0,%xmm2
+   c4354:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c4358:	c4 c1 79 7e c3       	vmovd  %xmm0,%r11d
+   c435d:	45 0f af da          	imul   %r10d,%r11d
+   c4361:	41 01 db             	add    %ebx,%r11d
+   c4364:	42 0f b6 94 0f 51 0f 	movzbl 0xf51(%rdi,%r9,1),%edx
+   c436b:	00 00 
+   c436d:	42 0f b6 9c 0f 91 0f 	movzbl 0xf91(%rdi,%r9,1),%ebx
+   c4374:	00 00 
+   c4376:	c4 e2 7d 20 84 8f 40 	vpmovsxbw -0xc0(%rdi,%rcx,4),%ymm0
+   c437d:	ff ff ff 
+   c4380:	c4 e2 7d 20 94 8e 30 	vpmovsxbw -0xd0(%rsi,%rcx,4),%ymm2
+   c4387:	ff ff ff 
+   c438a:	c5 fd f5 c2          	vpmaddwd %ymm2,%ymm0,%ymm0
+   c438e:	c4 e3 7d 39 c2 01    	vextracti128 $0x1,%ymm0,%xmm2
+   c4394:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c4398:	c5 e9 73 d8 08       	vpsrldq $0x8,%xmm0,%xmm2
+   c439d:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c43a1:	c5 f9 70 d0 55       	vpshufd $0x55,%xmm0,%xmm2
+   c43a6:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c43aa:	c5 f9 7e c5          	vmovd  %xmm0,%ebp
+   c43ae:	c4 e2 7d 20 84 8f 50 	vpmovsxbw -0xb0(%rdi,%rcx,4),%ymm0
+   c43b5:	ff ff ff 
+   c43b8:	c4 e2 7d 20 94 8e 40 	vpmovsxbw -0xc0(%rsi,%rcx,4),%ymm2
+   c43bf:	ff ff ff 
+   c43c2:	0f af ea             	imul   %edx,%ebp
+   c43c5:	c5 fd f5 c2          	vpmaddwd %ymm2,%ymm0,%ymm0
+   c43c9:	c4 e3 7d 39 c2 01    	vextracti128 $0x1,%ymm0,%xmm2
+   c43cf:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c43d3:	c5 e9 73 d8 08       	vpsrldq $0x8,%xmm0,%xmm2
+   c43d8:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c43dc:	c5 f9 70 d0 55       	vpshufd $0x55,%xmm0,%xmm2
+   c43e1:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c43e5:	c4 c1 79 7e c2       	vmovd  %xmm0,%r10d
+   c43ea:	44 0f af d3          	imul   %ebx,%r10d
+   c43ee:	41 01 ea             	add    %ebp,%r10d
+   c43f1:	45 01 da             	add    %r11d,%r10d
+   c43f4:	42 0f b6 94 0f 52 0f 	movzbl 0xf52(%rdi,%r9,1),%edx
+   c43fb:	00 00 
+   c43fd:	46 0f b6 9c 0f 92 0f 	movzbl 0xf92(%rdi,%r9,1),%r11d
+   c4404:	00 00 
+   c4406:	c4 e2 7d 20 84 8f 60 	vpmovsxbw -0xa0(%rdi,%rcx,4),%ymm0
+   c440d:	ff ff ff 
+   c4410:	c4 e2 7d 20 94 8e 50 	vpmovsxbw -0xb0(%rsi,%rcx,4),%ymm2
+   c4417:	ff ff ff 
+   c441a:	c5 fd f5 c2          	vpmaddwd %ymm2,%ymm0,%ymm0
+   c441e:	c4 e3 7d 39 c2 01    	vextracti128 $0x1,%ymm0,%xmm2
+   c4424:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c4428:	c5 e9 73 d8 08       	vpsrldq $0x8,%xmm0,%xmm2
+   c442d:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c4431:	c5 f9 70 d0 55       	vpshufd $0x55,%xmm0,%xmm2
+   c4436:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c443a:	c5 f9 7e c3          	vmovd  %xmm0,%ebx
+   c443e:	c4 e2 7d 20 84 8f 70 	vpmovsxbw -0x90(%rdi,%rcx,4),%ymm0
+   c4445:	ff ff ff 
+   c4448:	0f af da             	imul   %edx,%ebx
+   c444b:	c4 e2 7d 20 94 8e 60 	vpmovsxbw -0xa0(%rsi,%rcx,4),%ymm2
+   c4452:	ff ff ff 
+   c4455:	c5 fd f5 c2          	vpmaddwd %ymm2,%ymm0,%ymm0
+   c4459:	c4 e3 7d 39 c2 01    	vextracti128 $0x1,%ymm0,%xmm2
+   c445f:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c4463:	c5 e9 73 d8 08       	vpsrldq $0x8,%xmm0,%xmm2
+   c4468:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c446c:	c5 f9 70 d0 55       	vpshufd $0x55,%xmm0,%xmm2
+   c4471:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c4475:	c5 f9 7e c2          	vmovd  %xmm0,%edx
+   c4479:	41 0f af d3          	imul   %r11d,%edx
+   c447d:	01 da                	add    %ebx,%edx
+   c447f:	42 0f b6 9c 0f 53 0f 	movzbl 0xf53(%rdi,%r9,1),%ebx
+   c4486:	00 00 
+   c4488:	c4 e2 7d 20 44 8f 80 	vpmovsxbw -0x80(%rdi,%rcx,4),%ymm0
+   c448f:	42 0f b6 ac 0f 93 0f 	movzbl 0xf93(%rdi,%r9,1),%ebp
+   c4496:	00 00 
+   c4498:	c4 e2 7d 20 94 8e 70 	vpmovsxbw -0x90(%rsi,%rcx,4),%ymm2
+   c449f:	ff ff ff 
+   c44a2:	c5 fd f5 c2          	vpmaddwd %ymm2,%ymm0,%ymm0
+   c44a6:	c4 e3 7d 39 c2 01    	vextracti128 $0x1,%ymm0,%xmm2
+   c44ac:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c44b0:	c5 e9 73 d8 08       	vpsrldq $0x8,%xmm0,%xmm2
+   c44b5:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c44b9:	c5 f9 70 d0 55       	vpshufd $0x55,%xmm0,%xmm2
+   c44be:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c44c2:	c4 c1 79 7e c3       	vmovd  %xmm0,%r11d
+   c44c7:	44 0f af db          	imul   %ebx,%r11d
+   c44cb:	41 01 d3             	add    %edx,%r11d
+   c44ce:	45 01 d3             	add    %r10d,%r11d
+   c44d1:	c4 e2 7d 20 44 8f 90 	vpmovsxbw -0x70(%rdi,%rcx,4),%ymm0
+   c44d8:	c4 e2 7d 20 54 8e 80 	vpmovsxbw -0x80(%rsi,%rcx,4),%ymm2
+   c44df:	c5 fd f5 c2          	vpmaddwd %ymm2,%ymm0,%ymm0
+   c44e3:	c4 e3 7d 39 c2 01    	vextracti128 $0x1,%ymm0,%xmm2
+   c44e9:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c44ed:	c5 e9 73 d8 08       	vpsrldq $0x8,%xmm0,%xmm2
+   c44f2:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c44f6:	c5 f9 70 d0 55       	vpshufd $0x55,%xmm0,%xmm2
+   c44fb:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c44ff:	c5 f9 7e c2          	vmovd  %xmm0,%edx
+   c4503:	0f af d5             	imul   %ebp,%edx
+   c4506:	46 0f b6 94 0f 54 0f 	movzbl 0xf54(%rdi,%r9,1),%r10d
+   c450d:	00 00 
+   c450f:	c4 e2 7d 20 44 8f a0 	vpmovsxbw -0x60(%rdi,%rcx,4),%ymm0
+   c4516:	c4 e2 7d 20 54 8e 90 	vpmovsxbw -0x70(%rsi,%rcx,4),%ymm2
+   c451d:	42 0f b6 9c 0f 94 0f 	movzbl 0xf94(%rdi,%r9,1),%ebx
+   c4524:	00 00 
+   c4526:	c5 fd f5 c2          	vpmaddwd %ymm2,%ymm0,%ymm0
+   c452a:	c4 e3 7d 39 c2 01    	vextracti128 $0x1,%ymm0,%xmm2
+   c4530:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c4534:	c5 e9 73 d8 08       	vpsrldq $0x8,%xmm0,%xmm2
+   c4539:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c453d:	c5 f9 70 d0 55       	vpshufd $0x55,%xmm0,%xmm2
+   c4542:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c4546:	c5 f9 7e c5          	vmovd  %xmm0,%ebp
+   c454a:	41 0f af ea          	imul   %r10d,%ebp
+   c454e:	c4 e2 7d 20 44 8f b0 	vpmovsxbw -0x50(%rdi,%rcx,4),%ymm0
+   c4555:	01 d5                	add    %edx,%ebp
+   c4557:	c4 e2 7d 20 54 8e a0 	vpmovsxbw -0x60(%rsi,%rcx,4),%ymm2
+   c455e:	c5 fd f5 c2          	vpmaddwd %ymm2,%ymm0,%ymm0
+   c4562:	c4 e3 7d 39 c2 01    	vextracti128 $0x1,%ymm0,%xmm2
+   c4568:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c456c:	c5 e9 73 d8 08       	vpsrldq $0x8,%xmm0,%xmm2
+   c4571:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c4575:	c5 f9 70 d0 55       	vpshufd $0x55,%xmm0,%xmm2
+   c457a:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c457e:	c5 f9 7e c2          	vmovd  %xmm0,%edx
+   c4582:	0f af d3             	imul   %ebx,%edx
+   c4585:	01 ea                	add    %ebp,%edx
+   c4587:	42 0f b6 9c 0f 55 0f 	movzbl 0xf55(%rdi,%r9,1),%ebx
+   c458e:	00 00 
+   c4590:	c4 e2 7d 20 44 8f c0 	vpmovsxbw -0x40(%rdi,%rcx,4),%ymm0
+   c4597:	42 0f b6 ac 0f 95 0f 	movzbl 0xf95(%rdi,%r9,1),%ebp
+   c459e:	00 00 
+   c45a0:	c4 e2 7d 20 54 8e b0 	vpmovsxbw -0x50(%rsi,%rcx,4),%ymm2
+   c45a7:	c5 fd f5 c2          	vpmaddwd %ymm2,%ymm0,%ymm0
+   c45ab:	c4 e3 7d 39 c2 01    	vextracti128 $0x1,%ymm0,%xmm2
+   c45b1:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c45b5:	c5 e9 73 d8 08       	vpsrldq $0x8,%xmm0,%xmm2
+   c45ba:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c45be:	c5 f9 70 d0 55       	vpshufd $0x55,%xmm0,%xmm2
+   c45c3:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c45c7:	c4 c1 79 7e c2       	vmovd  %xmm0,%r10d
+   c45cc:	44 0f af d3          	imul   %ebx,%r10d
+   c45d0:	41 01 d2             	add    %edx,%r10d
+   c45d3:	45 01 da             	add    %r11d,%r10d
+   c45d6:	c4 e2 7d 20 44 8f d0 	vpmovsxbw -0x30(%rdi,%rcx,4),%ymm0
+   c45dd:	c4 e2 7d 20 54 8e c0 	vpmovsxbw -0x40(%rsi,%rcx,4),%ymm2
+   c45e4:	c5 fd f5 c2          	vpmaddwd %ymm2,%ymm0,%ymm0
+   c45e8:	c4 e3 7d 39 c2 01    	vextracti128 $0x1,%ymm0,%xmm2
+   c45ee:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c45f2:	c5 e9 73 d8 08       	vpsrldq $0x8,%xmm0,%xmm2
+   c45f7:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c45fb:	c5 f9 70 d0 55       	vpshufd $0x55,%xmm0,%xmm2
+   c4600:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c4604:	c5 f9 7e c2          	vmovd  %xmm0,%edx
+   c4608:	0f af d5             	imul   %ebp,%edx
+   c460b:	46 0f b6 9c 0f 56 0f 	movzbl 0xf56(%rdi,%r9,1),%r11d
+   c4612:	00 00 
+   c4614:	c4 e2 7d 20 44 8f e0 	vpmovsxbw -0x20(%rdi,%rcx,4),%ymm0
+   c461b:	c4 e2 7d 20 54 8e d0 	vpmovsxbw -0x30(%rsi,%rcx,4),%ymm2
+   c4622:	42 0f b6 9c 0f 96 0f 	movzbl 0xf96(%rdi,%r9,1),%ebx
+   c4629:	00 00 
+   c462b:	c5 fd f5 c2          	vpmaddwd %ymm2,%ymm0,%ymm0
+   c462f:	c4 e3 7d 39 c2 01    	vextracti128 $0x1,%ymm0,%xmm2
+   c4635:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c4639:	c5 e9 73 d8 08       	vpsrldq $0x8,%xmm0,%xmm2
+   c463e:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c4642:	c5 f9 70 d0 55       	vpshufd $0x55,%xmm0,%xmm2
+   c4647:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c464b:	c5 f9 7e c5          	vmovd  %xmm0,%ebp
+   c464f:	41 0f af eb          	imul   %r11d,%ebp
+   c4653:	c4 e2 7d 20 44 8f f0 	vpmovsxbw -0x10(%rdi,%rcx,4),%ymm0
+   c465a:	01 d5                	add    %edx,%ebp
+   c465c:	c4 e2 7d 20 54 8e e0 	vpmovsxbw -0x20(%rsi,%rcx,4),%ymm2
+   c4663:	c5 fd f5 c2          	vpmaddwd %ymm2,%ymm0,%ymm0
+   c4667:	c4 e3 7d 39 c2 01    	vextracti128 $0x1,%ymm0,%xmm2
+   c466d:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c4671:	c5 e9 73 d8 08       	vpsrldq $0x8,%xmm0,%xmm2
+   c4676:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c467a:	c5 f9 70 d0 55       	vpshufd $0x55,%xmm0,%xmm2
+   c467f:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c4683:	c5 f9 7e c2          	vmovd  %xmm0,%edx
+   c4687:	0f af d3             	imul   %ebx,%edx
+   c468a:	01 ea                	add    %ebp,%edx
+   c468c:	46 0f b6 9c 0f 57 0f 	movzbl 0xf57(%rdi,%r9,1),%r11d
+   c4693:	00 00 
+   c4695:	c4 e2 7d 20 04 8f    	vpmovsxbw (%rdi,%rcx,4),%ymm0
+   c469b:	46 0f b6 8c 0f 97 0f 	movzbl 0xf97(%rdi,%r9,1),%r9d
+   c46a2:	00 00 
+   c46a4:	c4 e2 7d 20 54 8e f0 	vpmovsxbw -0x10(%rsi,%rcx,4),%ymm2
+   c46ab:	c5 fd f5 c2          	vpmaddwd %ymm2,%ymm0,%ymm0
+   c46af:	c4 e3 7d 39 c2 01    	vextracti128 $0x1,%ymm0,%xmm2
+   c46b5:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c46b9:	c5 e9 73 d8 08       	vpsrldq $0x8,%xmm0,%xmm2
+   c46be:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c46c2:	c5 f9 70 d0 55       	vpshufd $0x55,%xmm0,%xmm2
+   c46c7:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c46cb:	c5 f9 7e c3          	vmovd  %xmm0,%ebx
+   c46cf:	41 0f af db          	imul   %r11d,%ebx
+   c46d3:	c4 e2 7d 20 44 8f 10 	vpmovsxbw 0x10(%rdi,%rcx,4),%ymm0
+   c46da:	c4 e2 7d 20 14 8e    	vpmovsxbw (%rsi,%rcx,4),%ymm2
+   c46e0:	01 d3                	add    %edx,%ebx
+   c46e2:	c5 fd f5 c2          	vpmaddwd %ymm2,%ymm0,%ymm0
+   c46e6:	c4 e3 7d 39 c2 01    	vextracti128 $0x1,%ymm0,%xmm2
+   c46ec:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c46f0:	c5 e9 73 d8 08       	vpsrldq $0x8,%xmm0,%xmm2
+   c46f5:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c46f9:	c5 f9 70 d0 55       	vpshufd $0x55,%xmm0,%xmm2
+   c46fe:	c5 f9 fe c2          	vpaddd %xmm2,%xmm0,%xmm0
+   c4702:	c5 f9 7e c2          	vmovd  %xmm0,%edx
+   c4706:	41 0f af d1          	imul   %r9d,%edx
+   c470a:	01 da                	add    %ebx,%edx
+   c470c:	44 01 d2             	add    %r10d,%edx
+   c470f:	c5 fa 10 04 87       	vmovss (%rdi,%rax,4),%xmm0
+   c4714:	c5 fa 5a c0          	vcvtss2sd %xmm0,%xmm0,%xmm0
+   c4718:	c5 fb 59 c1          	vmulsd %xmm1,%xmm0,%xmm0
+   c471c:	c5 83 2a d2          	vcvtsi2sd %edx,%xmm15,%xmm2
+   c4720:	c5 fb 59 c2          	vmulsd %xmm2,%xmm0,%xmm0
+   c4724:	c4 c1 7a 10 94 84 30 	vmovss -0xfd0(%r12,%rax,4),%xmm2
+   c472b:	f0 ff ff 
+   c472e:	c5 ea 5a d2          	vcvtss2sd %xmm2,%xmm2,%xmm2
+   c4732:	c4 e2 f9 b9 da       	vfmadd231sd %xmm2,%xmm0,%xmm3
+   c4737:	49 83 c0 08          	add    $0x8,%r8
+   c473b:	4a 8d 14 28          	lea    (%rax,%r13,1),%rdx
+   c473f:	48 ff c2             	inc    %rdx
+   c4742:	48 ff c0             	inc    %rax
+   c4745:	48 83 c1 40          	add    $0x40,%rcx
+   c4749:	48 81 fa f4 03 00 00 	cmp    $0x3f4,%rdx
+   c4750:	0f 85 7a fb ff ff    	jne    c42d0 <q4_dec_dot1+0x7c0>
+   c4756:	e9 8a 06 00 00       	jmp    c4de5 <q4_dec_dot1+0x12d5>
+   c475b:	8b 0d df cd 02 00    	mov    0x2cddf(%rip),%ecx        # f1540 <q4_iq1m_intacc_enabled.mode>
+   c4761:	85 c9                	test   %ecx,%ecx
+   c4763:	4c 89 6c 24 10       	mov    %r13,0x10(%rsp)
+   c4768:	0f 88 cb 01 00 00    	js     c4939 <q4_dec_dot1+0xe29>
+   c476e:	4d 85 ed             	test   %r13,%r13
+   c4771:	0f 84 74 08 00 00    	je     c4feb <q4_dec_dot1+0x14db>
+   c4777:	85 c9                	test   %ecx,%ecx
+   c4779:	4c 89 64 24 08       	mov    %r12,0x8(%rsp)
+   c477e:	0f 84 6a 06 00 00    	je     c4dee <q4_dec_dot1+0x12de>
+   c4784:	48 8d 47 20          	lea    0x20(%rdi),%rax
+   c4788:	48 83 c6 10          	add    $0x10,%rsi
+   c478c:	48 8d 8f 90 0f 00 00 	lea    0xf90(%rdi),%rcx
+   c4793:	48 89 4c 24 28       	mov    %rcx,0x28(%rsp)
+   c4798:	49 83 c0 10          	add    $0x10,%r8
+   c479c:	c5 e9 57 d2          	vxorpd %xmm2,%xmm2,%xmm2
+   c47a0:	45 31 c9             	xor    %r9d,%r9d
+   c47a3:	c5 fb 10 0d 4d cb f5 	vmovsd -0xa34b3(%rip),%xmm1        # 212f8 <qconst_val_bbc1f2ada2c6849309e08ba00c5883b4+0x3b0>
+   c47aa:	ff 
+   c47ab:	45 31 d2             	xor    %r10d,%r10d
+   c47ae:	4c 89 44 24 30       	mov    %r8,0x30(%rsp)
+   c47b3:	66 66 66 66 2e 0f 1f 	data16 data16 data16 cs nopw 0x0(%rax,%rax,1)
+   c47ba:	84 00 00 00 00 00 
+   c47c0:	44 89 c9             	mov    %r9d,%ecx
+   c47c3:	c1 e9 03             	shr    $0x3,%ecx
+   c47c6:	45 89 cb             	mov    %r9d,%r11d
+   c47c9:	41 83 e3 f8          	and    $0xfffffff8,%r11d
+   c47cd:	4c 03 5c 24 28       	add    0x28(%rsp),%r11
+   c47d2:	4c 8d 34 49          	lea    (%rcx,%rcx,2),%r14
+   c47d6:	49 c1 e6 06          	shl    $0x6,%r14
+   c47da:	4d 01 c6             	add    %r8,%r14
+   c47dd:	45 31 ff             	xor    %r15d,%r15d
+   c47e0:	31 ed                	xor    %ebp,%ebp
+   c47e2:	66 66 66 66 66 2e 0f 	data16 data16 data16 data16 cs nopw 0x0(%rax,%rax,1)
+   c47e9:	1f 84 00 00 00 00 00 
+   c47f0:	41 0f b6 4b 80       	movzbl -0x80(%r11),%ecx
+   c47f5:	89 ca                	mov    %ecx,%edx
+   c47f7:	83 e2 03             	and    $0x3,%edx
+   c47fa:	45 0f b6 6b c0       	movzbl -0x40(%r11),%r13d
+   c47ff:	45 0f b6 23          	movzbl (%r11),%r12d
+   c4803:	c4 a2 7d 20 44 38 f0 	vpmovsxbw -0x10(%rax,%r15,1),%ymm0
+   c480a:	c4 a2 7d 20 5c 3e f0 	vpmovsxbw -0x10(%rsi,%r15,1),%ymm3
+   c4811:	c5 fd f5 c3          	vpmaddwd %ymm3,%ymm0,%ymm0
+   c4815:	c4 e3 7d 39 c3 01    	vextracti128 $0x1,%ymm0,%xmm3
+   c481b:	c5 f9 fe c3          	vpaddd %xmm3,%xmm0,%xmm0
+   c481f:	c5 e1 73 d8 08       	vpsrldq $0x8,%xmm0,%xmm3
+   c4824:	c5 f9 fe c3          	vpaddd %xmm3,%xmm0,%xmm0
+   c4828:	c5 f9 70 d8 55       	vpshufd $0x55,%xmm0,%xmm3
+   c482d:	c5 f9 fe c3          	vpaddd %xmm3,%xmm0,%xmm0
+   c4831:	c4 c1 79 7e c0       	vmovd  %xmm0,%r8d
+   c4836:	c4 a2 7d 20 04 38    	vpmovsxbw (%rax,%r15,1),%ymm0
+   c483c:	c4 a2 7d 20 1c 3e    	vpmovsxbw (%rsi,%r15,1),%ymm3
+   c4842:	c5 fd f5 c3          	vpmaddwd %ymm3,%ymm0,%ymm0
+   c4846:	c4 e3 7d 39 c3 01    	vextracti128 $0x1,%ymm0,%xmm3
+   c484c:	c5 f9 fe c3          	vpaddd %xmm3,%xmm0,%xmm0
+   c4850:	c5 e1 73 d8 08       	vpsrldq $0x8,%xmm0,%xmm3
+   c4855:	c5 f9 fe c3          	vpaddd %xmm3,%xmm0,%xmm0
+   c4859:	c5 f9 70 d8 55       	vpshufd $0x55,%xmm0,%xmm3
+   c485e:	c5 f9 fe c3          	vpaddd %xmm3,%xmm0,%xmm0
+   c4862:	c5 f9 7e c3          	vmovd  %xmm0,%ebx
+   c4866:	41 0f bf 54 56 f8    	movswl -0x8(%r14,%rdx,2),%edx
+   c486c:	d1 e9                	shr    $1,%ecx
+   c486e:	83 e1 06             	and    $0x6,%ecx
+   c4871:	41 0f bf 0c 0e       	movswl (%r14,%rcx,1),%ecx
+   c4876:	42 8d 14 c2          	lea    (%rdx,%r8,8),%edx
+   c487a:	41 0f af d5          	imul   %r13d,%edx
+   c487e:	01 ea                	add    %ebp,%edx
+   c4880:	8d 2c d9             	lea    (%rcx,%rbx,8),%ebp
+   c4883:	41 0f af ec          	imul   %r12d,%ebp
+   c4887:	01 d5                	add    %edx,%ebp
+   c4889:	49 83 c7 20          	add    $0x20,%r15
+   c488d:	49 ff c3             	inc    %r11
+   c4890:	49 83 c6 18          	add    $0x18,%r14
+   c4894:	49 81 ff 00 01 00 00 	cmp    $0x100,%r15
+   c489b:	0f 85 4f ff ff ff    	jne    c47f0 <q4_dec_dot1+0xce0>
+   c48a1:	c4 a1 7a 10 84 97 d0 	vmovss 0xfd0(%rdi,%r10,4),%xmm0
+   c48a8:	0f 00 00 
+   c48ab:	c5 fa 5a c0          	vcvtss2sd %xmm0,%xmm0,%xmm0
+   c48af:	c5 fb 59 c1          	vmulsd %xmm1,%xmm0,%xmm0
+   c48b3:	c5 83 2a dd          	vcvtsi2sd %ebp,%xmm15,%xmm3
+   c48b7:	c5 fb 59 db          	vmulsd %xmm3,%xmm0,%xmm3
+   c48bb:	48 8b 4c 24 08       	mov    0x8(%rsp),%rcx
+   c48c0:	c4 a1 7a 10 04 91    	vmovss (%rcx,%r10,4),%xmm0
+   c48c6:	c5 fa 5a c0          	vcvtss2sd %xmm0,%xmm0,%xmm0
+   c48ca:	c4 e2 e1 a9 c2       	vfmadd213sd %xmm2,%xmm3,%xmm0
+   c48cf:	49 ff c2             	inc    %r10
+   c48d2:	48 05 00 01 00 00    	add    $0x100,%rax
+   c48d8:	48 81 c6 00 01 00 00 	add    $0x100,%rsi
+   c48df:	49 83 c1 08          	add    $0x8,%r9
+   c48e3:	c5 f9 28 d0          	vmovapd %xmm0,%xmm2
+   c48e7:	4c 3b 54 24 10       	cmp    0x10(%rsp),%r10
+   c48ec:	4c 8b 44 24 30       	mov    0x30(%rsp),%r8
+   c48f1:	0f 85 c9 fe ff ff    	jne    c47c0 <q4_dec_dot1+0xcb0>
+   c48f7:	e9 f3 06 00 00       	jmp    c4fef <q4_dec_dot1+0x14df>
+   c48fc:	49 89 fe             	mov    %rdi,%r14
+   c48ff:	49 89 f7             	mov    %rsi,%r15
+   c4902:	48 8d 3d c7 24 f4 ff 	lea    -0xbdb39(%rip),%rdi        # 6dd0 <.blame_caller+0x447>
+   c4909:	e8 02 73 02 00       	call   ebc10 <getenv@plt>
+   c490e:	31 c9                	xor    %ecx,%ecx
+   c4910:	48 85 c0             	test   %rax,%rax
+   c4913:	74 06                	je     c491b <q4_dec_dot1+0xe0b>
+   c4915:	80 38 31             	cmpb   $0x31,(%rax)
+   c4918:	0f 94 c1             	sete   %cl
+   c491b:	89 0d 27 cc 02 00    	mov    %ecx,0x2cc27(%rip)        # f1548 <q4_iq2xs_intacc_enabled.mode>
+   c4921:	4c 89 fe             	mov    %r15,%rsi
+   c4924:	4c 89 f7             	mov    %r14,%rdi
+   c4927:	4d 85 ed             	test   %r13,%r13
+   c492a:	0f 85 72 f9 ff ff    	jne    c42a2 <q4_dec_dot1+0x792>
+   c4930:	c5 e1 57 db          	vxorpd %xmm3,%xmm3,%xmm3
+   c4934:	e9 ac 04 00 00       	jmp    c4de5 <q4_dec_dot1+0x12d5>
+   c4939:	4d 89 c6             	mov    %r8,%r14
+   c493c:	49 89 ff             	mov    %rdi,%r15
+   c493f:	4d 89 e5             	mov    %r12,%r13
+   c4942:	49 89 f4             	mov    %rsi,%r12
+   c4945:	48 8d 3d 4f 42 f5 ff 	lea    -0xabdb1(%rip),%rdi        # 18b9b <.str_nl+0x109ce>
+   c494c:	e8 bf 72 02 00       	call   ebc10 <getenv@plt>
+   c4951:	48 85 c0             	test   %rax,%rax
+   c4954:	0f 84 6c 06 00 00    	je     c4fc6 <q4_dec_dot1+0x14b6>
+   c495a:	31 c9                	xor    %ecx,%ecx
+   c495c:	80 38 30             	cmpb   $0x30,(%rax)
+   c495f:	0f 95 c1             	setne  %cl
+   c4962:	e9 64 06 00 00       	jmp    c4fcb <q4_dec_dot1+0x14bb>
+   c4967:	b8 3c 00 00 00       	mov    $0x3c,%eax
+   c496c:	31 c9                	xor    %ecx,%ecx
+   c496e:	c5 e1 57 db          	vxorpd %xmm3,%xmm3,%xmm3
+   c4972:	45 31 c0             	xor    %r8d,%r8d
+   c4975:	66 66 2e 0f 1f 84 00 	data16 cs nopw 0x0(%rax,%rax,1)
+   c497c:	00 00 00 00 
+   c4980:	c5 fb 11 5c 24 08    	vmovsd %xmm3,0x8(%rsp)
+   c4986:	c4 e2 7d 20 84 87 20 	vpmovsxbw -0xe0(%rdi,%rax,4),%ymm0
+   c498d:	ff ff ff 
+   c4990:	c4 e2 7d 20 8c 86 10 	vpmovsxbw -0xf0(%rsi,%rax,4),%ymm1
+   c4997:	ff ff ff 
+   c499a:	c4 e2 7d 20 94 87 30 	vpmovsxbw -0xd0(%rdi,%rax,4),%ymm2
+   c49a1:	ff ff ff 
+   c49a4:	c4 e2 7d 20 9c 86 20 	vpmovsxbw -0xe0(%rsi,%rax,4),%ymm3
+   c49ab:	ff ff ff 
+   c49ae:	c5 fd f5 c1          	vpmaddwd %ymm1,%ymm0,%ymm0
+   c49b2:	c5 ed f5 cb          	vpmaddwd %ymm3,%ymm2,%ymm1
+   c49b6:	c4 e2 7d 20 94 87 40 	vpmovsxbw -0xc0(%rdi,%rax,4),%ymm2
+   c49bd:	ff ff ff 
+   c49c0:	c4 e3 7d 39 c3 01    	vextracti128 $0x1,%ymm0,%xmm3
+   c49c6:	c4 e3 7d 39 cd 01    	vextracti128 $0x1,%ymm1,%xmm5
+   c49cc:	c4 e2 7d 20 b4 86 30 	vpmovsxbw -0xd0(%rsi,%rax,4),%ymm6
+   c49d3:	ff ff ff 
+   c49d6:	c5 f9 fe db          	vpaddd %xmm3,%xmm0,%xmm3
+   c49da:	c5 f1 fe c5          	vpaddd %xmm5,%xmm1,%xmm0
+   c49de:	c5 ed f5 ce          	vpmaddwd %ymm6,%ymm2,%ymm1
+   c49e2:	c4 e3 7d 39 ca 01    	vextracti128 $0x1,%ymm1,%xmm2
+   c49e8:	c5 d1 73 db 08       	vpsrldq $0x8,%xmm3,%xmm5
+   c49ed:	c5 f1 fe ca          	vpaddd %xmm2,%xmm1,%xmm1
+   c49f1:	c4 e2 7d 20 94 87 50 	vpmovsxbw -0xb0(%rdi,%rax,4),%ymm2
+   c49f8:	ff ff ff 
+   c49fb:	c5 c9 73 d8 08       	vpsrldq $0x8,%xmm0,%xmm6
+   c4a00:	c4 e2 7d 20 bc 86 40 	vpmovsxbw -0xc0(%rsi,%rax,4),%ymm7
+   c4a07:	ff ff ff 
+   c4a0a:	c5 ed f5 ff          	vpmaddwd %ymm7,%ymm2,%ymm7
+   c4a0e:	c5 b9 73 d9 08       	vpsrldq $0x8,%xmm1,%xmm8
+   c4a13:	c4 c3 7d 39 f9 01    	vextracti128 $0x1,%ymm7,%xmm9
+   c4a19:	c4 62 7d 20 94 87 60 	vpmovsxbw -0xa0(%rdi,%rax,4),%ymm10
+   c4a20:	ff ff ff 
+   c4a23:	c5 e1 fe d5          	vpaddd %xmm5,%xmm3,%xmm2
+   c4a27:	c5 b1 fe ef          	vpaddd %xmm7,%xmm9,%xmm5
+   c4a2b:	c4 e2 7d 20 bc 86 50 	vpmovsxbw -0xb0(%rsi,%rax,4),%ymm7
+   c4a32:	ff ff ff 
+   c4a35:	c5 f9 fe de          	vpaddd %xmm6,%xmm0,%xmm3
+   c4a39:	c5 f9 73 dd 08       	vpsrldq $0x8,%xmm5,%xmm0
+   c4a3e:	c5 ad f5 f7          	vpmaddwd %ymm7,%ymm10,%ymm6
+   c4a42:	c4 e3 7d 39 f7 01    	vextracti128 $0x1,%ymm6,%xmm7
+   c4a48:	c5 39 fe c1          	vpaddd %xmm1,%xmm8,%xmm8
+   c4a4c:	c5 c9 fe cf          	vpaddd %xmm7,%xmm6,%xmm1
+   c4a50:	c4 e2 7d 20 bc 87 70 	vpmovsxbw -0x90(%rdi,%rax,4),%ymm7
+   c4a57:	ff ff ff 
+   c4a5a:	c5 d1 fe f0          	vpaddd %xmm0,%xmm5,%xmm6
+   c4a5e:	c5 f9 73 d9 08       	vpsrldq $0x8,%xmm1,%xmm0
+   c4a63:	c4 62 7d 20 8c 86 60 	vpmovsxbw -0xa0(%rsi,%rax,4),%ymm9
+   c4a6a:	ff ff ff 
+   c4a6d:	c5 f1 fe e8          	vpaddd %xmm0,%xmm1,%xmm5
+   c4a71:	c5 b5 f5 c7          	vpmaddwd %ymm7,%ymm9,%ymm0
+   c4a75:	c4 e3 7d 39 c1 01    	vextracti128 $0x1,%ymm0,%xmm1
+   c4a7b:	c5 f9 fe f9          	vpaddd %xmm1,%xmm0,%xmm7
+   c4a7f:	c5 f9 70 c2 55       	vpshufd $0x55,%xmm2,%xmm0
+   c4a84:	c5 b1 73 df 08       	vpsrldq $0x8,%xmm7,%xmm9
+   c4a89:	c4 62 7d 20 54 87 80 	vpmovsxbw -0x80(%rdi,%rax,4),%ymm10
+   c4a90:	c5 f9 70 cb 55       	vpshufd $0x55,%xmm3,%xmm1
+   c4a95:	c5 b1 fe ff          	vpaddd %xmm7,%xmm9,%xmm7
+   c4a99:	c4 62 7d 20 8c 86 70 	vpmovsxbw -0x90(%rsi,%rax,4),%ymm9
+   c4aa0:	ff ff ff 
+   c4aa3:	c4 41 79 70 f8 55    	vpshufd $0x55,%xmm8,%xmm15
+   c4aa9:	c4 41 2d f5 c9       	vpmaddwd %ymm9,%ymm10,%ymm9
+   c4aae:	c4 43 7d 39 ca 01    	vextracti128 $0x1,%ymm9,%xmm10
+   c4ab4:	c4 41 31 fe ca       	vpaddd %xmm10,%xmm9,%xmm9
+   c4ab9:	c5 79 70 e6 55       	vpshufd $0x55,%xmm6,%xmm12
+   c4abe:	c4 c1 29 73 d9 08    	vpsrldq $0x8,%xmm9,%xmm10
+   c4ac4:	c4 62 7d 20 5c 87 90 	vpmovsxbw -0x70(%rdi,%rax,4),%ymm11
+   c4acb:	c5 79 70 ed 55       	vpshufd $0x55,%xmm5,%xmm13
+   c4ad0:	c4 41 31 fe ca       	vpaddd %xmm10,%xmm9,%xmm9
+   c4ad5:	c4 62 7d 20 74 86 80 	vpmovsxbw -0x80(%rsi,%rax,4),%ymm14
+   c4adc:	c5 79 70 d7 55       	vpshufd $0x55,%xmm7,%xmm10
+   c4ae1:	c4 41 25 f5 de       	vpmaddwd %ymm14,%ymm11,%ymm11
+   c4ae6:	c4 43 7d 39 de 01    	vextracti128 $0x1,%ymm11,%xmm14
+   c4aec:	c4 41 21 fe de       	vpaddd %xmm14,%xmm11,%xmm11
+   c4af1:	c5 e9 fe c0          	vpaddd %xmm0,%xmm2,%xmm0
+   c4af5:	c5 f9 7f 44 24 10    	vmovdqa %xmm0,0x10(%rsp)
+   c4afb:	c4 c1 79 73 db 08    	vpsrldq $0x8,%xmm11,%xmm0
+   c4b01:	c4 e2 7d 20 64 87 a0 	vpmovsxbw -0x60(%rdi,%rax,4),%ymm4
+   c4b08:	c4 41 79 70 f1 55    	vpshufd $0x55,%xmm9,%xmm14
+   c4b0e:	c5 21 fe d8          	vpaddd %xmm0,%xmm11,%xmm11
+   c4b12:	c4 e2 7d 20 44 86 90 	vpmovsxbw -0x70(%rsi,%rax,4),%ymm0
+   c4b19:	c5 e1 fe d1          	vpaddd %xmm1,%xmm3,%xmm2
+   c4b1d:	c5 dd f5 c0          	vpmaddwd %ymm0,%ymm4,%ymm0
+   c4b21:	c4 e3 7d 39 c1 01    	vextracti128 $0x1,%ymm0,%xmm1
+   c4b27:	c5 f9 fe c1          	vpaddd %xmm1,%xmm0,%xmm0
+   c4b2b:	c4 c1 39 fe df       	vpaddd %xmm15,%xmm8,%xmm3
+   c4b30:	c5 d9 73 d8 08       	vpsrldq $0x8,%xmm0,%xmm4
+   c4b35:	c4 62 7d 20 44 87 b0 	vpmovsxbw -0x50(%rdi,%rax,4),%ymm8
+   c4b3c:	c4 c1 79 70 cb 55    	vpshufd $0x55,%xmm11,%xmm1
+   c4b42:	c5 79 fe fc          	vpaddd %xmm4,%xmm0,%xmm15
+   c4b46:	c4 e2 7d 20 44 86 a0 	vpmovsxbw -0x60(%rsi,%rax,4),%ymm0
+   c4b4d:	c5 99 fe f6          	vpaddd %xmm6,%xmm12,%xmm6
+   c4b51:	c5 bd f5 c0          	vpmaddwd %ymm0,%ymm8,%ymm0
+   c4b55:	c4 e3 7d 39 c4 01    	vextracti128 $0x1,%ymm0,%xmm4
+   c4b5b:	c5 f9 fe c4          	vpaddd %xmm4,%xmm0,%xmm0
+   c4b5f:	c5 91 fe ed          	vpaddd %xmm5,%xmm13,%xmm5
+   c4b63:	c5 d9 73 d8 08       	vpsrldq $0x8,%xmm0,%xmm4
+   c4b68:	c4 62 7d 20 6c 87 c0 	vpmovsxbw -0x40(%rdi,%rax,4),%ymm13
+   c4b6f:	c4 41 79 70 c7 55    	vpshufd $0x55,%xmm15,%xmm8
+   c4b75:	c5 79 fe e4          	vpaddd %xmm4,%xmm0,%xmm12
+   c4b79:	c4 e2 7d 20 44 86 b0 	vpmovsxbw -0x50(%rsi,%rax,4),%ymm0
+   c4b80:	c5 a9 fe e7          	vpaddd %xmm7,%xmm10,%xmm4
+   c4b84:	c5 95 f5 c0          	vpmaddwd %ymm0,%ymm13,%ymm0
+   c4b88:	c4 e3 7d 39 c7 01    	vextracti128 $0x1,%ymm0,%xmm7
+   c4b8e:	c5 f9 fe c7          	vpaddd %xmm7,%xmm0,%xmm0
+   c4b92:	c4 c1 31 fe fe       	vpaddd %xmm14,%xmm9,%xmm7
+   c4b97:	c5 b1 73 d8 08       	vpsrldq $0x8,%xmm0,%xmm9
+   c4b9c:	c4 62 7d 20 6c 87 d0 	vpmovsxbw -0x30(%rdi,%rax,4),%ymm13
+   c4ba3:	c4 41 79 70 f4 55    	vpshufd $0x55,%xmm12,%xmm14
+   c4ba9:	c5 b1 fe c0          	vpaddd %xmm0,%xmm9,%xmm0
+   c4bad:	c4 62 7d 20 4c 86 c0 	vpmovsxbw -0x40(%rsi,%rax,4),%ymm9
+   c4bb4:	c5 21 fe d1          	vpaddd %xmm1,%xmm11,%xmm10
+   c4bb8:	c4 c1 15 f5 c9       	vpmaddwd %ymm9,%ymm13,%ymm1
+   c4bbd:	c4 c3 7d 39 c9 01    	vextracti128 $0x1,%ymm1,%xmm9
+   c4bc3:	c5 b1 fe c9          	vpaddd %xmm1,%xmm9,%xmm1
+   c4bc7:	c4 41 01 fe c8       	vpaddd %xmm8,%xmm15,%xmm9
+   c4bcc:	c5 b9 73 d9 08       	vpsrldq $0x8,%xmm1,%xmm8
+   c4bd1:	c4 62 7d 20 6c 87 e0 	vpmovsxbw -0x20(%rdi,%rax,4),%ymm13
+   c4bd8:	c5 79 70 f8 55       	vpshufd $0x55,%xmm0,%xmm15
+   c4bdd:	c5 b9 fe c9          	vpaddd %xmm1,%xmm8,%xmm1
+   c4be1:	c4 62 7d 20 44 86 d0 	vpmovsxbw -0x30(%rsi,%rax,4),%ymm8
+   c4be8:	c4 41 19 fe de       	vpaddd %xmm14,%xmm12,%xmm11
+   c4bed:	c4 41 15 f5 c0       	vpmaddwd %ymm8,%ymm13,%ymm8
+   c4bf2:	c4 43 7d 39 c4 01    	vextracti128 $0x1,%ymm8,%xmm12
+   c4bf8:	c4 41 39 fe c4       	vpaddd %xmm12,%xmm8,%xmm8
+   c4bfd:	c5                   	.byte 0xc5
+   c4bfe:	01 fe                	add    %edi,%esi
