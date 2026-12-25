@@ -2521,6 +2521,31 @@ static int q4_moe_dec_dot8_enabled(void) {
     return mode;
 }
 
+static int q4_iq2xs_vec_enabled(void) {
+    static int mode = -1;
+    if (mode < 0) { const char *e = getenv("Q4_IQ2XS_VEC"); mode = (e && e[0] == '1') ? 1 : 0; }
+    return mode;
+}
+
+static int q4_iq1m_vec_enabled(void) {
+    static int mode = -1;
+    if (mode < 0) { const char *e = getenv("Q4_IQ1M_VEC"); mode = (e && e[0] == '0') ? 0 : 1; }
+    return mode;
+}
+
+static int q4_dec_rem_enabled(void) {
+    static int mode = -1;
+    if (mode < 0) { const char *e = getenv("Q4_DEC_REM"); mode = (e && e[0] == '0') ? 0 : 1; }
+    return mode;
+}
+
+static int q4_row_pack64_enabled(void) {
+    static int mode = -1;
+    if (mode < 0) { const char *e = getenv("Q4_ROW_PACK64"); mode = (e && e[0] == '1') ? 1 : 0; }
+    return mode;
+}
+
+
 #define Q4_DR_MAX_BLOCKS 8u
 #define Q4_DR_MAX_IB 64u
 typedef struct {
@@ -2630,6 +2655,7 @@ static void q4_row_decode(Q4DecodedRow *dr, int op, const uint8_t *w, uint64_t r
             }
         }
     } else if (op == Q4_OP_IQ2XS) {
+        int pack64 = q4_row_pack64_enabled();
         for (uint64_t bi = 0; bi < blocks; ++bi) {
             const uint8_t *blk = w + row_off + bi * 74u;
             float d = q4_f16_to_f32(q4_ld16(blk));
@@ -2639,8 +2665,10 @@ static void q4_row_decode(Q4DecodedRow *dr, int op, const uint8_t *w, uint64_t r
                 float db1f = d * (0.5f + (float)(sc >> 4)) * 0.25f;
                 uint32_t qob = 2u + 8u * ib32;
                 int8_t *dst = dr->w + bi * 256u + ib32 * 32u;
+                uint64_t qw = pack64 ? q4_ld64(blk + qob) : 0;
                 for (uint32_t l = 0; l < 4u; ++l) {
-                    uint32_t qv = (uint32_t)blk[qob + 2u * l] | ((uint32_t)blk[qob + 2u * l + 1u] << 8);
+                    uint32_t qv = pack64 ? (uint32_t)((qw >> (16u * l)) & 0xffffu)
+                                         : ((uint32_t)blk[qob + 2u * l] | ((uint32_t)blk[qob + 2u * l + 1u] << 8));
                     const uint8_t *g = (const uint8_t *)&Q4_IQ2XS_GRID[qv & 511u];
                     const int8_t *sg = Q4_SIGN8[qv >> 9];
                     for (uint32_t j = 0; j < 8u; ++j) {
@@ -2663,6 +2691,16 @@ Q4_DOT4_TARGET static inline int32_t q4_dec_sum16(const int8_t *g, const int8_t 
     int32x4_t sv = vdupq_n_s32(0);
     sv = vdotq_s32(sv, vld1q_s8(g), vld1q_s8(a));
     return vaddvq_s32(sv);
+#elif defined(Q4_USE_AVX2)
+    __m128i g8 = _mm_loadu_si128((const __m128i *)g);
+    __m128i a8 = _mm_loadu_si128((const __m128i *)a);
+    __m256i g16 = _mm256_cvtepi8_epi16(g8);
+    __m256i a16 = _mm256_cvtepi8_epi16(a8);
+    __m256i p = _mm256_madd_epi16(g16, a16);
+    __m128i s = _mm_add_epi32(_mm256_castsi256_si128(p), _mm256_extracti128_si256(p, 1));
+    s = _mm_add_epi32(s, _mm_srli_si128(s, 8));
+    s = _mm_add_epi32(s, _mm_srli_si128(s, 4));
+    return _mm_cvtsi128_si32(s);
 #else
     return q4_dot8_i8(g, a) + q4_dot8_i8(g + 8u, a + 8u);
 #endif
@@ -2674,6 +2712,22 @@ Q4_DOT4_TARGET static inline int32_t q4_dec_sum32(const int8_t *g, const int8_t 
     sv = vdotq_s32(sv, vld1q_s8(g), vld1q_s8(a));
     sv = vdotq_s32(sv, vld1q_s8(g + 16u), vld1q_s8(a + 16u));
     return vaddvq_s32(sv);
+#elif defined(Q4_USE_AVX2)
+    __m128i g8 = _mm_loadu_si128((const __m128i *)g);
+    __m128i a8 = _mm_loadu_si128((const __m128i *)a);
+    __m256i g16 = _mm256_cvtepi8_epi16(g8);
+    __m256i a16 = _mm256_cvtepi8_epi16(a8);
+    __m256i p = _mm256_madd_epi16(g16, a16);
+    __m128i s = _mm_add_epi32(_mm256_castsi256_si128(p), _mm256_extracti128_si256(p, 1));
+    g8 = _mm_loadu_si128((const __m128i *)(g + 16u));
+    a8 = _mm_loadu_si128((const __m128i *)(a + 16u));
+    g16 = _mm256_cvtepi8_epi16(g8);
+    a16 = _mm256_cvtepi8_epi16(a8);
+    p = _mm256_madd_epi16(g16, a16);
+    s = _mm_add_epi32(s, _mm_add_epi32(_mm256_castsi256_si128(p), _mm256_extracti128_si256(p, 1)));
+    s = _mm_add_epi32(s, _mm_srli_si128(s, 8));
+    s = _mm_add_epi32(s, _mm_srli_si128(s, 4));
+    return _mm_cvtsi128_si32(s);
 #else
     return q4_dot8_i8(g, a) + q4_dot8_i8(g + 8u, a + 8u) + q4_dot8_i8(g + 16u, a + 16u) + q4_dot8_i8(g + 24u, a + 24u);
 #endif
@@ -2710,38 +2764,113 @@ Q4_DOT4_TARGET static void q4_dec_dot4(const Q4DecodedRow *dr, const int8_t *q8a
             }
         }
     } else if (op == Q4_OP_IQ1M) {
+        int vec = q4_iq1m_vec_enabled();
         for (uint64_t bi = 0; bi < blocks; ++bi) {
             double bsum[4] = {0.0, 0.0, 0.0, 0.0};
-            for (uint32_t ib = 0; ib < 8u; ++ib) {
-                uint64_t off = bi * 256u + ib * 32u;
-                const int8_t *g = dr->w + off;
-                uint32_t k = (uint32_t)(bi * 8u + ib);
-                uint64_t si = (bi * 8u + ib) * 12u;
-                int pat01 = dr->dpat[k] & 3;
-                int pat23 = (dr->dpat[k] >> 2) & 3;
 #if defined(Q4_USE_NEON)
-                int8x16_t g01 = vld1q_s8(g), g23 = vld1q_s8(g + 16u);
-                for (int t = 0; t < 4; ++t) {
-                    int8x16_t a01 = vld1q_s8(q8a[t] + off), a23 = vld1q_s8(q8a[t] + off + 16u);
-                    int32_t v01 = vaddvq_s32(vdotq_s32(vdupq_n_s32(0), g01, a01));
-                    int32_t v23 = vaddvq_s32(vdotq_s32(vdupq_n_s32(0), g23, a23));
-                    int32_t c01 = (int32_t)q8sum[t][si + 4u + (uint64_t)pat01];
-                    int32_t c23 = (int32_t)q8sum[t][si + 8u + (uint64_t)pat23];
-                    bsum[t] += dr->p0[k] * ((double)v01 + (double)c01 * 0.125);
-                    bsum[t] += dr->p1[k] * ((double)v23 + (double)c23 * 0.125);
+            if (vec) {
+                float64x2_t bs01 = vdupq_n_f64(0.0), bs23 = vdupq_n_f64(0.0);
+                for (uint32_t ib = 0; ib < 8u; ++ib) {
+                    uint64_t off = bi * 256u + ib * 32u;
+                    const int8_t *g = dr->w + off;
+                    uint32_t k = (uint32_t)(bi * 8u + ib);
+                    uint64_t si = (bi * 8u + ib) * 12u;
+                    int pat01 = dr->dpat[k] & 3;
+                    int pat23 = (dr->dpat[k] >> 2) & 3;
+                    int8x16_t g01 = vld1q_s8(g), g23 = vld1q_s8(g + 16u);
+                    float64x2_t p0v = vdupq_n_f64(dr->p0[k]);
+                    float64x2_t p1v = vdupq_n_f64(dr->p1[k]);
+                    float64x2_t c125 = vdupq_n_f64(0.125);
+                    for (int t = 0; t < 4; t += 2) {
+                        int32x4_t s0a = vdupq_n_s32(0), s0b = vdupq_n_s32(0), s1a = vdupq_n_s32(0), s1b = vdupq_n_s32(0);
+                        s0a = vdotq_s32(s0a, g01, vld1q_s8(q8a[t] + off));
+                        s0b = vdotq_s32(s0b, g23, vld1q_s8(q8a[t] + off + 16u));
+                        s1a = vdotq_s32(s1a, g01, vld1q_s8(q8a[t + 1] + off));
+                        s1b = vdotq_s32(s1b, g23, vld1q_s8(q8a[t + 1] + off + 16u));
+                        int32x4_t p0a = vpaddq_s32(s0a, s1a), p0b = vpaddq_s32(s0b, s1b);
+                        float64x2_t v01d = vcvtq_f64_s64(vmovl_s32(vget_low_s32(vpaddq_s32(p0a, p0a))));
+                        float64x2_t v23d = vcvtq_f64_s64(vmovl_s32(vget_low_s32(vpaddq_s32(p0b, p0b))));
+                        int32x2_t c01i = vdup_n_s32(0), c23i = vdup_n_s32(0);
+                        c01i = vset_lane_s32((int32_t)q8sum[t][si + 4u + (uint64_t)pat01], c01i, 0);
+                        c01i = vset_lane_s32((int32_t)q8sum[t + 1][si + 4u + (uint64_t)pat01], c01i, 1);
+                        c23i = vset_lane_s32((int32_t)q8sum[t][si + 8u + (uint64_t)pat23], c23i, 0);
+                        c23i = vset_lane_s32((int32_t)q8sum[t + 1][si + 8u + (uint64_t)pat23], c23i, 1);
+                        float64x2_t c01d = vcvtq_f64_s64(vmovl_s32(c01i));
+                        float64x2_t c23d = vcvtq_f64_s64(vmovl_s32(c23i));
+                        float64x2_t t1 = vfmaq_f64(v01d, c01d, c125);
+                        float64x2_t t2 = vfmaq_f64(v23d, c23d, c125);
+                        float64x2_t bsp = (t == 0) ? bs01 : bs23;
+                        bsp = vfmaq_f64(bsp, p0v, t1);
+                        bsp = vfmaq_f64(bsp, p1v, t2);
+                        if (t == 0) bs01 = bsp; else bs23 = bsp;
+                    }
                 }
-#else
-                for (int t = 0; t < 4; ++t) {
-                    int32_t v01 = q4_dec_sum16(g, q8a[t] + off);
-                    int32_t v23 = q4_dec_sum16(g + 16u, q8a[t] + off + 16u);
-                    int32_t q0 = (int32_t)q8sum[t][si + 0u], q1 = (int32_t)q8sum[t][si + 1u];
-                    int32_t q2 = (int32_t)q8sum[t][si + 2u], q3 = (int32_t)q8sum[t][si + 3u];
-                    bsum[t] += dr->p0[k] * ((double)v01 + ((double)dr->ds[k * 4u + 0u] * 0.125 * (double)q0 +
-                                                         (double)dr->ds[k * 4u + 1u] * 0.125 * (double)q1));
-                    bsum[t] += dr->p1[k] * ((double)v23 + ((double)dr->ds[k * 4u + 2u] * 0.125 * (double)q2 +
-                                                         (double)dr->ds[k * 4u + 3u] * 0.125 * (double)q3));
+                double t01[2], t23[2];
+                vst1q_f64(t01, bs01); vst1q_f64(t23, bs23);
+                bsum[0] = t01[0]; bsum[1] = t01[1]; bsum[2] = t23[0]; bsum[3] = t23[1];
+            } else
+#elif defined(Q4_USE_AVX2)
+            if (vec) {
+                __m256d bsv = _mm256_setzero_pd();
+                for (uint32_t ib = 0; ib < 8u; ++ib) {
+                    uint64_t off = bi * 256u + ib * 32u;
+                    const int8_t *g = dr->w + off;
+                    uint32_t k = (uint32_t)(bi * 8u + ib);
+                    uint64_t si = (bi * 8u + ib) * 12u;
+                    int pat01 = dr->dpat[k] & 3;
+                    int pat23 = (dr->dpat[k] >> 2) & 3;
+                    int32_t v01[4], v23[4], c01[4], c23[4];
+                    for (int t = 0; t < 4; ++t) {
+                        v01[t] = q4_dec_sum16(g, q8a[t] + off);
+                        v23[t] = q4_dec_sum16(g + 16u, q8a[t] + off + 16u);
+                        c01[t] = (int32_t)q8sum[t][si + 4u + (uint64_t)pat01];
+                        c23[t] = (int32_t)q8sum[t][si + 8u + (uint64_t)pat23];
+                    }
+                    __m256d v01d = _mm256_cvtepi32_pd(_mm_setr_epi32(v01[0], v01[1], v01[2], v01[3]));
+                    __m256d v23d = _mm256_cvtepi32_pd(_mm_setr_epi32(v23[0], v23[1], v23[2], v23[3]));
+                    __m256d c01d = _mm256_cvtepi32_pd(_mm_setr_epi32(c01[0], c01[1], c01[2], c01[3]));
+                    __m256d c23d = _mm256_cvtepi32_pd(_mm_setr_epi32(c23[0], c23[1], c23[2], c23[3]));
+                    __m256d c125 = _mm256_set1_pd(0.125);
+                    __m256d t1 = _mm256_fmadd_pd(c01d, c125, v01d);
+                    __m256d t2 = _mm256_fmadd_pd(c23d, c125, v23d);
+                    bsv = _mm256_fmadd_pd(_mm256_set1_pd(dr->p0[k]), t1, bsv);
+                    bsv = _mm256_fmadd_pd(_mm256_set1_pd(dr->p1[k]), t2, bsv);
                 }
+                _mm256_storeu_pd(bsum, bsv);
+            } else
 #endif
+            {
+                for (uint32_t ib = 0; ib < 8u; ++ib) {
+                    uint64_t off = bi * 256u + ib * 32u;
+                    const int8_t *g = dr->w + off;
+                    uint32_t k = (uint32_t)(bi * 8u + ib);
+                    uint64_t si = (bi * 8u + ib) * 12u;
+                    int pat01 = dr->dpat[k] & 3;
+                    int pat23 = (dr->dpat[k] >> 2) & 3;
+#if defined(Q4_USE_NEON)
+                    int8x16_t g01 = vld1q_s8(g), g23 = vld1q_s8(g + 16u);
+                    for (int t = 0; t < 4; ++t) {
+                        int8x16_t a01 = vld1q_s8(q8a[t] + off), a23 = vld1q_s8(q8a[t] + off + 16u);
+                        int32_t v01 = vaddvq_s32(vdotq_s32(vdupq_n_s32(0), g01, a01));
+                        int32_t v23 = vaddvq_s32(vdotq_s32(vdupq_n_s32(0), g23, a23));
+                        int32_t c01 = (int32_t)q8sum[t][si + 4u + (uint64_t)pat01];
+                        int32_t c23 = (int32_t)q8sum[t][si + 8u + (uint64_t)pat23];
+                        bsum[t] += dr->p0[k] * ((double)v01 + (double)c01 * 0.125);
+                        bsum[t] += dr->p1[k] * ((double)v23 + (double)c23 * 0.125);
+                    }
+#else
+                    for (int t = 0; t < 4; ++t) {
+                        int32_t v01 = q4_dec_sum16(g, q8a[t] + off);
+                        int32_t v23 = q4_dec_sum16(g + 16u, q8a[t] + off + 16u);
+                        int32_t q0 = (int32_t)q8sum[t][si + 0u], q1 = (int32_t)q8sum[t][si + 1u];
+                        int32_t q2 = (int32_t)q8sum[t][si + 2u], q3 = (int32_t)q8sum[t][si + 3u];
+                        bsum[t] += dr->p0[k] * ((double)v01 + ((double)dr->ds[k * 4u + 0u] * 0.125 * (double)q0 +
+                                                             (double)dr->ds[k * 4u + 1u] * 0.125 * (double)q1));
+                        bsum[t] += dr->p1[k] * ((double)v23 + ((double)dr->ds[k * 4u + 2u] * 0.125 * (double)q2 +
+                                                             (double)dr->ds[k * 4u + 3u] * 0.125 * (double)q3));
+                    }
+#endif
+                }
             }
             for (int t = 0; t < 4; ++t) sumf[t] += bsum[t] * (double)qda[t][bi];
         }
@@ -2760,16 +2889,78 @@ Q4_DOT4_TARGET static void q4_dec_dot4(const Q4DecodedRow *dr, const int8_t *q8a
             for (int t = 0; t < 4; ++t) sumf[t] += (double)dr->d[bi] * (double)qda[t][bi] * (double)(float)bsum[t];
         }
     } else if (op == Q4_OP_IQ2XS) {
+        int vec = q4_iq2xs_vec_enabled();
         for (uint64_t bi = 0; bi < blocks; ++bi) {
             double bsum[4] = {0.0, 0.0, 0.0, 0.0};
-            for (uint32_t ib32 = 0; ib32 < 8u; ++ib32) {
-                uint64_t off = bi * 256u + ib32 * 32u;
-                const int8_t *g = dr->w + off;
-                uint32_t k = (uint32_t)(bi * 8u + ib32);
-                for (int t = 0; t < 4; ++t) {
-                    int32_t v01 = q4_dec_sum16(g, q8a[t] + off);
-                    int32_t v23 = q4_dec_sum16(g + 16u, q8a[t] + off + 16u);
-                    bsum[t] += dr->p0[k] * (double)v01 + dr->p1[k] * (double)v23;
+#if defined(Q4_USE_NEON)
+            if (vec) {
+                float64x2_t bs01 = vdupq_n_f64(0.0), bs23 = vdupq_n_f64(0.0);
+                for (uint32_t ib32 = 0; ib32 < 8u; ++ib32) {
+                    uint64_t off = bi * 256u + ib32 * 32u;
+                    const int8_t *g = dr->w + off;
+                    uint32_t k = (uint32_t)(bi * 8u + ib32);
+                    float64x2_t p0v = vdupq_n_f64(dr->p0[k]);
+                    float64x2_t p1v = vdupq_n_f64(dr->p1[k]);
+                    int8x16_t g01 = vld1q_s8(g), g23 = vld1q_s8(g + 16u);
+                    int32x4_t s0a = vdupq_n_s32(0), s0b = vdupq_n_s32(0), s1a = vdupq_n_s32(0), s1b = vdupq_n_s32(0);
+                    s0a = vdotq_s32(s0a, g01, vld1q_s8(q8a[0] + off));
+                    s0b = vdotq_s32(s0b, g23, vld1q_s8(q8a[0] + off + 16u));
+                    s1a = vdotq_s32(s1a, g01, vld1q_s8(q8a[1] + off));
+                    s1b = vdotq_s32(s1b, g23, vld1q_s8(q8a[1] + off + 16u));
+                    int32x4_t p0a = vpaddq_s32(s0a, s1a), p0b = vpaddq_s32(s0b, s1b);
+                    float64x2_t v01d = vcvtq_f64_s64(vmovl_s32(vget_low_s32(vpaddq_s32(p0a, p0a))));
+                    float64x2_t v23d = vcvtq_f64_s64(vmovl_s32(vget_low_s32(vpaddq_s32(p0b, p0b))));
+                    float64x2_t t01 = vfmaq_f64(vmulq_f64(p0v, v01d), p1v, v23d);
+                    bs01 = vaddq_f64(bs01, t01);
+                    int32x4_t s2a = vdupq_n_s32(0), s2b = vdupq_n_s32(0), s3a = vdupq_n_s32(0), s3b = vdupq_n_s32(0);
+                    s2a = vdotq_s32(s2a, g01, vld1q_s8(q8a[2] + off));
+                    s2b = vdotq_s32(s2b, g23, vld1q_s8(q8a[2] + off + 16u));
+                    s3a = vdotq_s32(s3a, g01, vld1q_s8(q8a[3] + off));
+                    s3b = vdotq_s32(s3b, g23, vld1q_s8(q8a[3] + off + 16u));
+                    int32x4_t p2a = vpaddq_s32(s2a, s3a), p2b = vpaddq_s32(s2b, s3b);
+                    float64x2_t v01d2 = vcvtq_f64_s64(vmovl_s32(vget_low_s32(vpaddq_s32(p2a, p2a))));
+                    float64x2_t v23d2 = vcvtq_f64_s64(vmovl_s32(vget_low_s32(vpaddq_s32(p2b, p2b))));
+                    float64x2_t t23 = vfmaq_f64(vmulq_f64(p0v, v01d2), p1v, v23d2);
+                    bs23 = vaddq_f64(bs23, t23);
+                }
+                double t01[2], t23[2];
+                vst1q_f64(t01, bs01); vst1q_f64(t23, bs23);
+                bsum[0] = t01[0]; bsum[1] = t01[1]; bsum[2] = t23[0]; bsum[3] = t23[1];
+            } else
+#elif defined(Q4_USE_AVX2)
+            if (vec) {
+                __m256d bsv = _mm256_setzero_pd();
+                for (uint32_t ib32 = 0; ib32 < 8u; ++ib32) {
+                    uint64_t off = bi * 256u + ib32 * 32u;
+                    const int8_t *g = dr->w + off;
+                    uint32_t k = (uint32_t)(bi * 8u + ib32);
+                    int32_t v01[4], v23[4];
+                    for (int t = 0; t < 4; ++t) {
+                        v01[t] = q4_dec_sum16(g, q8a[t] + off);
+                        v23[t] = q4_dec_sum16(g + 16u, q8a[t] + off + 16u);
+                    }
+                    __m128i iv01 = _mm_setr_epi32(v01[0], v01[1], v01[2], v01[3]);
+                    __m128i iv23 = _mm_setr_epi32(v23[0], v23[1], v23[2], v23[3]);
+                    __m256d v01d = _mm256_cvtepi32_pd(iv01);
+                    __m256d v23d = _mm256_cvtepi32_pd(iv23);
+                    __m256d p0v = _mm256_set1_pd(dr->p0[k]);
+                    __m256d p1v = _mm256_set1_pd(dr->p1[k]);
+                    __m256d term = _mm256_fmadd_pd(p1v, v23d, _mm256_mul_pd(p0v, v01d));
+                    bsv = _mm256_add_pd(bsv, term);
+                }
+                _mm256_storeu_pd(bsum, bsv);
+            } else
+#endif
+            {
+                for (uint32_t ib32 = 0; ib32 < 8u; ++ib32) {
+                    uint64_t off = bi * 256u + ib32 * 32u;
+                    const int8_t *g = dr->w + off;
+                    uint32_t k = (uint32_t)(bi * 8u + ib32);
+                    for (int t = 0; t < 4; ++t) {
+                        int32_t v01 = q4_dec_sum16(g, q8a[t] + off);
+                        int32_t v23 = q4_dec_sum16(g + 16u, q8a[t] + off + 16u);
+                        bsum[t] += dr->p0[k] * (double)v01 + dr->p1[k] * (double)v23;
+                    }
                 }
             }
             for (int t = 0; t < 4; ++t) sumf[t] += bsum[t] * (double)qda[t][bi];
@@ -2780,6 +2971,79 @@ Q4_DOT4_TARGET static void q4_dec_dot4(const Q4DecodedRow *dr, const int8_t *q8a
     } else {
         for (int t = 0; t < 4; ++t) out[t] = (float)sumf[t];
     }
+}
+
+Q4_DOT4_TARGET static float q4_dec_dot1(const Q4DecodedRow *dr, const int8_t *q8, const float *qd,
+                                       const int16_t *bs, const int16_t *q8sum) {
+    int op = dr->op;
+    uint64_t blocks = dr->blocks;
+    double sumf = 0.0;
+    if (op == Q4_OP_IQ1S) {
+        (void)q8sum;
+        for (uint64_t bi = 0; bi < blocks; ++bi) {
+            int32_t sumi = 0, sumi1 = 0;
+            for (uint32_t ib = 0; ib < 8u; ++ib) {
+                uint64_t off = bi * 256u + ib * 32u;
+                int32_t lsum = q4_dec_sum32(dr->w + off, q8 + off);
+                uint32_t k = (uint32_t)(bi * 8u + ib);
+                int32_t ls = dr->s0[k];
+                int32_t delta = dr->s1[k];
+                int32_t bsv = (int32_t)bs[bi * 16u + 2u * ib] + (int32_t)bs[bi * 16u + 2u * ib + 1u];
+                sumi += ls * lsum;
+                sumi1 += ls * delta * bsv;
+            }
+            float bracket = (float)sumi + 0.125f * (float)sumi1;
+            sumf += (double)dr->d[bi] * (double)qd[bi] * (double)bracket;
+        }
+        return (float)sumf;
+    } else if (op == Q4_OP_IQ1M) {
+        (void)bs;
+        for (uint64_t bi = 0; bi < blocks; ++bi) {
+            double bsum = 0.0;
+            for (uint32_t ib = 0; ib < 8u; ++ib) {
+                uint64_t off = bi * 256u + ib * 32u;
+                uint32_t k = (uint32_t)(bi * 8u + ib);
+                uint64_t si = (uint64_t)k * 12u;
+                for (uint32_t l = 0; l < 4u; ++l) {
+                    int32_t lsum = q4_dot8_i8(dr->w + off + l * 8u, q8 + off + l * 8u);
+                    int32_t bsv = (int32_t)q8sum[si + l];
+                    double dl = (l < 2u) ? dr->p0[k] : dr->p1[k];
+                    bsum += dl * ((double)lsum + (double)dr->ds[k * 4u + l] * 0.125 * (double)bsv);
+                }
+            }
+            sumf += bsum * (double)qd[bi];
+        }
+        return (float)sumf;
+    } else if (op == Q4_OP_IQ2XS) {
+        (void)bs; (void)q8sum;
+        for (uint64_t bi = 0; bi < blocks; ++bi) {
+            double bsum = 0.0;
+            for (uint32_t ib32 = 0; ib32 < 8u; ++ib32) {
+                uint64_t off = bi * 256u + ib32 * 32u;
+                const int8_t *g = dr->w + off;
+                uint32_t k = (uint32_t)(bi * 8u + ib32);
+                int32_t v01 = q4_dec_sum16(g, q8 + off);
+                int32_t v23 = q4_dec_sum16(g + 16u, q8 + off + 16u);
+                bsum += dr->p0[k] * (double)v01 + dr->p1[k] * (double)v23;
+            }
+            sumf += bsum * (double)qd[bi];
+        }
+        return (float)sumf;
+    } else if (op == Q4_OP_IQ2XXS) {
+        (void)bs; (void)q8sum;
+        for (uint64_t bi = 0; bi < blocks; ++bi) {
+            int32_t bsum = 0;
+            for (uint32_t ib = 0; ib < 8u; ++ib) {
+                uint64_t off = bi * 256u + ib * 32u;
+                int32_t sumi = q4_dec_sum32(dr->w + off, q8 + off);
+                int32_t ls = dr->s0[(uint32_t)(bi * 8u + ib)];
+                bsum += sumi * ls;
+            }
+            sumf += (double)dr->d[bi] * (double)qd[bi] * (double)(float)bsum;
+        }
+        return 0.125f * (float)sumf;
+    }
+    return 0.0f;
 }
 
 Q4_DOT4_TARGET static void q4_dec_dot8(const Q4DecodedRow *dr, const int8_t *q8a[8],
@@ -3018,7 +3282,11 @@ static void q4_moe_gate_row(void *vc, uint64_t r) {
         const float *qd = c->qdp[base0];
         const int16_t *bs = c->bsp[base0];
         float g, u;
-        if (c->op == Q4_OP_IQ1S) {
+        if (row_once && q4_dec_rem_enabled()) {
+            const int16_t *ss = c->ssp ? c->ssp[base0] : NULL;
+            g = q4_dec_dot1(&gdr, q8, qd, bs, ss);
+            u = q4_dec_dot1(&udr, q8, qd, bs, ss);
+        } else if (c->op == Q4_OP_IQ1S) {
             g = q4_dot_iq1s_q8_row(c->w, goff, 2048u, q8, qd, bs);
             u = q4_dot_iq1s_q8_row(c->w, uoff, 2048u, q8, qd, bs);
         } else if (c->op == Q4_OP_IQ1M) {
@@ -3126,7 +3394,8 @@ static void q4_moe_down_row(void *vc, uint64_t r) {
     }
     for (; base0 < c->cnt; ++base0) {
         float v;
-        if (c->op == Q4_OP_IQ2XXS) v = q4_dot_iq2xxs_q8_row(c->w, roff, 512u, c->q8p[base0], c->qdp[base0], c->bsp[base0]);
+        if (row_once && q4_dec_rem_enabled()) v = q4_dec_dot1(&ddr, c->q8p[base0], c->qdp[base0], c->bsp[base0], NULL);
+        else if (c->op == Q4_OP_IQ2XXS) v = q4_dot_iq2xxs_q8_row(c->w, roff, 512u, c->q8p[base0], c->qdp[base0], c->bsp[base0]);
         else v = q4_dot_iq2xs_q8_row(c->w, roff, 512u, c->q8p[base0], c->qdp[base0], c->bsp[base0]);
         c->out[(uint64_t)c->tok[base0] * 2048u + r] += c->wl[base0] * v;
     }

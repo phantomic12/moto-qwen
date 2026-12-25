@@ -1,0 +1,9 @@
+turn,added,prompt_tokens,reused,new_tokens,reuse,lcp,prefill_s,decode_s,total_s,min_memavailable_mib,reply_tokens,reply_head
+1,user,107,0,107,no,0,13.58,5.62,19.27,13663,24,The user wants me to call the add tool with a=17 and b=25. I need to reply
+2,tool,314,130,184,yes,131,23.81,6.91,30.95,13643,24,The tool returned 44. The user asked me to reply with only the tool call, but the tool has already
+3,user,373,337,36,yes,338,5.77,7.03,13.04,13649,24,The user wants me to continue the task. The tool result was 44 (17 + 25).
+4,tool,580,396,184,yes,397,26.64,7.18,34.2,13647,24,The tool returned 46. The user asked me to continue the task with the earlier tool result and give the next
+5,user,639,603,36,yes,604,5.71,7.35,13.45,13651,24,The user wants me to continue the task. The tool result was 46. I need to give the next step
+6,tool,846,662,184,yes,663,27.18,7.61,35.28,13650,24,The tool returned 48. The user wants me to continue the task with the earlier tool result and give the next
+7,user,905,869,36,yes,870,5.85,7.65,14.02,13650,24,The user wants me to continue the task. The tool result was 48. I need to give the next step
+8,tool,1112,928,184,yes,929,28.34,8.53,37.51,13654,24,The tool returned 50. The user wants me to continue the task with the earlier tool result and give the next

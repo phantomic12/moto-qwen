@@ -1,0 +1,20 @@
+Step 33 256-token cooled pairs, host Fedora, bin step33_16k (sha 162dd9e6...)
+Each run: Q4_THREADS=8 Q4_ACCEL=off Q4_PREFILL_BATCH=1024 Q4_PROFILE=1
+Q4_PPL=1 Q4_KV=turbo4, 256 tokens, 60 s cool before each arm.
+All arms bit-exact: sum_nll=711.2224518943068 ppl=16.090237195827545.
+
+Pair 1: Q4_IQ2XS_VEC default off (tested on)
+off  IQ2XS down_ms=680.7 gmac_s=25.24 | IQ2XXS down 2107.5 32.61 | tot_ms=8836.4 29.16
+on   IQ2XS down_ms=714.0 gmac_s=24.06 | IQ2XXS down 2100.9 32.71 | tot_ms=8901.9 28.95
+Decision: default off (slower on host).
+
+Pair 2: Q4_DEC_REM default on (tested off vs on)
+off  IQ2XS down_ms=711.3 gmac_s=24.15 | IQ2XXS down 2102.7 32.68 | tot_ms=8908.7 28.93
+on   IQ2XS down_ms=623.3 gmac_s=27.56 | IQ2XXS down 1893.0 36.30 | tot_ms=8601.3 29.96
+Decision: default on. -88.0 ms (-12.4%) IQ2XS down, -209.7 ms IQ2XXS down,
+-307.4 ms MoE, prefill 37925.9 -> 37619.3 ms (-306.5 ms, -0.81%).
+
+Pair 3: Q4_ROW_PACK64 default off (tested on)
+off  IQ2XS down_ms=717.8 gmac_s=23.93 | IQ2XXS down 2108.4 32.59 | tot_ms=8935.8 28.84
+on   IQ2XS down_ms=720.3 gmac_s=23.85 | IQ2XXS down 2127.6 32.30 | tot_ms=8981.8 28.69
+Decision: default off (no gain; row decode is only 0.5% of cycles).

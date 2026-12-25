@@ -1,0 +1,50 @@
+Extracted from bench/step33_perf_ip.csv (simpleperf --sort vaddr_in_file,symbol --csv --percent-limit 0)
+total cycles 157258439415
+
+Hot instructions in q4_dec_dot4 IQ2_XS branch a47f0-a49b4:
+  0xa485c    529165682  0.336% all   9.95% branch
+  0xa4930    520591419  0.331% all   9.79% branch
+  0xa4918    405718666  0.258% all   7.63% branch
+  0xa4860    350644105  0.223% all   6.59% branch
+  0xa4940    297778265  0.189% all   5.60% branch
+  0xa492c    209172329  0.133% all   3.93% branch
+  0xa4948    199872487  0.127% all   3.76% branch
+  0xa48e8    170807052  0.109% all   3.21% branch
+  0xa4928    164317493  0.104% all   3.09% branch
+  0xa4880    156207361  0.099% all   2.94% branch
+  0xa4848    126057136  0.080% all   2.37% branch
+  0xa494c    105676224  0.067% all   1.99% branch
+
+Hot instructions in q4_row_decode IQ2_XS branch a29a4-a2b64:
+  0xa2a84    107716817  0.068% all
+  0xa2a90     62474205  0.040% all
+  0xa29f8     54817873  0.035% all
+  0xa2ab0     37615977  0.024% all
+  0xa2ab8     31968235  0.020% all
+  0xa2ae0     30421240  0.019% all
+  0xa29f4     28157532  0.018% all
+  0xa2b38     25225756  0.016% all
+
+Hot instructions in q4_dot_iq2xs_q8_row remainder a2090-a22b0:
+  0xa2278    192192917  0.122% all
+  0xa2274    126885373  0.081% all
+  0xa2190     73638331  0.047% all
+  0xa218c     60073644  0.038% all
+  0xa2164     58560948  0.037% all
+  0xa21f4     52932187  0.034% all
+  0xa2248     50616248  0.032% all
+  0xa21a0     49319648  0.031% all
+
+Hot instructions in q4_moe_down_row a0aec-a1884:
+  0xa16ec   3367700065  2.142% all
+  0xa16f0   2336323178  1.486% all
+  0xa15e0   1211042863  0.770% all
+  0xa16b8   1112939194  0.708% all
+  0xa170c    592810557  0.377% all
+  0xa1710    577742759  0.367% all
+  0xa1740    524259717  0.333% all
+  0xa1728    459646460  0.292% all
+  0xa172c    322713911  0.205% all
+  0xa1630    208935960  0.133% all
+  0xa1634    163607833  0.104% all
+  0xa16bc    128932515  0.082% all

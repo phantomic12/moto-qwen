@@ -1,0 +1,21 @@
+=== s33b_off Q4_DEC_REM=0 Q4_IQ1M_VEC=0 Q4_DEC_SUM16=0 Q4_IQ2XS_VEC=0 Q4_ROW_PACK64=0 ===
+RC_0
+ppl_result: count=256 sum_nll=711.2224518943068 nll_per_token=2.778212702712136 ppl=16.090237195827545
+prefill_phase: start=0 B=256 tot_ms=44971.812 emb_ms=2 ple_ms=410 hc_ms=5702 attn_recr_ms=12298 attn_full_ms=2741 ffn_ms=16760 head_ms=7049
+prefill_moe_types: IQ1S gate_ms=5400.6 gmac=103.1 gmac_s=19.09 | IQ1M gate_ms=2904.0 gmac=34.4 gmac_s=11.83 | IQ2XXS gate_ms=1939.9 gmac=34.4 gmac_s=17.71 down_ms=3657.7 gmac=68.7 gmac_s=18.79 | IQ2XS down_ms=1218.9 gmac=17.2 gmac_s=14.09 | tot_ms=15121.0 tot_gmac=257.7 tot_gmac_s=17.04
+=== s33b_sum Q4_DEC_REM=0 Q4_IQ1M_VEC=0 Q4_DEC_SUM16=1 Q4_IQ2XS_VEC=0 Q4_ROW_PACK64=0 ===
+RC_0
+ppl_result: count=256 sum_nll=711.2224518943068 nll_per_token=2.778212702712136 ppl=16.090237195827545
+prefill_phase: start=0 B=256 tot_ms=42485.837 emb_ms=1 ple_ms=421 hc_ms=5719 attn_recr_ms=12263 attn_full_ms=2749 ffn_ms=14259 head_ms=7062
+prefill_moe_types: IQ1S gate_ms=4125.7 gmac=103.1 gmac_s=24.98 | IQ1M gate_ms=2677.8 gmac=34.4 gmac_s=12.83 | IQ2XXS gate_ms=1580.1 gmac=34.4 gmac_s=21.75 down_ms=3191.8 gmac=68.7 gmac_s=21.53 | IQ2XS down_ms=1048.4 gmac=17.2 gmac_s=16.39 | tot_ms=12623.8 tot_gmac=257.7 tot_gmac_s=20.41
+=== s33b_rem Q4_DEC_REM=1 Q4_IQ1M_VEC=0 Q4_DEC_SUM16=1 Q4_IQ2XS_VEC=0 Q4_ROW_PACK64=0 ===
+RC_0
+ppl_result: count=256 sum_nll=711.2224518943068 nll_per_token=2.778212702712136 ppl=16.090237195827545
+prefill_phase: start=0 B=256 tot_ms=41320.765 emb_ms=2 ple_ms=404 hc_ms=5631 attn_recr_ms=12118 attn_full_ms=2720 ffn_ms=13379 head_ms=7057
+prefill_moe_types: IQ1S gate_ms=3834.1 gmac=103.1 gmac_s=26.89 | IQ1M gate_ms=2482.0 gmac=34.4 gmac_s=13.84 | IQ2XXS gate_ms=1447.4 gmac=34.4 gmac_s=23.74 down_ms=3056.0 gmac=68.7 gmac_s=22.49 | IQ2XS down_ms=953.3 gmac=17.2 gmac_s=18.02 | tot_ms=11772.8 tot_gmac=257.7 tot_gmac_s=21.89
+=== s33b_iq1m Q4_DEC_REM=1 Q4_IQ1M_VEC=1 Q4_DEC_SUM16=1 Q4_IQ2XS_VEC=0 Q4_ROW_PACK64=0 ===
+RC_0
+ppl_result: count=256 sum_nll=711.2224518943068 nll_per_token=2.778212702712136 ppl=16.090237195827545
+prefill_phase: start=0 B=256 tot_ms=40287.125 emb_ms=2 ple_ms=406 hc_ms=5590 attn_recr_ms=12016 attn_full_ms=2709 ffn_ms=12502 head_ms=7053
+prefill_moe_types: IQ1S gate_ms=3818.8 gmac=103.1 gmac_s=26.99 | IQ1M gate_ms=1669.5 gmac=34.4 gmac_s=20.58 | IQ2XXS gate_ms=1410.8 gmac=34.4 gmac_s=24.35 down_ms=3070.1 gmac=68.7 gmac_s=22.38 | IQ2XS down_ms=932.1 gmac=17.2 gmac_s=18.43 | tot_ms=10901.3 tot_gmac=257.7 tot_gmac_s=23.64
+PAIRS33B_DONE

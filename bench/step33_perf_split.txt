@@ -1,0 +1,79 @@
+Step 33 simpleperf split of IQ2_XS down (existing phone binary, no new phone binary)
+===============================================================================
+Target binary: /data/local/tmp/qwen4chat/bin/qwen4_stack_16k
+sha256 376f74a78e44597c38e86aa5c2fcd49d034e5e162be17eaed561617b6a30d0ae
+(built 2026-12-25 03:00; same MoE IQ2_XS down code as current default)
+Phone: ZY22JH55BV, server started with LLAMA_CTX=16384 Q4_KV=q8_0
+Q4_ACCEL=gpu Q4_PREFILL_BATCH=1024, CPU MoE path.
+Profile: simpleperf record -p <pid> -e cpu-cycles:u -f 5000 --duration 75
+Prompt: 499 tokens of step29_ppl_text_4k.txt, fresh server state.
+Prefill 62.85 s; 362,910 samples; 157,409,415,877 cycles; 0 lost.
+
+Symbols are not present in the stripped phone binary; instruction addresses were
+mapped through .eh_frame FDE ranges and the disassembly was matched to the C
+source (q4_dec_dot4, q4_row_decode, q4_moe_down_row, q4_dot_iq2xs_q8_row).
+Artifacts: bench/step33_perf_ip.csv (vaddr_in_file sample counts),
+bench/step33_perf_extract.txt (top instructions and FDE ranges).
+
+Cycle shares in the 499-token prefill (cycles, % of all samples)
+Function                     cycles           all %    note
+q4_dec_dot4 (all 4 types)    65,601,474,180   41.68%   IQ1S 15.96, IQ1M 8.92,
+                                                       IQ2XXS 13.29, IQ2XS 3.38
+  IQ2S branch a47f0-a49b4     5,317,279,191    3.38%   q4_dec_dot4 IQ2_XS 4-token
+q4_row_decode (all types)     9,399,726,186    5.98%
+  IQ2XS branch a29a4-a2b64      790,472,602    0.50%   row decode IQ2_XS
+q4_dot_iq2xs_q8_row           1,475,437,240    0.94%   1-3 token remainder rows
+q4_moe_down_row (both types) 11,950,763,024    7.60%
+  output scatter a16b0-a1748  9,731,184,818    6.19%   out[tok*2048+r] += wl*v
+  (IQ2_XS share of down_row ~21.1%, from dot-branch call ratio)
+
+Estimated IQ2_XS down total = dot4 5.317B + row_decode 0.790B +
+remainder kernel 1.475B + 0.211 * down_row 11.951B = 10.101B cycles
+(6.42% of all cycles in this 499-token prefill).
+
+Hand split of IQ2_XS down (share of estimated IQ2_XS down cycles)
+Part                                                    cycles     share
+q4_dec_dot4 accumulation (scvtf/fmov/fmul/fmadd/fadd)  2.445B     24.2%
+q4_dec_dot4 dot (sdot/addv/vzero/vector loads)         1.820B     18.0%
+q4_dec_dot4 loop/address/control                       0.625B      6.2%
+q4_dec_dot4 scale loads (p0,p1,qda)                    0.342B      3.4%
+q4_dec_dot4 other                                      0.086B      0.8%
+q4_row_decode decode/byte loads/grid/store             0.409B      4.1%
+q4_row_decode loop/address/control                     0.212B      2.1%
+q4_row_decode scale math (ucvtf/fadd/fmul/fcvt)        0.162B      1.6%
+q4_dot_iq2xs_q8_row remainder (raw row decode+dot)     1.475B     14.6%
+down_row output scatter (shared, IQ2_XS share)         2.052B     20.3%
+down_row other shared (loop/call/remainder, share)     0.471B      4.7%
+  (rounded; sums to 100%)
+
+Dominant instruction sequence (IQ2_XS branch, disassembly):
+For each ib (32 weights) the compiler emits 8 sdot, 8 horizontal addv,
+8 vector zero inits, 8 fmov to GPR, 8 scalar scvtf int32->double, then
+scalar double fmul/fmadd/fadd:
+  a463c: ...
+  a4878: sdot v2.4s, v3.16b, v17.16b
+  a4890: sdot v18.4s, v3.16b, v20.16b
+  ...
+  a48a4: addv s2, v2.4s
+  a48c0: addv s1, v18.4s
+  a48d0: fmov w4, s2
+  a48e8: scvtf d1, w4          <- 170.8M cycles sampled
+  a4918: scvtf d2, w5          <- 405.7M cycles sampled
+  a4930: scvtf d18, w4         <- 520.6M cycles sampled
+  a4934: fmadd d1, d19, d16, d1
+  a4940: fmadd d0, d19, d18, d0 <- 297.8M cycles sampled
+  (sdot add up to 285.9M cycles, addv 254.6M; scvtf total 1.211B,
+   double fmul/fmadd/fadd total ~1.0B, vector zero init 0.563B)
+The hottest single instruction in q4_moe_down_row is the shared output
+accumulation fmadd s0, s0, s2, s1 at a16ec (3.368B cycles, 2.14% of all
+samples), stalled on the random output-line load ldr s1, [x10, x11].
+
+Notes:
+- Per-token double scale accumulation (scvtf + double FMA) is the largest
+  IQ2_XS down component. It is required for the current bit-exact path.
+- Row decode weight byte loads are 0.50% of all samples for IQ2_XS; the
+  1-3 token remainder path re-decodes raw blocks and costs 0.94% (14.6% of
+  IQ2_XS down) because q4_moe_down_row does not reuse the decoded row there.
+- q4_dec_dot4 loop bounds and scale loads are small (6.2% + 3.4%).
+- The decoded row is already written in dot order: one 32-byte contiguous
+  vector per ib, loaded once per ib and reused across the 4 tokens.

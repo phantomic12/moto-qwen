@@ -940,3 +940,65 @@ Per-type rates off -> on, GMAC/s: IQ1_S gate 21.95 -> 21.76; IQ1_M gate 14.42 ->
 4k PPL final (default on, `bench/step32_ppl4k_final.log`): count 4000, sum_nll 7939.057105, PPL **7.277332**, +0.499% vs llama 7.241213, PASS under the 7.386037 limit; exactly matches Step 31. Wall 13:50.20, RSS 9,896,688 kB.
 
 MoE phase now costs **51.14 s** per 1,024-token host chunk (routed gate/down 49.35 s, hquant 0.43 s, route 1.34 s); session did not get faster. Phone gain is unmeasured (no phone binaries).
+## Step 33: IQ2_XS down and IQ1_M gate (host-only) (2026-12-25)
+
+No phone binaries were built or deployed, no NPU work, no KV changes, and no changes to the llama.cpp pager path or boot script. ARM code was syntax-checked only (NDK r29 clang, `--target=aarch64-linux-android28 -O3 -march=armv8.2-a+dotprod -c`, passed); phone rates for the new code are unmeasured.
+
+### Simpleperf split of IQ2_XS down (existing phone binary)
+
+Profile target: existing `/data/local/tmp/qwen4chat/bin/qwen4_stack_16k`, sha256 `376f74a7...` (built before Step 33; same MoE IQ2_XS down path). Phone serial `ZY22JH55BV`, server `LLAMA_CTX=16384 Q4_KV=q8_0 Q4_ACCEL=gpu Q4_PREFILL_BATCH=1024`, CPU MoE. `simpleperf record -p <pid> -e cpu-cycles:u -f 5000 --duration 75` on a fresh server with a 499-token prompt: 362,910 samples, 157,409,415,877 cycles, 0 lost, prefill 62.85 s. Stripped binary addresses were mapped through `.eh_frame` FDE ranges and matched to the C source (`bench/step33_perf_ip.csv`, `bench/step33_perf_extract.txt`, `bench/step33_perf_split.txt`).
+
+All-sample cycle shares (499-token prefill): `q4_dec_dot4` all types 41.68% (IQ1_S 15.96, IQ1_M 8.92, IQ2_XXS 13.29, IQ2_XS 3.38); `q4_row_decode` IQ2_XS 0.50%; `q4_dot_iq2xs_q8_row` remainder 0.94%; `q4_moe_down_row` 7.60% (output scatter 6.19%; IQ2_XS share of shared down code about 21.1% from the dot-branch call ratio). Estimated IQ2_XS down total = 5.317B + 0.790B + 1.475B + 0.211 * 11.951B = 10.101B cycles = **6.42% of all cycles**.
+
+Hand split of that IQ2_XS down total:
+
+| Part | Cycles | Share |
+|---|---:|---:|
+| `q4_dec_dot4` accumulation (fmov/scvtf/double fmul/fmadd/fadd) | 2.445B | 24.2% |
+| `q4_dec_dot4` dot (sdot/addv/vector zero/vector loads) | 1.820B | 18.0% |
+| `q4_dec_dot4` loop/address/control | 0.625B | 6.2% |
+| `q4_dec_dot4` scale loads (p0, p1, qda) | 0.342B | 3.4% |
+| `q4_dec_dot4` other | 0.086B | 0.8% |
+| `q4_row_decode` decode/byte loads/grid/store | 0.409B | 4.1% |
+| `q4_row_decode` loop/address/control | 0.212B | 2.1% |
+| `q4_row_decode` scale math | 0.162B | 1.6% |
+| `q4_dot_iq2xs_q8_row` 1-3 token remainder (raw row decode+dot) | 1.475B | 14.6% |
+| `down_row` output scatter `out[tok*2048+r] += wl*v` (IQ2_XS share) | 2.052B | 20.3% |
+| `down_row` other shared (IQ2_XS share) | 0.471B | 4.7% |
+
+Dominant sequence: for every `ib` (32 weights) the compiler emits 8 `sdot`, 8 horizontal `addv`, 8 vector zero inits, then per token `fmov w, s` -> `scvtf d, w` -> scalar double `fmul`/`fmadd`/`fadd`. In the IQ2_XS branch, accumulation is 46.0% of the branch and dot is 34.2%; hot instructions: `fmov/scvtf` pairs (`scvtf d18,w4` 520.6M cycles, `scvtf d2,w5` 405.7M, `scvtf d1,w4` 170.8M), vector zero init `movi v18.4s` 350.6M, `fmadd d0` 297.8M; the `ldp` at `a485c` is 529.2M (9.95% of the branch). The single hottest instruction in shared `q4_moe_down_row` is the output FMA `fmadd s0, s0, s2, s1` at `a16ec` (3.368B cycles, 2.14% of all samples), stalled on the random output-line `ldr s1` at `a16f0` (2.336B). The decoded row is already in dot order: one contiguous 32-byte vector per `ib`, loaded once and shared by 4 tokens. Disassembly shows no per-row bounds or alignment check inside the dot4 inner loop; `p0/p1` are loaded once per `ib` and `qda` once per block. So the remaining large costs are the double accumulation chain, the 1-3 token remainder that re-decodes the raw row, and the shared output scatter.
+
+### Changes, one per cooled measurement (256-token PPL, host x86_64, 8 threads)
+
+All arms are bit-exact: count 256, `sum_nll=711.2224518943068`, `ppl=16.090237195827545` (`bench/step33_pairs256_raw.txt`, `bench/step33_pairs256.out`, `bench/step33b_pairs256.out`).
+
+| Change | Flag | Result (off -> on) | Decision |
+|---|---|---|---|
+| 16-byte AVX2 dot in `q4_dec_sum16/32` (NEON already used 16-byte `vdotq_s32`) | none (kept unconditional) | 256 pair with all other flags 0: MoE 15.121 -> 12.624 s; routed GMAC/s 17.04 -> 20.41; prefill 44.972 -> 42.486 s | Keep. Bit-exact. |
+| Reuse decoded row for 1-3 token remainder, down (IQ2_XS, IQ2_XXS); same pattern then extended to gate (IQ1_S, IQ1_M, IQ2_XXS) | `Q4_DEC_REM` default on | down: IQ2_XS 711.3 -> 623.3 ms, 24.15 -> 27.56 GMAC/s (-12.4% time); IQ2_XXS down 2102.7 -> 1893.0 ms; MoE 8908.7 -> 8601.3 ms; prefill 37925.9 -> 37619.3 ms. Gate extension (probe with AVX2 sum16 on): IQ1_S gate 4125.7 -> 3834.1 ms, IQ1_M gate 2677.8 -> 2482.0 ms, IQ2_XS down 1048.4 -> 953.3 ms, IQ2_XXS down 3191.8 -> 3056.0 ms, MoE 12623.8 -> 11772.8 ms | Keep default on. |
+| Vector double accumulation, IQ2_XS 4-token branch | `Q4_IQ2XS_VEC` default off | 680.7 -> 714.0 ms; 25.24 -> 24.06 GMAC/s | Default off (slower on host). Bit-exact. |
+| 64-bit load of 8 `qv` bytes per `ib` in IQ2_XS row decode (block layout is already dot order) | `Q4_ROW_PACK64` default off | 717.8 -> 720.3 ms; 23.93 -> 23.85 GMAC/s | Default off (no gain; row decode is 0.50% of phone cycles). Bit-exact. |
+| Vector double accumulation, IQ1_M branch (4-token AVX2 / pair NEON) | `Q4_IQ1M_VEC` default on | IQ1_M gate 2482.0 -> 1669.5 ms, 13.84 -> 20.58 GMAC/s (-32.7% time); MoE 11772.8 -> 10901.3 ms; prefill 41320.8 -> 40287.1 ms | Keep default on. Bit-exact. |
+
+Bounds/alignment fixups and hoisting scale/bias were inspected in disassembly and left alone: the inner loop has no bounds check, and scale loads are already once per `ib`/block (3.4% of IQ2_XS down). Repacking the decoded block layout is unnecessary because row decode already writes dot order; only the `qv` 64-bit load variant was tested.
+
+### Final cooled pair, 1,024-token chunk and 8-turn session
+
+Host binary `step33_final_16k`, sha256 `813a48da...`; final defaults: `Q4_DEC_REM=1`, `Q4_IQ1M_VEC=1`, `Q4_IQ2XS_VEC=0`, `Q4_ROW_PACK64=0`; AVX2 16-byte `q4_dec_sum16/32` unconditional. 90 s idle before each arm. Both 1,024 runs are bit-exact: count 1024, `sum_nll=2278.28734490142`, `ppl=9.252464840355097` (`bench/s33_1024_off.log`, `bench/s33_1024_on.log`).
+
+| Metric (1,024 tokens) | defaults off (`DEC_REM=0 IQ1M_VEC=0`) | final on | Delta |
+|---|---:|---:|---:|
+| Prefill total | 164.263 s | **160.512 s** | -3.751 s (-2.28%) |
+| MoE phase total | 34.240 s | **31.760 s** | -2.480 s (-7.24%) |
+| IQ1_S gate | 12,640.0 ms (32.62 GMAC/s) | 12,203.8 ms (33.79) | -3.45% |
+| IQ1_M gate | 7,817.6 ms (17.58) | **6,399.0 ms (21.48)** | -18.15% |
+| IQ2_XXS gate | 3,480.2 ms (39.49) | 3,287.1 ms (41.81) | -5.55% |
+| IQ2_XXS down | 7,651.9 ms (35.92) | 7,371.3 ms (37.29) | -3.67% |
+| IQ2_XS down | 2,650.6 ms (25.93) | **2,498.9 ms (27.50)** | -5.72% |
+| RSS max | 8,792,608 kB | 8,792,520 kB | same |
+
+8-turn host SERVE session pair (`bench/s33_sess_old.log` flags off, `bench/s33_sess_new.log` final defaults; same harness/turns as Step 32, turbo4, 8 threads, 90 s cool between runs): elapsed **207.81 -> 197.72 s (-10.09 s, -4.86%)**, prefill **147.36 -> 136.88 s (-10.48 s, -7.11%)**, decode 57.55 -> 57.88 s (+0.33 s, noise), min MemAvailable 13,682 -> 13,643 MiB; all turns reused prefixes. Against Step 32 final (215.37 s elapsed, 155.28 s prefill, 57.19 s decode), the final Step 33 defaults are -17.65 s elapsed (-8.2%) and -18.40 s prefill (-11.9%); decode is unchanged within noise.
+
+4k PPL final (`bench/s33_ppl4k.log`, default on): count 4000, sum_nll **7939.057105**, PPL **7.277332**, +0.499% vs llama 7.241213, PASS under the 7.386037 limit; exactly matches Step 32. Wall 12:30.65, RSS 9,943,980 kB.
+
+Phone rate for the new code is not measured (no phone binaries were made). The existing phone binary baseline profile shows 29.6 GMAC/s for IQ2_XS down (Step 26); the host 1,024-token rate is now **27.50 GMAC/s** for IQ2_XS down and **21.48 GMAC/s** for IQ1_M gate (Step 32 host values were 20.01 and 14.42). The host rates improved partly from the AVX2 16-byte dot, which the phone NEON path already had; the decoded-row remainder reuse and IQ1_M double accumulation vectorization also apply to the NEON path, but their phone speedup is unmeasured.
