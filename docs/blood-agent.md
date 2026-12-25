@@ -1025,3 +1025,64 @@ The extra early drop at step 9 was partly a **bug** in our turbo4 rotation conve
 - `LLAMA_CTX > 32768`: `Q4_KV=turbo4` (8,080 B/token; 505 MiB at 64k, 1,010 MiB at 128k; saves 175 MiB at 64k and 350 MiB at 128k vs q8_0). At 64k q8_0 would be 680 MiB, so the switch to turbo4 happens at the 32k boundary. Explicit `Q4_KV` override still works; `q4_0` remains available (720 MiB at 128k).
 
 Next largest cost: routed MoE remains dominant (~51 s per 1,024-token host prefill chunk); K q8_0 is 680 of 1,010 MiB at 128k in turbo4 KV. The short-context match risk is now handled by the 32k rule, not by changing turbo4.
+
+## Step 32: CPU MoE expert-major grouping check (host-only) (2026-12-25)
+
+No phone binaries, no NPU work, no KV changes, no pager or boot-script changes. Host builds and host runs only; PPL gate limit stays llama.cpp 7.241213 x 1.02 = 7.386037.
+
+### 1. Route instrumentation: grouping is already in the tree
+
+Expert-major grouping is already implemented in the current path: commit `b9befbe` builds `(token, expert, weight)` pairs for the whole prefill chunk, sorts them by expert with `eoff`, and computes each selected expert's gate/up and down rows once for all its tokens; commit `90ce5d7` (Step 26) decodes each expert row once per prefill batch and reuses it across the token groups. I added an opt-in per-layer counter (`Q4_MOE_ROUTE_STATS=1`) in `q4_prefill_moe_layer` and ran the first 1,024-token host chunk (`bench/step32_route.log`).
+
+| Quantity | Result |
+|---|---:|
+| Layers | 40 |
+| Tokens B | 1,024 |
+| Routed pairs per layer | 8,192 |
+| Routed pairs total | 327,680 |
+| Distinct experts per layer, mean | 202.4 |
+| Distinct experts per layer, min / max | 161 / 238 |
+| Distinct expert-layer hits total | 8,096 |
+| Average tokens per hit expert, overall | **40.47** |
+| Average tokens per hit expert, per-layer range | 34.42 to 50.88 |
+
+The average is far above the 1.2 break-even, so grouping is worthwhile; it is already default on. Independent top-8 reads are 231,211,008 B/token (about 236.8 GB for 1,024 tokens); grouped reads are 5,841,289,216 B (5.84 GB), a 40.5x reduction, matching the 40.47 tokens/hit. Scratch per layer for the pair list at most 1,024 x 8 pairs: `ids_all` 16,384 B, `wn_all` 32,768 B, `etok` 16,384 B, `ew` 32,768 B = 98,304 B (96 KiB); with the existing q8 activation buffers (`q8all` 2,097,152 B, `qdall` 32,768 B, `bsall` 262,144 B, `eoff` 2,056 B) the layer scratch is 2,492,424 B (2.38 MiB). No new grouping allocation was added; cooled 1,024-token PPL RSS is 8,866,852 kB (off) and 8,866,644 kB (on), effectively identical, and the 8-turn session minimum MemAvailable is 13,644-13,647 MiB.
+
+### 2. Tested change: decoded-row dot8 (rejected, flag default off)
+
+Because the average group is 40 tokens, I tested widening the decoded-row groups from 4 to 8 tokens (`q4_dec_dot8`, env `Q4_MOE_DEC_DOT8`, default off). It is bit-exact (`bench/step32_dec8_r1.log`: PPL 1,024 sum_nll 2278.28734490142, exactly the baseline value), but a single base-vs-dec8 run showed MoE 54,506.5 ms -> 54,753.0 ms (+246.5 ms, no win): IQ1M gate improved 9,845.4 -> 9,470.1 ms (13.96 -> 14.51 GMAC/s) while IQ1S gate worsened 19,313.7 -> 19,581.2 ms and IQ2_XS down worsened 3,393.0 -> 3,441.3 ms (20.25 -> 19.97 GMAC/s). Total MoE did not win, so the flag stays default off.
+
+### 3. Kept change: parallel hidden quantize per expert (default on, `Q4_MOE_HQ_PAR=0` disables)
+
+The hidden `silu(gate)*up` + q8_K quantize loop was serial on the main thread after gate/up and before down. It is now `q4_moe_hquant_row` dispatched through the existing dynamic row pool (`Q4_MOE_HQ_PAR`, default on, `0` disables), with the same per-token arithmetic order. It is bit-exact: both cooled runs report PPL 1,024 sum_nll 2278.28734490142 and ppl 9.252464840355097. Cooled pair on the same final binary (`bench/step32_cool_off.log` / `bench/step32_cool_on.log`, 90 s idle before each):
+
+| Metric (1,024-token chunk) | HQ_PAR=0 | HQ_PAR=1 | Delta |
+|---|---:|---:|---:|
+| Prefill total | 178.922 s | 178.504 s | -0.418 s (-0.23%) |
+| MoE phase | 52.343 s | **51.144 s** | **-1.199 s (-2.29%)** |
+| Hidden quantize | 1,979.5 ms | 427.9 ms | -1,551.6 ms |
+| Gate/up | 34,016.1 ms | 34,275.9 ms | +259.8 ms (noise) |
+| Down | 14,974.6 ms | 15,069.7 ms | +95.1 ms (noise) |
+| Routed type total (gate+down) | 48,991.4 ms | 49,346.3 ms | +354.9 ms |
+| Routed GMAC/s (gate+down) | 21.04 | 20.89 | roughly unchanged |
+| Wall time | 3:01.23 | 3:00.80 | -0.43 s |
+| RSS | 8,866,852 kB | 8,866,644 kB | unchanged |
+
+Per-type rates, off -> on, GMAC/s: IQ1_S gate 21.95 -> 21.76; IQ1_M gate 14.42 -> 14.28; IQ2_XXS gate 24.09 -> 24.10; IQ2_XXS down 23.82 -> 23.61; IQ2_XS down 20.01 -> 20.05. Per-type dot rates are essentially unchanged; the gain is the 1.55 s serial hquant moving off the critical path, so MoE drops 1.20 s per 1,024-token host chunk. The gain on the phone is not measured this turn (no phone binary).
+
+### 4. 8-turn host session pair
+
+Direct Blood SERVE stdio harness `bench/step32_host_session.py` ran the same 8 turns, 24 max reply tokens, 8 threads, turbo4 KV as the HTTP session (new tokens 107, 184, 36, 184, 36, 184, 36, 184; prefix reuse worked on every turn, lcp 131 -> 929). The same final binary was run off then on; the first off run had a cold page-cache turn 1 (prefill 25.62 s vs 14.98-15.27 s warm), so use the warm on vs off2 pair:
+
+| Warm 8-turn session | HQ_PAR=0 (`sess_off2`) | HQ_PAR=1 (`sess_on`) | Delta |
+|---|---:|---:|---:|
+| Elapsed | 214.66 s | 215.37 s | +0.71 s (+0.33%) |
+| Prefill | 154.42 s | 155.28 s | +0.86 s |
+| Decode | 57.31 s | 57.19 s | -0.12 s |
+| Min MemAvailable | 13,644 MiB | 13,647 MiB | same |
+
+Session turns are small (new tokens 36-184), so most expert groups have fewer than 16 tokens and the parallel hquant dispatch does not trigger. The 8-turn session did not get measurably faster in this pair (+0.71 s is noise); the win is on full 1,024-token prefill chunks. Logs: `bench/step32_sess_off2.*`, `bench/step32_sess_on.*`; the cold first off run is `bench/step32_sess_off.*`.
+
+4k PPL final (default on, `bench/step32_ppl4k_final.log`): count 4000, sum_nll 7939.057105, PPL **7.277332**, +0.499% vs llama 7.241213, PASS under the 7.386037 limit; exactly matches Step 31 (7.277331744). Wall 13:50.20, RSS 9,896,688 kB.
+
+Verdict: tokens per hit expert **40.47**; grouping is worth it and was already implemented and default on since `b9befbe`/Step 26, so no duplicate grouping path was added. Decoded dot8 is rejected. Parallel hquant is kept default on (flag `Q4_MOE_HQ_PAR=0` disables): MoE phase now **51.14 s** per 1,024-token host chunk (from 52.34 s), prefill 178.50 s, bit-exact. The 8-turn session did not get faster (215.37 s vs 214.66 s, within noise).

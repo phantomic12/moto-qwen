@@ -914,3 +914,29 @@ Unit test (`bench/step31_unit_test.log`): random V rel_l2 0.082272 max_abs 0.161
 Logs: `bench/step31_long_turbo4_final.*` (prefill 754.928 s, wall 13:39.98, RSS 9,855,356 kB), `bench/step31_ppl4k_turbo4_final.*` (sum_nll 7939.057105, count 4000, wall 14:48.81, RSS 9,666,440 kB). Single host runs, not cooled speed pairs; no speed claim.
 
 Verdict: the step-9 drop was partly a rotation-convention bug (fixed by matching fork), and the remaining 15 vs 18 short-match gap is inherent to lossy 4-bit V on near ties. `tools/qwen4-chat/start.sh` now defaults `LLAMA_CTX <= 32768` to `Q4_KV=q8_0` (170/340 MiB at 16k/32k, q8_0 short-match baseline) and `> 32768` to `Q4_KV=turbo4` (505/1,010 MiB at 64k/128k; saves 175/350 MiB vs q8_0). Explicit `Q4_KV` override and `q4_0` (720 MiB at 128k) remain available. Threshold 32k: q8_0 memory is small through 32k; at 64k q8_0 would be 680 MiB, so turbo4 takes over at 505 MiB.
+
+## Step 32: CPU MoE grouping check and parallel hidden quantize (host-only) (2026-12-25)
+
+Expert-major grouping is already in the tree (`b9befbe`, with row decode once from Step 26). The new opt-in `Q4_MOE_ROUTE_STATS=1` count on a 1,024-token host chunk (`bench/step32_route.log`): 40 layers, 8,192 routed pairs per layer (327,680 total), distinct experts per layer mean **202.4** (min 161, max 238; 8,096 total expert-layer hits), average **40.47 tokens per hit expert** (per-layer 34.42 to 50.88). Independent top-8 reads are 231,211,008 B/token (~236.8 GB per 1,024 tokens); grouped reads are 5.84 GB (40.5x less). Grouping pair scratch is at most 8,192 pairs per layer: pair arrays 98,304 B (96 KiB); with existing activation buffers 2.38 MiB per layer. No new grouping memory was added; RSS 8,866,852 kB off vs 8,866,644 kB on.
+
+Rejected: decoded-row dot8 (`q4_dec_dot8`, `Q4_MOE_DEC_DOT8`, default off). Bit-exact (PPL 1,024 sum_nll 2278.28734490142) but no MoE win: 54,506.5 -> 54,753.0 ms; IQ1_M gate improved 9,845.4 -> 9,470.1 ms (13.96 -> 14.51 GMAC/s) while IQ1_S gate and IQ2_XS down worsened (`bench/step32_dec8_r1.log`).
+
+Kept default on: parallel hidden `silu(gate)*up` + q8_K quantize per expert (`Q4_MOE_HQ_PAR=0` disables), using the existing dynamic row pool with the same per-token arithmetic order. Cooled pair on final binary (`bench/step32_cool_off.log` / `bench/step32_cool_on.log`, 90 s idle each):
+
+| Metric (1,024-token chunk) | HQ_PAR=0 | HQ_PAR=1 | Delta |
+|---|---:|---:|---:|
+| Prefill total | 178.922 s | 178.504 s | -0.418 s (-0.23%) |
+| MoE phase | 52.343 s | **51.144 s** | **-1.199 s (-2.29%)** |
+| Hidden quantize | 1,979.5 ms | 427.9 ms | -1,551.6 ms |
+| Gate/up | 34,016.1 ms | 34,275.9 ms | +259.8 ms |
+| Down | 14,974.6 ms | 15,069.7 ms | +95.1 ms |
+| Routed type total | 48,991.4 ms | 49,346.3 ms | +354.9 ms |
+| Routed GMAC/s | 21.04 | 20.89 | same |
+
+Per-type rates off -> on, GMAC/s: IQ1_S gate 21.95 -> 21.76; IQ1_M gate 14.42 -> 14.28; IQ2_XXS gate 24.09 -> 24.10; IQ2_XXS down 23.82 -> 23.61; IQ2_XS down 20.01 -> 20.05. Both runs are bit-exact: PPL 1,024 sum_nll 2278.28734490142, ppl 9.252464840355097.
+
+8-turn host SERVE session pair (`bench/step32_host_session.py`, same 8 turns/24 max tokens as the HTTP session, turbo4, 8 threads; warm pair `sess_on` vs `sess_off2`): elapsed 215.37 vs 214.66 s (+0.71 s, noise), prefill 155.28 vs 154.42 s, decode 57.19 vs 57.31 s, min MemAvailable 13,647 vs 13,644 MiB; all turns reused prefixes. Session turns have only 36-184 new tokens, so most expert groups are below the 16-token parallel threshold; the session did not get faster. Logs `bench/step32_sess_off2.*`, `bench/step32_sess_on.*` (`sess_off` is the cold-cache first run).
+
+4k PPL final (default on, `bench/step32_ppl4k_final.log`): count 4000, sum_nll 7939.057105, PPL **7.277332**, +0.499% vs llama 7.241213, PASS under the 7.386037 limit; exactly matches Step 31. Wall 13:50.20, RSS 9,896,688 kB.
+
+MoE phase now costs **51.14 s** per 1,024-token host chunk (routed gate/down 49.35 s, hquant 0.43 s, route 1.34 s); session did not get faster. Phone gain is unmeasured (no phone binaries).
