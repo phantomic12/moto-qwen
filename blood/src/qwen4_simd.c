@@ -2989,6 +2989,10 @@ extern int q4_gpu_moe_groups(const uint8_t *w, size_t wlen,
     const int8_t *q8all, const float *qdall, const int16_t *bsall,
     const uint16_t *etok, const float *ew, const uint64_t *eoff,
     uint64_t B, uint64_t threshold, float *out);
+extern int q4_accel_moe_enabled_for_layer(uint64_t il, uint64_t B);
+extern int q4_accel_moe_hot_index(uint64_t e);
+extern int q4_accel_moe_hot_count(void);
+extern int q4_accel_moe_gate_up(const float *x, uint64_t B, float *out);
 
 static uint64_t g_moe_stat_new = 0;
 static uint64_t g_moe_stat_experts = 0;
@@ -3205,6 +3209,37 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
         elist[ng++] = e;
         layer_bytes += 2u * gate_stride + down_stride;
     }
+    // Diagnostic dump of real layer input and top-8 routing for offline tests.
+    {
+        const char *dp = getenv("Q4_MOE_DUMP_PREFIX");
+        const char *dl = getenv("Q4_MOE_DUMP_LAYER");
+        if (dp && *dp && dl && *dl && (uint64_t)atoi(dl) == il) {
+            char path[768];
+            snprintf(path, sizeof(path), "%s.x", dp);
+            FILE *df = fopen(path, "wb");
+            if (df) { fwrite(x, sizeof(float), (size_t)(B * 2048u), df); fclose(df); }
+            snprintf(path, sizeof(path), "%s.ids", dp);
+            df = fopen(path, "wb");
+            if (df) { fwrite(ids_all, sizeof(uint16_t), (size_t)(B * 8u), df); fclose(df); }
+            snprintf(path, sizeof(path), "%s.w", dp);
+            df = fopen(path, "wb");
+            if (df) { fwrite(wn_all, sizeof(float), (size_t)(B * 8u), df); fclose(df); }
+            fprintf(stderr, "moe_dump: layer=%llu B=%llu prefix=%s\n", (unsigned long long)il, (unsigned long long)B, dp);
+        }
+    }
+    uint64_t t_layer_log0 = q4_now_ns();
+    int moe_npu_on = q4_accel_moe_enabled_for_layer(il, B);
+    float *moe_npu = NULL;
+    int moe_K = 0;
+    if (moe_npu_on) {
+        moe_K = q4_accel_moe_hot_count();
+        size_t need = (size_t)B * (size_t)(moe_K > 0 ? moe_K : 1) * 1024u;
+        moe_npu = (float *)calloc(need, sizeof(float));
+        if (!moe_npu || moe_K <= 0 || q4_accel_moe_gate_up(x, B, moe_npu) != 0) {
+            fprintf(stderr, "moe_npu: unavailable or failed; CPU fallback for layer=%llu\n", (unsigned long long)il);
+            free(moe_npu); moe_npu = NULL; moe_npu_on = 0;
+        }
+    }
     uint64_t t_group_end = q4_now_ns();
     g_moe_group_ns += t_group_end - t_quant_end;
     int pref_on = 0;
@@ -3264,6 +3299,7 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
         }
         uint64_t t_g1 = q4_now_ns();
         g_moe_gather_ns += t_g1 - t_g0;
+        int hotj = moe_npu_on ? q4_accel_moe_hot_index(e) : -1;
         Q4MoeGateCtx gc;
         gc.op = gate_op; gc.w = wuse;
         gc.gate_base = gb;
@@ -3274,11 +3310,21 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
         uint64_t t_pg0 = q4_now_ns();
         uint64_t t_sg0 = q4_pool_spin_ns();
         uint64_t t_bg0 = q4_pool_barriers();
-        q4_parallel_rows_min_dyn(q4_moe_gate_row, &gc, 512u, 8u);
-        g_moe_gate_ns += q4_now_ns() - t_pg0;
-        { int oi = q4_moe_op_idx(gate_op); g_moe_gt_ns[oi] += q4_now_ns() - t_pg0; g_moe_gt_tok[oi] += cnt; g_moe_gt_calls[oi]++; }
-        g_moe_spin_gate_ns += q4_pool_spin_ns() - t_sg0;
-        g_moe_gate_bar += q4_pool_barriers() - t_bg0;
+        if (hotj >= 0) {
+            for (uint64_t i = 0; i < cnt; ++i) {
+                uint64_t tok = toks[i];
+                const float *src = moe_npu + (tok * (uint64_t)moe_K + (uint64_t)hotj) * 1024u;
+                memcpy(gh + i * 512u, src, 512u * sizeof(float));
+                memcpy(uh + i * 512u, src + 512u, 512u * sizeof(float));
+            }
+            g_moe_gate_ns += q4_now_ns() - t_pg0;
+        } else {
+            q4_parallel_rows_min_dyn(q4_moe_gate_row, &gc, 512u, 8u);
+            g_moe_gate_ns += q4_now_ns() - t_pg0;
+            { int oi = q4_moe_op_idx(gate_op); g_moe_gt_ns[oi] += q4_now_ns() - t_pg0; g_moe_gt_tok[oi] += cnt; g_moe_gt_calls[oi]++; }
+            g_moe_spin_gate_ns += q4_pool_spin_ns() - t_sg0;
+            g_moe_gate_bar += q4_pool_barriers() - t_bg0;
+        }
         uint64_t t_hq0 = q4_now_ns();
         int8_t *hq8 = (int8_t *)malloc(cnt * 512u);
         float *hqd = (float *)malloc(cnt * 2u * sizeof(float));
@@ -3345,6 +3391,16 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
     g_moe_stat_experts += ng;
     g_moe_stat_bytes += layer_bytes;
     g_moe_stat_ns += q4_now_ns() - t_moe0;
+    {
+        const char *ll = getenv("Q4_MOE_LAYER_LOG");
+        if (ll && *ll && (uint64_t)atoi(ll) == il) {
+            double lms = (double)(q4_now_ns() - t_layer_log0) / 1e6;
+            double tms = (double)(q4_now_ns() - t_moe0) / 1e6;
+            fprintf(stderr, "moe_layer_log: layer=%llu B=%llu npu=%d ms=%.3f total_ms=%.3f bytes=%llu\n",
+                    (unsigned long long)il, (unsigned long long)B, moe_npu_on, lms, tms, (unsigned long long)layer_bytes);
+        }
+    }
+    free(moe_npu);
     free(etok); free(ew); free(ids_all); free(wn_all);
     free(gsumall);
     free(q8all); free(qdall); free(bsall);

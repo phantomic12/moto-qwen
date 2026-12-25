@@ -466,3 +466,135 @@ context footprint well below ~250 MB so it does not evict the MoE dense pages;
 a fused blockwise MatMul or native blockwise W4 op would avoid the multi-MatMul
 overhead. Otherwise, move to the next largest cost as planned: routed experts
 (~207 ms, 48.8% of the token).
+
+## 9. Routed experts: budget, hot subset, exactness test and stop (2026-12-25)
+
+Phone battery was checked before each phone run: 100% (Charging/Not charging),
+well above 50%. No phone run failed the battery check. Production binaries, KV,
+pager and boot scripts were not touched. New test files were put under
+`/data/local/tmp/q4android/` (`qwen4_stack_npumoe`, `qnn_moe`, dumps/logs) and
+`/data/local/tmp/qnn-poc/ctx/` (`moe_l11_w4a16.bin`, `moe_l11_w8a16.bin`).
+
+### 9.1 Budget on paper (before building)
+
+Model facts from the real GGUF tensor table (shard 1, data-section offset added):
+`blk.N.ffn_{gate,up,down}_exps.weight` has shape `[512 rows, 2048 cols, 256
+experts]` = 1,048,576 weights per tensor per expert. Layers 0-23 use IQ1_S for
+gate/up and IQ2_XXS for down; layers 24-31 use IQ1_M gate/up and IQ2_XXS down;
+layers 32-39 use IQ2_XXS gate/up and IQ2_XS down. Layer 40 is the dense/MTP
+block and was not part of the routed-expert test. The 40 routed MoE layers
+(256 experts each) are the ~19.8 GB expert set.
+
+Exact source bytes per expert (one expert):
+
+| Type | bpw | gate bytes | up bytes | down bytes | gate+up | all 3 |
+|---|---:|---:|---:|---:|---:|---:|
+| IQ1_S | 1.5625 | 204,800 | 204,800 | 204,800 | 409,600 | 614,400 |
+| IQ1_M | 1.7500 | 229,376 | 229,376 | 229,376 | 458,752 | 688,128 |
+| IQ2_XXS | 2.0625 | 270,336 | 270,336 | 270,336 | 540,672 | 811,008 |
+| IQ2_XS | 2.3125 | 303,104 | 303,104 | 303,104 | 606,208 | 909,312 |
+
+The actual model layer mixtures are therefore 679,936 B/expert (IQ1_S gate/up +
+IQ2_XXS down, layers 0-23), 729,088 B (IQ1_M + IQ2_XXS, layers 24-31), and
+843,776 B (IQ2_XXS + IQ2_XS, layers 32-39).
+
+W4A16 packs any source type to 4 bits/weight = 524,288 B per gate, up or down
+tensor; W8A16 uses 1,048,576 B per tensor. Per expert: gate+up is **1,048,576 B
+(1.0 MiB) W4 / 2,097,152 B (2.0 MiB) W8**; all three tensors are 1,572,864 B
+(1.5 MiB) / 3,145,728 B (3.0 MiB). The measured 8-expert contexts below add
+192,512 B of graph/context overhead, so fits using `(limit - 192,512) /
+bytes_per_expert` are:
+
+| Context limit (decimal MB) | W4 gate+up | W8 gate+up | W4 all 3 | W8 all 3 |
+|---|---:|---:|---:|---:|
+| 100 MB | 95 | 47 | 63 | 31 |
+| 150 MB | 142 | 71 | 95 | 47 |
+| 200 MB | 190 | 95 | 127 | 63 |
+
+MiB-budget counts (100/150/200 MiB) are 99/149/199 W4 gate+up, 49/74/99 W8
+gate+up, 66/99/133 W4 all 3, and 33/49/66 W8 all 3. Without the measured
+0.19 MB overhead, raw packed counts are one to a few higher. The point for the
+hot-subset question: even a 200 MB context holds at most 190 experts at W4 or
+95 at W8 for gate/up (63/31 for full experts), while the 250 MB W8/W4 head test
+showed that a context in that range costs roughly **300 MiB of MemAvailable**
+(page-cache eviction) on the phone. Any hot-set context must therefore be far
+below 200 MB to avoid the same page-cache penalty; a hot subset is naturally
+much smaller (section 9.2-9.3).
+
+### 9.2 Hot subset from the routing trace
+
+Trace: `patches/qwen4-routing-trace.txt.gz` (a real 1.5 GB LRU pager run; one
+line per `mul_mat_id` call, with `n_tokens`, `n_ids` and the expert ids). It has
+50 token forwards for layer 11, 400 routed assignments, and 76 unique experts
+for that layer. Full-attention MoE layers are `(il+1)%4==0`: 3,7,11,15,19,23,
+27,31,35,39. Among the IQ1_S full-attention layers, layer 11 is a strong-skew
+example: the minimum hottest set covering >=40% of routed hits is **8 experts**
+(203,160,136,219,174,105,54,209) with counts 28,26,23,23,21,20,16,14 =
+**171/400 = 42.75%** of layer-11 routed hits. Seven experts cover 39.25%; 102
+experts (top 40% of the 256) cover 100% of this 50-token trace. Equal expert
+sizes mean those 8 experts are **3.125% of the layer's expert bytes**. On the
+real 128-token prompt used in section 9.3, the same 8 experts covered
+**389/1024 = 37.99%** of layer-11 routed assignments (experts 219 and 174 were
+unused on that prompt), so the trace-selected set transfers reasonably but not
+exactly to another prompt.
+
+### 9.3 One-layer gate/up context, exactness test (no speed claim)
+
+Built a single MatMul graph for layer 11 gate/up of the 8 hot experts:
+input `[128, 2048]`, output `[128, 8192]` (each expert has gate[512] then
+up[512]); IQ1_S blocks were dequantized with `tools/npu/make_moe_onnx.py` and
+verified against llama.cpp `iq1s_dequant_ref` on a block (max abs diff 0.0).
+The converter used the same flags as section 2 and calibration from a real
+128-token layer-11 activation dump (`Q4_MOE_DUMP_LAYER=11`, batch 128, from
+`qwen4_stack_npumoe`). Context sizes on the phone:
+
+| Context | Bytes | MiB | Shape | QNN graph exec (one batch) |
+|---|---:|---:|---|---:|
+| `moe_l11_w4a16.bin` | 8,581,120 | 8.18 | `[128,2048]x[2048,8192]` | 6.853 ms |
+| `moe_l11_w8a16.bin` | 16,969,728 | 16.18 | `[128,2048]x[2048,8192]` | 7.958 ms |
+
+The graph execution time is only the QNN call (evaluator `tools/npu/qnn_moe`,
+no model page-cache competition); it is not an end-to-end speed claim.
+
+CPU reference: `tools/npu/moe_ref.py` uses q8_K quantization matching
+`tools/npu/head_ref.c` and the same IQ1_S weights; NPU output came from
+`tools/npu/qnn_moe_main.c` on the phone. There were 389 routed token-expert
+pairs for the 8 hot experts on the 128-token prompt. Metrics over those routed
+pairs (all 1024 token-expert pairs in parentheses):
+
+| Variant | rms relative | cosine | max abs | all-pairs rms rel |
+|---|---:|---:|---:|---:|
+| W8A16 | 0.9619% | 0.99995377 | 0.04310 | 0.9975% |
+| W4A16 | 12.7337% | 0.99189337 | 0.63206 | 13.2081% |
+
+Gate/up split on routed pairs: W8 gate 0.899%, up 1.044%; W4 gate 11.99%, up
+13.72%. Per-expert W8 rms rel was 0.91-1.05%; W4 was 11.8-14.1%.
+
+Token and routing test: the opt-in hook in `blood/src/qwen4_simd.c` replaces
+only layer-11 hot-expert gate/up with the NPU context for a batch-128 prefill
+chunk; down, all other experts/layers, KV, dense weights and decode stay on the
+CPU. On the 128-token prompt + 8 greedy decode tokens (`Q4_PREFILL_BATCH=128`):
+
+| Run | Generated token ids | Layer-12 top-8 set vs CPU | Layer-12 input rms rel |
+|---|---|---|---:|
+| CPU (`Q4_ACCEL=off`) | `271 2 561 220 17 15 17 20` | baseline | - |
+| W8 hot gate/up | `271 40 2688 264 220 17 15 17` | 123/128 rows same set (5 changed) | 0.9025% |
+| W4 hot gate/up | `271 40 2688 264 220 17 15 17` | 110/128 rows same set (18 changed) | 3.2680% |
+
+Layer 11's own top-8 routing is computed from its input before expert gate/up
+and was unchanged; the error changed the layer-12 input, changed the top-8
+set for 5 (W8) or 18 (W4) of 128 tokens, and changed the generated token ids
+at index 1 for both variants. Thus neither W8A16 nor W4A16 is exact enough to
+keep the token ids on the 128-token gate.
+
+### 9.4 Step 4 skipped and verdict
+
+Per the rule, step 4 (phone prefill batch 128/512 ms/layer, GB/s, Min
+MemAvailable, Cached, major faults, cooled A/B) was **not run**, because the
+W8/W4 hot-expert contexts failed the exact-token-id gate. There is no valid
+speed claim and no gain-per-prefill-chunk number to report. The graph itself
+fits far under 250 MB (8-17 MiB) and executes layer 11's 8-expert gate/up in
+about 7-8 ms per 128-token batch, so footprint/page-cache pressure would not be
+the blocker; quantization quality is. The NPU route for routed experts is
+parked for this model, and the next work returns to CPU MoE and the short-prompt
+turbo4 match drop. No KV, pager, boot script, or production binary was changed.
