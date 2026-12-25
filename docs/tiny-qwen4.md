@@ -12,6 +12,8 @@ New files:
 - `bench/tiny_qwen4.c` - tiny runner using `blood/src/qwen4_simd.c`.
 - `bench/tiny_bench.sh` - local and phone prefill/decode harness.
 - `bench/tiny_qwen4_f32check.py` - independent f32 reference check.
+- `blood/tests/tiny_iq1m_row.c` - standalone engine IQ1_M row-dot test.
+- `bench/tiny_iq1m_rowcheck.py` - Python vs engine vs llama.cpp row check.
 
 ## Model format and size
 
@@ -149,17 +151,86 @@ Q4_THREADS=4 python3 bench/tiny_qwen4_f32check.py \
 - Layer 2 (IQ2_XXS + IQ2_XS): `rel_l2=0.011881`, cosine `0.99993028` -
   **PASS**.
 - Layer 1 (IQ1_M + IQ2_XXS): `rel_l2=0.343044`, cosine `0.94197490` -
-  **FAIL** (threshold `rel_l2 <= 0.02`). The Python dequantizer is bit-identical
-  to llama.cpp's `dequantize_row_iq1_m` on the same tiny row (`max_abs=0.0`).
-  The existing IQ1_M dot code (`q4_dot_iq1m_q8_row`, `q4_dot4_iq1m`) adds each
-  8-element `delta` sign term times the full 32-element q8 sum
-  (`bs16[2*ib] + bs16[2*ib+1]`) instead of the per-half/per-8 activation sums.
-  That is a pre-existing kernel math approximation, not a tiny generator bug,
-  and it was not changed here (existing `blood/src` is owned by other chats).
+  **FAIL** (threshold `rel_l2 <= 0.02`). See the row-level isolation below.
 
 So the tiny model can serve as a correctness fixture for IQ1_S, IQ2_XXS and
-IQ2_XS blocks (layers 0, 2, 3). Do not use IQ1_M output as an exact f32
-correctness fixture until the IQ1_M delta-term bug is fixed.
+IQ2_XS blocks (layers 0, 2, 3). **Layer 1 is not usable as a fixture** until the
+IQ1_M kernel delta-term error is fixed.
+
+## IQ1_M row-level isolation (2026-12-25)
+
+Three checks on layer 1 of the tiny model, plus one real-weight row from
+`blk.24.ffn_gate_exps.weight` (shard 1 at offset 2876441696, expert 0 row 0)
+pulled from the phone. New test only; no kernel source was changed.
+
+Build and run on Fedora:
+
+```sh
+podman run --rm --security-opt label=disable --userns=keep-id \
+  -v /home/yoav:/home/yoav -e HOME=/home/yoav -w /home/yoav/blood/proj \
+  d4f828389f8a sh -c \
+  "clang -O3 -DQ4_SIMD_AVX2 -pthread -Isrc tests/tiny_iq1m_row.c -o bin/tiny_iq1m_row -lm"
+python3 bench/tiny_iq1m_rowcheck.py --model /home/yoav/tiny_out/tiny_qwen4_fedora.gguf \
+  --layer 1 --row-index 0 --test-bin ./bin/tiny_iq1m_row --label tiny
+python3 bench/tiny_iq1m_rowcheck.py --row-file /tmp/real_iq1m_row.bin \
+  --cols 2048 --label real --test-bin ./bin/tiny_iq1m_row
+```
+
+1. **Row-level kernel check.** Same q8_K activation for Python, engine
+   `q4_dot_iq1m_q8_row`, engine `q4_dot4_iq1m`, and llama.cpp
+   `ggml_vec_dot_iq1_m_q8_K_generic`. Values are the dot product of one
+   IQ1_M 2048-element row with the masked q8_K activation.
+
+   | row | case | Python exact | engine row | rel error | engine dot4 | llama vec_dot |
+   | --- | --- | ---: | ---: | ---: | ---: | ---: |
+   | tiny | half16 | 4.1399613 | 3.56135893 | 1.398e-1 | 3.56135893 | 4.13996172 |
+   | tiny | group32 | 10.8155013 | 9.3823185 | 1.325e-1 | 9.3823185 | 10.8155022 |
+   | tiny | full | 2.37403721 | 27.0250015 | 1.038e1 | 27.0250015 | 2.37403417 |
+   | real | half16 | 0.0834161352 | 0.0628433004 | 2.466e-1 | 0.0628433004 | 0.0834161341 |
+   | real | group32 | -0.21875959 | -0.253090143 | 1.569e-1 | -0.253090143 | -0.218759596 |
+   | real | full | -0.187051472 | -0.147889987 | 2.094e-1 | -0.147889987 | -0.187051445 |
+
+   Headline full-row numbers: tiny Python `2.37403721`, engine `27.0250015`,
+   rel error `10.38`; real Python `-0.187051472`, engine `-0.147889987`,
+   rel error `0.2094`. `engine_dot4` gives the same value as `engine_row`.
+   Python matches llama.cpp vec_dot to <=1.3e-6 on every case.
+
+2. **Reference check.** The f32 reference uses `dequant_row` for IQ1_M in
+   `tiny_qwen4_f32check.py`. Its output on the tiny row and the real row is
+   bit-identical to llama.cpp `dequantize_row_iq1_m` (`max_abs=0`,
+   `rel_l2=0`). It does not mix q8 sums; it applies each 8-element delta sign
+   separately and scales l0/l1 with dl1 and l2/l3 with dl2, exactly like
+   llama.cpp.
+
+3. **Where the error is.** A Python copy of the engine formula reproduces the
+   engine row output to <=1.8e-7 on both rows (`model_rel` in the script). The
+   existing engine IQ1_M code (`q4_dot_iq1m_q8_row`, `q4_dot4_iq1m`, and the
+   `q4_dec_dot4` IQ1_M branch) computes the delta term as
+   `delta[l] * 0.125 * (bs16[2*ib] + bs16[2*ib+1])`. That is the q8 sum over
+   all 32 elements of the sub-block, used for each 8-element `l`. The correct
+   value is the q8 sum over the 8 elements of that `l` (llama.cpp computes
+   `sum2[l/2] += lsum2 * delta[l]` while walking each 8-element grid).
+
+**Wrong side: the engine kernel IQ1_M dot code is wrong, not the reference and
+not the tiny file layout.** The real row shows the same error as the tiny row
+(20.9% full-row error on this real row), so it is a real-model kernel math bug,
+not a tiny-random-weight effect. It was not fixed here because
+`blood/src/qwen4_simd.c` belongs to the Blood chat.
+
+**What this means for real-model PPL.** The current PPL numbers (16.8218 vs
+llama.cpp 17.0320) do not prove the IQ1_M kernel matches llama.cpp. The delta
+term is only +/-0.125 of the grid scale and appears in 8 of 40 layers (gate/up
+only), so PPL is insensitive to part of this perturbation and can stay close
+while row dots differ by 20% on real weights. The kernel still disagrees with
+the llama.cpp reference on real IQ1_M weights and should be fixed before exact
+math, correctness fixtures, or strict PPL claims use those layers.
+
+**Next fix (Blood chat, not this chat):** in `blood/src/qwen4_simd.c`, change
+the IQ1_M delta term in `q4_dot_iq1m_q8_row`, `q4_dot4_iq1m`,
+`q4_dot4_iq1m_f32` and the `q4_dec_dot4` IQ1_M branch to use the per-8-element
+q8 sums for each `l` (or sum the 8 products with a delta vector, as llama.cpp
+does). Then rerun `tiny_qwen4_f32check.py --layer 1` and the real accuracy/PPL
+gate.
 
 ## Validity limits
 
@@ -176,3 +247,10 @@ correctness fixture until the IQ1_M delta-term bug is fixed.
   not a trusted stand-in for the real cooled phone numbers.
 - `qwen4_stack` does not load the tiny model; this is a sibling runner sharing
   `qwen4_simd.c`.
+- Layer 1 (IQ1_M + IQ2_XXS) is **not usable** as a correctness fixture until
+  the IQ1_M kernel delta-term bug is fixed; layers 0, 2, 3 pass.
+- The tiny rate gap (7-40% above paired real rates) has no simple cause proven
+  yet. It is not short-run heat drift: 120 sustained passes stayed higher. The
+  missing real engine memory/cache pressure and CPU/GPU context is a plausible
+  cause, but removing it needs a real-stack integration or a deliberate
+  cache/memory-pressure model, which was not done.
