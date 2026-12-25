@@ -2551,6 +2551,18 @@ static int q4_iq2xs_batch_enabled(void) {
     return mode;
 }
 
+static int q4_iq2xs_intacc_enabled(void) {
+    static int mode = -1;
+    if (mode < 0) { const char *e = getenv("Q4_IQ2XS_INTACC"); mode = (e && e[0] == '1') ? 1 : 0; }
+    return mode;
+}
+
+static int q4_iq1m_intacc_enabled(void) {
+    static int mode = -1;
+    if (mode < 0) { const char *e = getenv("Q4_IQ1M_INTACC"); mode = (e && e[0] == '0') ? 0 : 1; }
+    return mode;
+}
+
 static int q4_down_tile_width(void) {
     static int mode = -1;
     if (mode < 0) {
@@ -2575,6 +2587,8 @@ typedef struct {
     int32_t s1[Q4_DR_MAX_IB];  // IQ1_S: delta, IQ1_M: delta23
     int8_t ds[Q4_DR_MAX_IB * 4u]; // IQ1_M: individual delta signs per l
     int8_t dpat[Q4_DR_MAX_IB]; // IQ1_M: delta pattern index for table
+    uint8_t odd0[Q4_DR_MAX_IB]; // IQ1_M/IQ2_XS: integer scale multiplier odd1
+    uint8_t odd1[Q4_DR_MAX_IB]; // IQ1_M/IQ2_XS: integer scale multiplier odd2
     float d[Q4_DR_MAX_BLOCKS];
 } Q4DecodedRow;
 
@@ -2612,13 +2626,17 @@ static void q4_row_decode(Q4DecodedRow *dr, int op, const uint8_t *w, uint64_t r
             uint32_t s2 = (uint32_t)blk[52] | ((uint32_t)blk[53] << 8);
             uint32_t s3 = (uint32_t)blk[54] | ((uint32_t)blk[55] << 8);
             uint32_t scale_bits = (s0 >> 12) | ((s1 >> 8) & 0x00f0u) | ((s2 >> 4) & 0x0f00u) | (s3 & 0xf000u);
-            double d = (double)q4_f16_to_f32((uint16_t)scale_bits);
+            float df = q4_f16_to_f32((uint16_t)scale_bits);
+            double d = (double)df;
+            dr->d[bi] = df;
             uint32_t sc[4] = {s0, s1, s2, s3};
             for (uint32_t ib = 0; ib < 8u; ++ib) {
                 uint32_t s16 = sc[ib / 2u];
                 uint32_t sh = 6u * (ib % 2u);
-                float dl1f = (float)d * (float)(int32_t)(2u * ((s16 >> sh) & 7u) + 1u);
-                float dl2f = (float)d * (float)(int32_t)(2u * ((s16 >> (sh + 3u)) & 7u) + 1u);
+                int32_t odd1 = (int32_t)(2u * ((s16 >> sh) & 7u) + 1u);
+                int32_t odd2 = (int32_t)(2u * ((s16 >> (sh + 3u)) & 7u) + 1u);
+                float dl1f = (float)d * (float)odd1;
+                float dl2f = (float)d * (float)odd2;
                 uint64_t qob = 4u * ib;
                 uint64_t qhb = 2u * ib;
                 uint32_t qh0 = blk[32u + qhb];
@@ -2635,6 +2653,8 @@ static void q4_row_decode(Q4DecodedRow *dr, int op, const uint8_t *w, uint64_t r
                 uint32_t k = (uint32_t)(bi * 8u + ib);
                 dr->p0[k] = (double)dl1f;
                 dr->p1[k] = (double)dl2f;
+                dr->odd0[k] = (uint8_t)odd1;
+                dr->odd1[k] = (uint8_t)odd2;
                 int32_t d0 = (qh0 & 8u) ? -1 : 1;
                 int32_t d1 = (qh0 & 0x80u) ? -1 : 1;
                 int32_t d2 = (qh1 & 8u) ? -1 : 1;
@@ -2676,8 +2696,11 @@ static void q4_row_decode(Q4DecodedRow *dr, int op, const uint8_t *w, uint64_t r
         for (uint64_t bi = 0; bi < blocks; ++bi) {
             const uint8_t *blk = w + row_off + bi * 74u;
             float d = q4_f16_to_f32(q4_ld16(blk));
+            dr->d[bi] = d;
             for (uint32_t ib32 = 0; ib32 < 8u; ++ib32) {
                 uint32_t sc = blk[66u + ib32];
+                int32_t odd0 = (int32_t)(2u * (sc & 0x0fu) + 1u);
+                int32_t odd1 = (int32_t)(2u * (sc >> 4) + 1u);
                 float db0f = d * (0.5f + (float)(sc & 0x0fu)) * 0.25f;
                 float db1f = d * (0.5f + (float)(sc >> 4)) * 0.25f;
                 uint32_t qob = 2u + 8u * ib32;
@@ -2696,6 +2719,8 @@ static void q4_row_decode(Q4DecodedRow *dr, int op, const uint8_t *w, uint64_t r
                 uint32_t k = (uint32_t)(bi * 8u + ib32);
                 dr->p0[k] = (double)db0f;
                 dr->p1[k] = (double)db1f;
+                dr->odd0[k] = (uint8_t)odd0;
+                dr->odd1[k] = (uint8_t)odd1;
             }
         }
     } else {
@@ -2782,7 +2807,30 @@ Q4_DOT4_TARGET static void q4_dec_dot4(const Q4DecodedRow *dr, const int8_t *q8a
         }
     } else if (op == Q4_OP_IQ1M) {
         int vec = q4_iq1m_vec_enabled();
+        int iacc = q4_iq1m_intacc_enabled();
         for (uint64_t bi = 0; bi < blocks; ++bi) {
+            if (iacc) {
+                int32_t acc[4] = {0, 0, 0, 0};
+                for (uint32_t ib = 0; ib < 8u; ++ib) {
+                    uint64_t off = bi * 256u + ib * 32u;
+                    const int8_t *g = dr->w + off;
+                    uint32_t k = (uint32_t)(bi * 8u + ib);
+                    uint64_t si = (uint64_t)k * 12u;
+                    int pat01 = dr->dpat[k] & 3;
+                    int pat23 = (dr->dpat[k] >> 2) & 3;
+                    int32_t o0 = (int32_t)dr->odd0[k], o1 = (int32_t)dr->odd1[k];
+                    for (int t = 0; t < 4; ++t) {
+                        int32_t v01 = q4_dec_sum16(g, q8a[t] + off);
+                        int32_t v23 = q4_dec_sum16(g + 16u, q8a[t] + off + 16u);
+                        int32_t c01 = (int32_t)q8sum[t][si + 4u + (uint64_t)pat01];
+                        int32_t c23 = (int32_t)q8sum[t][si + 8u + (uint64_t)pat23];
+                        acc[t] += o0 * (8 * v01 + c01) + o1 * (8 * v23 + c23);
+                    }
+                }
+                double dsc = (double)dr->d[bi] * 0.125;
+                for (int t = 0; t < 4; ++t) sumf[t] += (dsc * (double)acc[t]) * (double)qda[t][bi];
+                continue;
+            }
             double bsum[4] = {0.0, 0.0, 0.0, 0.0};
 #if defined(Q4_USE_NEON)
             if (vec) {
@@ -2907,7 +2955,25 @@ Q4_DOT4_TARGET static void q4_dec_dot4(const Q4DecodedRow *dr, const int8_t *q8a
         }
     } else if (op == Q4_OP_IQ2XS) {
         int vec = q4_iq2xs_vec_enabled();
+        int iacc = q4_iq2xs_intacc_enabled();
         for (uint64_t bi = 0; bi < blocks; ++bi) {
+            if (iacc) {
+                int32_t acc[4] = {0, 0, 0, 0};
+                for (uint32_t ib32 = 0; ib32 < 8u; ++ib32) {
+                    uint64_t off = bi * 256u + ib32 * 32u;
+                    const int8_t *g = dr->w + off;
+                    uint32_t k = (uint32_t)(bi * 8u + ib32);
+                    int32_t o0 = (int32_t)dr->odd0[k], o1 = (int32_t)dr->odd1[k];
+                    for (int t = 0; t < 4; ++t) {
+                        int32_t v01 = q4_dec_sum16(g, q8a[t] + off);
+                        int32_t v23 = q4_dec_sum16(g + 16u, q8a[t] + off + 16u);
+                        acc[t] += o0 * v01 + o1 * v23;
+                    }
+                }
+                double dsc = (double)dr->d[bi] * 0.125;
+                for (int t = 0; t < 4; ++t) sumf[t] += (dsc * (double)acc[t]) * (double)qda[t][bi];
+                continue;
+            }
             double bsum[4] = {0.0, 0.0, 0.0, 0.0};
 #if defined(Q4_USE_NEON)
             if (vec) {
@@ -3031,7 +3097,27 @@ Q4_DOT4_TARGET static float q4_dec_dot1(const Q4DecodedRow *dr, const int8_t *q8
         return (float)sumf;
     } else if (op == Q4_OP_IQ1M) {
         (void)bs;
+        int iacc = q4_iq1m_intacc_enabled();
         for (uint64_t bi = 0; bi < blocks; ++bi) {
+            if (iacc) {
+                int32_t acc = 0;
+                for (uint32_t ib = 0; ib < 8u; ++ib) {
+                    uint64_t off = bi * 256u + ib * 32u;
+                    uint32_t k = (uint32_t)(bi * 8u + ib);
+                    uint64_t si = (uint64_t)k * 12u;
+                    int pat01 = dr->dpat[k] & 3;
+                    int pat23 = (dr->dpat[k] >> 2) & 3;
+                    int32_t o0 = (int32_t)dr->odd0[k], o1 = (int32_t)dr->odd1[k];
+                    int32_t v01 = q4_dec_sum16(dr->w + off, q8 + off);
+                    int32_t v23 = q4_dec_sum16(dr->w + off + 16u, q8 + off + 16u);
+                    int32_t c01 = (int32_t)q8sum[si + 4u + (uint64_t)pat01];
+                    int32_t c23 = (int32_t)q8sum[si + 8u + (uint64_t)pat23];
+                    acc += o0 * (8 * v01 + c01) + o1 * (8 * v23 + c23);
+                }
+                double dsc = (double)dr->d[bi] * 0.125;
+                sumf += (dsc * (double)acc) * (double)qd[bi];
+                continue;
+            }
             double bsum = 0.0;
             for (uint32_t ib = 0; ib < 8u; ++ib) {
                 uint64_t off = bi * 256u + ib * 32u;
@@ -3049,7 +3135,23 @@ Q4_DOT4_TARGET static float q4_dec_dot1(const Q4DecodedRow *dr, const int8_t *q8
         return (float)sumf;
     } else if (op == Q4_OP_IQ2XS) {
         (void)bs; (void)q8sum;
+        int iacc = q4_iq2xs_intacc_enabled();
         for (uint64_t bi = 0; bi < blocks; ++bi) {
+            if (iacc) {
+                int32_t acc = 0;
+                for (uint32_t ib32 = 0; ib32 < 8u; ++ib32) {
+                    uint64_t off = bi * 256u + ib32 * 32u;
+                    const int8_t *g = dr->w + off;
+                    uint32_t k = (uint32_t)(bi * 8u + ib32);
+                    int32_t o0 = (int32_t)dr->odd0[k], o1 = (int32_t)dr->odd1[k];
+                    int32_t v01 = q4_dec_sum16(g, q8 + off);
+                    int32_t v23 = q4_dec_sum16(g + 16u, q8 + off + 16u);
+                    acc += o0 * v01 + o1 * v23;
+                }
+                double dsc = (double)dr->d[bi] * 0.125;
+                sumf += (dsc * (double)acc) * (double)qd[bi];
+                continue;
+            }
             double bsum = 0.0;
             for (uint32_t ib32 = 0; ib32 < 8u; ++ib32) {
                 uint64_t off = bi * 256u + ib32 * 32u;

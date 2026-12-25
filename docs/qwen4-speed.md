@@ -1063,3 +1063,75 @@ Against Step 33 final (197.72 s elapsed, 136.88 s prefill, 57.88 s decode), Step
 4k PPL final (`bench/s34_ppl4k.log`): count 4000, sum_nll **7939.057105**, PPL **7.277332**, +0.499% vs llama 7.241213, PASS under 7.386037; exactly matches Steps 32-33. Wall 12:33.03, RSS 9,776,300 kB.
 
 Phone rate for the new code is unmeasured (no phone binaries). Host IQ2_XS down rate is now **28.63-30.03 GMAC/s** at 1,024 tokens (Step 33: 27.50) and 32.36 GMAC/s at 256 tokens.
+## Step 35: Int32 block accumulation for decoded rows (host-only) (2026-12-25)
+
+No phone binaries were built or deployed, no NPU work, no KV changes, and no changes to the llama.cpp pager path, boot script or `tools/qwen4-chat/start.sh`. ARM NEON syntax compile passed (NDK r29 clang, `--target=aarch64-linux-android28 -O3 -march=armv8.2-a+dotprod -c`); phone rates for the new code are unmeasured. Host runs are x86_64, 8 threads, `Q4_ACCEL=off`, `Q4_PREFILL_BATCH=1024`.
+
+### Cycle split that set the target
+
+Step 33 simpleperf on the existing phone binary (`bench/step33_perf_split.txt`) showed the scalar double chain in `q4_dec_dot4`: for every `ib` (32 weights), 8 `sdot` + 8 `addv`, then per token `fmov w, s` -> `scvtf d, w` -> double `fmul`/`fmadd`/`fadd`. In the IQ2_XS down branch that accumulation chain was 2.445B cycles = **24.2%** of the branch (46.0% of accumulation+dot work); `q4_dec_dot4` all types was 41.68% of all cycles (IQ1_M branch 8.92%). No new phone profile was taken in Step 35. The target was to keep `sdot` results integer across the 8 `ib` of a block and convert once per block/row, since the Step 34 f32 test rejected f32 accumulation.
+
+### 1. Cheap conversion-hoist variant (neutral, flag stays off)
+
+The cheap candidate was the Step 34 `Q4_IQ2XS_BATCH` split (batch the four tokens' int32->double conversions per `ib`, leaving the block loop unchanged). Three cooled interleaved 256-token pairs (`bench/step35_ab.out`, `bench/s35_b_*`, 35 s idle before each arm; each arm bit-exact `sum_nll=711.2224518943068`):
+
+| Round | IQ2_XS down off -> on | Delta | Rate off -> on | MoE delta | Prefill delta |
+|---:|---|---:|---|---:|---:|
+| 1 | 534.7 -> 606.4 ms | +71.7 ms (+13.41%) | 32.13 -> 28.33 GMAC/s | +173.7 ms | +745.5 ms |
+| 2 | 616.7 -> 616.4 ms | -0.3 ms (-0.05%) | 27.86 -> 27.87 | +90.8 ms | +351.4 ms |
+| 3 | 615.3 -> 612.6 ms | -2.7 ms (-0.44%) | 27.92 -> 28.05 | -19.5 ms | -3.6 ms |
+
+Median delta: **-0.3 ms (-0.05%)**, rate +0.01 GMAC/s, MoE +90.8 ms (+1.20%), prefill +351.4 ms (+0.95%). Neutral/slightly worse; `Q4_IQ2XS_BATCH` stays default off.
+
+### 2. Full int32 block accumulation and exactness bound
+
+New flags `Q4_IQ2XS_INTACC` (default off) and `Q4_IQ1M_INTACC` (default on after proving it). Decoded rows now keep per-`ib` odd scales (`odd0/odd1`), `q4_dec_dot4` and `q4_dec_dot1` accumulate an int32 `acc[4]` (or `acc`) over the 8 `ib` of each block, then apply the per-block scale once in double: IQ2_XS `sumf += (d/8 * acc) * qda[bi]`; IQ1_M `sumf += ((d/8) * acc) * qda[bi]`. IQ1_M uses `q8sum` pattern values: `acc += odd0*(8*v01+c01) + odd1*(8*v23+c23)`.
+
+Int32 bound, from the grid magnitudes and q8_K range (q8 quantizer clamps to [-128,127]):
+
+| Type | Max half-block `v` | Max correction `c` | Max odd | Max per `ib` | Max 8 `ib` per block | Fits int32 |
+|---|---:|---:|---:|---:|---:|---:|
+| IQ2_XS | 16*43*128 = 88,064 | - | 31 | 31*2*88,064 = 5,459,968 | 43,679,744 < 2^26 | yes |
+| IQ1_M | 16*128 = 2,048 | 2*8*128 = 2,048 | 15 | 2*15*18,432 = 552,960 | 4,423,680 < 2^23 | yes |
+
+Scales are exact: f16 `d` (11-bit significand) times odd <= 31 (5 bits) is <= 16 bits, exact in f32/f64; `/8` is an exact power of two. The double products and block/row sums stay <= 53 bits, so the integer reorder is bit-exact against the old double chain. Block order of `sumf` updates is unchanged.
+
+Three cooled interleaved 256-token pairs per flag (`bench/step35_ab.out`, `bench/s35_x_*`, `bench/s35_m_*`; 35 s idle before each arm; all arms bit-exact `sum_nll=711.2224518943068`, `ppl=16.090237195827545`):
+
+| Round | IQ2_XS_INTACC off -> on | Delta | Rate off -> on | IQ1_M_INTACC off -> on | Delta | Rate off -> on |
+|---:|---|---:|---|---:|---:|---|
+| 1 | 610.8 -> 643.8 ms | +33.0 ms (+5.40%) | 28.13 -> 26.68 GMAC/s | 1,523.9 -> 1,372.0 ms | -151.9 ms (-9.97%) | 22.55 -> 25.04 GMAC/s |
+| 2 | 595.5 -> 638.7 ms | +43.2 ms (+7.25%) | 28.85 -> 26.90 | 1,519.8 -> 1,369.5 ms | -150.3 ms (-9.89%) | 22.61 -> 25.09 |
+| 3 | 609.8 -> 638.8 ms | +29.0 ms (+4.76%) | 28.17 -> 26.89 | 1,523.5 -> 1,369.5 ms | -154.0 ms (-10.11%) | 22.55 -> 25.09 |
+
+Medians:
+- `Q4_IQ2XS_INTACC`: **+33.0 ms (+5.40%) slower**, rate 28.13 -> 26.68 GMAC/s; MoE +38.9 ms (+0.52%), prefill +90.9 ms (+0.24%). Rejected on host; default off.
+- `Q4_IQ1M_INTACC`: **-151.9 ms (-9.97%) faster**, rate 22.55 -> 25.04 GMAC/s (+2.49, **+11.0%**); MoE median -184.9 ms (-2.45%; per-round -2.45%, -1.95%, -2.60%); prefill median -168.5 ms (-0.45%; per-round -0.45%, -0.63%, -0.41%). Keep default on. Per-round deltas of IQ1_M MoE: 7,546.5->7,361.6, 7,511.1->7,364.6, 7,545.3->7,349.2 ms. Prefill: 37,209.3->37,040.8, 37,264.7->37,028.2, 37,143.3->36,991.4 ms.
+
+IQ1_S and IQ2_XXS already accumulated int32 inside the block and converted once per block (`bracket` float / `(float)bsum`), so they were left unchanged; their final 1,024-token rates are IQ1_S gate 33.44 GMAC/s and IQ2_XXS gate 37.84 / down 40.25 GMAC/s. IQ2_XS keeps the old double path because the integer variant was consistently slower on host.
+
+### Final measurements
+
+Final binary `step35_final_16k`, sha256 `7436797d583ad4a48430e8c889ca64d3e89d8165897c4e6f4603673dc3c0754d`; defaults `Q4_IQ1M_INTACC=1`, `Q4_IQ2XS_INTACC=0`, `Q4_IQ2XS_BATCH=0`, `Q4_DOWN_TILE=32`, plus Step 33 defaults (`Q4_DEC_REM=1`, `Q4_IQ1M_VEC=1`, `Q4_IQ2XS_VEC=0`, `Q4_ROW_PACK64=0`). 256/1,024/4,000-token PPL outputs are bit-exact against Step 34 (`bench/s35_final256.log`, `bench/s35_1024_on.log`, `bench/s35_ppl4k.log`):
+
+- 256: count 256, `sum_nll=711.2224518943068`, `ppl=16.090237195827545` exact.
+- 1,024: count 1024, `sum_nll=2278.28734490142`, `ppl=9.252464840355097` exact.
+- 4,000: count 4000, `sum_nll=7939.057105197258` (chunk sums 2278.28734490142 + 2164.17322396262 + 1887.2700830191839 + 1609.3264533140339), PPL **7.277332** exact, +0.499% vs llama 7.241213, PASS under 7.386037; wall 12:28.42, RSS 9,866,064 kB.
+
+1,024-token host run, Step 34 final on (run 2) vs Step 35 final on:
+
+| Metric (1,024 tokens) | Step 34 final | Step 35 final | Delta |
+|---|---:|---:|---:|
+| Prefill total | 159.607 s | 160.543 s | +0.936 s (+0.59%) |
+| MoE phase total | 31.179 s | 31.642 s | +0.463 s (+1.48%) |
+| IQ1_S gate | 12,213.0 ms (33.76 GMAC/s) | 12,331.2 ms (33.44) | +0.97% |
+| IQ1_M gate | 6,457.7 ms (21.28) | **6,338.6 ms (21.68)** | **-1.84%** |
+| IQ2_XXS gate | 3,540.9 ms (38.82) | 3,632.3 ms (37.84) | +2.58% |
+| IQ2_XXS down | 6,566.9 ms (41.86) | 6,828.6 ms (40.25) | +3.98% |
+| IQ2_XS down | 2,400.4 ms (28.63) | 2,511.7 ms (27.36) | +4.64% |
+
+The 1,024-token run was slower across unchanged types too (IQ2_XXS down +4.0%, IQ1_S +1.0%), so the single run is not a clean delta; the 3-round 256-token cooled pairs above are the direct comparison, and they show the IQ1_M gain and no gain on other types. Host run-to-run drift is 3-5% on short type timings.
+
+8-turn host SERVE session, same-state cooled pair with Step 34 vs Step 35 binaries (`bench/s35_sess_old_now.log`, `bench/s35_sess_new_now.log`, 90 s cool, turbo4, 8 threads): elapsed **195.84 -> 193.22 s (-2.62 s, -1.34%)**, prefill **135.83 -> 132.42 s (-3.41 s, -2.51%)**, decode 57.05 -> 57.90 s (+0.85 s, noise), min MemAvailable 13,678 -> 13,603 MiB; all turns reused prefixes. Session number is now **193.22 s** (within noise of Step 34's 193.11 s; the paired delta is -1.34%).
+
+Phone rate for the new code is unmeasured (no phone binaries). Host 256-token IQ1_M gate rate is now **25.04-25.09 GMAC/s** (was 22.55-22.61, +11.0%); at 1,024 tokens it is 21.68 GMAC/s (Step 34: 21.28). Next largest cost: IQ1_M gate is still the slowest routed type (remaining per-`ib` dot, q8sum loads and loop work), and IQ2_XS down still keeps its double chain because the integer rework was slower on host; a new phone simpleperf split is needed before the next change.
