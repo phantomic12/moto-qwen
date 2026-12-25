@@ -1,0 +1,10 @@
+ppl_result: count=256 sum_nll=711.2224518943068 nll_per_token=2.778212702712136 ppl=16.090237195827545
+prefill_phase: start=0 B=256 tot_ms=39105.182 emb_ms=135 ple_ms=2143 hc_ms=5463 attn_recr_ms=11772 attn_full_ms=2622 ffn_ms=10789 head_ms=6171
+prefill_moe_profile: new=256 experts=6388 bytes=4608868352 bytes_per_tok=18003392.0 (18.003 MB) moe_ms=9734.3 floor_ms_at_7.9GBps=583.4 floor_ms_per_tok=2.279
+prefill_moe_detail: route_quant_ms=286.9 group_ms=1.9 gather_ms=7.8 hquant_ms=224.8 gateup_ms=6074.3 down_ms=3136.8 gate_spin_ms=298.4 down_spin_ms=231.3 flags=6388/6388
+prefill_moe_types: IQ1S gate_ms=3277.1 gmac=103.1 gmac_s=31.45 | IQ1M gate_ms=1615.5 gmac=34.4 gmac_s=21.27 | IQ2XXS gate_ms=1181.9 gmac=34.4 gmac_s=29.07 down_ms=2208.6 gmac=68.7 gmac_s=31.11 | IQ2XS down_ms=928.3 gmac=17.2 gmac_s=18.51 | tot_ms=9211.4 tot_gmac=257.7 tot_gmac_s=27.98
+prefill_detail: hc_gpu_ms=0 hc_gpu_mb=0 hc_norm_ms=317 hc_gate_ms=1085 hc_comb_ms=83 recr_gpu_ms=0 recr_gpu_mb=0 recr_layer_ms=1626 recr_pool_ms=11613 recr_spin_ms=349 recr_barriers=15420 full_gpu_ms=0 full_gpu_mb=0 full_attn_ms=296 kv_mb=256
+prefill_chunk: mode=batch start=0 B=256 ms=39105 gemm_total=444 gemm_gpu=0 gemm_cpu=444
+prefill_profile: mode=batch start=0 np=256 new=256 pbat=1024 batches=1 ms=39105 us_per_new=152754 gemm_total=444 gemm_gpu=0 gemm_cpu=444 pipe_async=0 pipe_sync=0 blocking_readbacks=0 cache_entries=0 cache_mb=0 cache_hits=0 cache_misses=0 cache_evictions=0
+ppl_done count=256
+RC_0

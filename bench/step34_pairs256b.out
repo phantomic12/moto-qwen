@@ -1,0 +1,21 @@
+=== s34_base2 Q4_DOWN_TILE=0 Q4_IQ2XS_BATCH=0 ===
+RC_0
+ppl_result: count=256 sum_nll=711.2224518943068 nll_per_token=2.778212702712136 ppl=16.090237195827545
+prefill_phase: start=0 B=256 tot_ms=36493.017 emb_ms=2 ple_ms=406 hc_ms=5465 attn_recr_ms=11818 attn_full_ms=2624 ffn_ms=9186 head_ms=6982
+prefill_moe_types: IQ1S gate_ms=2928.8 gmac=103.1 gmac_s=35.19 | IQ1M gate_ms=1498.3 gmac=34.4 gmac_s=22.93 | IQ2XXS gate_ms=743.4 gmac=34.4 gmac_s=46.22 down_ms=1864.3 gmac=68.7 gmac_s=36.86 | IQ2XS down_ms=607.0 gmac=17.2 gmac_s=28.30 | tot_ms=7641.7 tot_gmac=257.7 tot_gmac_s=33.72
+=== s34_batch2 Q4_DOWN_TILE=0 Q4_IQ2XS_BATCH=1 ===
+RC_0
+ppl_result: count=256 sum_nll=711.2224518943068 nll_per_token=2.778212702712136 ppl=16.090237195827545
+prefill_phase: start=0 B=256 tot_ms=36621.978 emb_ms=2 ple_ms=410 hc_ms=5478 attn_recr_ms=11825 attn_full_ms=2638 ffn_ms=9183 head_ms=7076
+prefill_moe_types: IQ1S gate_ms=2926.4 gmac=103.1 gmac_s=35.22 | IQ1M gate_ms=1501.3 gmac=34.4 gmac_s=22.89 | IQ2XXS gate_ms=746.5 gmac=34.4 gmac_s=46.03 down_ms=1867.6 gmac=68.7 gmac_s=36.80 | IQ2XS down_ms=606.9 gmac=17.2 gmac_s=28.31 | tot_ms=7648.7 tot_gmac=257.7 tot_gmac_s=33.69
+=== s34_tile32 Q4_DOWN_TILE=32 Q4_IQ2XS_BATCH=0 ===
+RC_0
+ppl_result: count=256 sum_nll=711.2224518943068 nll_per_token=2.778212702712136 ppl=16.090237195827545
+prefill_phase: start=0 B=256 tot_ms=36394.771 emb_ms=2 ple_ms=403 hc_ms=5475 attn_recr_ms=11938 attn_full_ms=2638 ffn_ms=8852 head_ms=7076
+prefill_moe_types: IQ1S gate_ms=2938.2 gmac=103.1 gmac_s=35.08 | IQ1M gate_ms=1508.5 gmac=34.4 gmac_s=22.78 | IQ2XXS gate_ms=751.1 gmac=34.4 gmac_s=45.74 down_ms=1575.9 gmac=68.7 gmac_s=43.61 | IQ2XS down_ms=530.9 gmac=17.2 gmac_s=32.36 | tot_ms=7304.7 tot_gmac=257.7 tot_gmac_s=35.28
+=== s34_tile128 Q4_DOWN_TILE=128 Q4_IQ2XS_BATCH=0 ===
+RC_0
+ppl_result: count=256 sum_nll=711.2224518943068 nll_per_token=2.778212702712136 ppl=16.090237195827545
+prefill_phase: start=0 B=256 tot_ms=36108.931 emb_ms=1 ple_ms=405 hc_ms=5430 attn_recr_ms=11829 attn_full_ms=2631 ffn_ms=8842 head_ms=6959
+prefill_moe_types: IQ1S gate_ms=2934.6 gmac=103.1 gmac_s=35.13 | IQ1M gate_ms=1505.3 gmac=34.4 gmac_s=22.83 | IQ2XXS gate_ms=747.8 gmac=34.4 gmac_s=45.95 down_ms=1576.2 gmac=68.7 gmac_s=43.60 | IQ2XS down_ms=533.5 gmac=17.2 gmac_s=32.20 | tot_ms=7297.3 tot_gmac=257.7 tot_gmac_s=35.31
+PAIRS34B_DONE

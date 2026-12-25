@@ -1,0 +1,3 @@
+ppl_result: count=256 sum_nll=711.2224518943068 nll_per_token=2.778212702712136 ppl=16.090237195827545
+ppl_done count=256
+diag_f32: rows=1813 tokens=7252 diff=5426 | double_vs_ref max_abs=2.77555756e-17 max_rel=3.23793424e-15 rms=7.98356685e-19 | f32_vs_ref max_abs=1.85635372e-06 max_rel=0.00305105845 rms=5.02300004e-08 | double_out_vs_ref max_abs=1.50869425e-07 max_rel=5.87993344e-08 | f32_out_vs_ref max_abs=1.85635372e-06 max_rel=0.00305105845 | ref_rms=0.493396653

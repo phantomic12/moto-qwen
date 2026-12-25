@@ -2545,6 +2545,23 @@ static int q4_row_pack64_enabled(void) {
     return mode;
 }
 
+static int q4_iq2xs_batch_enabled(void) {
+    static int mode = -1;
+    if (mode < 0) { const char *e = getenv("Q4_IQ2XS_BATCH"); mode = (e && e[0] == '1') ? 1 : 0; }
+    return mode;
+}
+
+static int q4_down_tile_width(void) {
+    static int mode = -1;
+    if (mode < 0) {
+        const char *e = getenv("Q4_DOWN_TILE");
+        mode = (e && *e) ? atoi(e) : 32;
+    }
+    if (mode < 0) mode = 0;
+    if (mode > 256) mode = 256;
+    return mode;
+}
+
 
 #define Q4_DR_MAX_BLOCKS 8u
 #define Q4_DR_MAX_IB 64u
@@ -2952,14 +2969,30 @@ Q4_DOT4_TARGET static void q4_dec_dot4(const Q4DecodedRow *dr, const int8_t *q8a
             } else
 #endif
             {
+                int batch = q4_iq2xs_batch_enabled();
                 for (uint32_t ib32 = 0; ib32 < 8u; ++ib32) {
                     uint64_t off = bi * 256u + ib32 * 32u;
                     const int8_t *g = dr->w + off;
                     uint32_t k = (uint32_t)(bi * 8u + ib32);
-                    for (int t = 0; t < 4; ++t) {
-                        int32_t v01 = q4_dec_sum16(g, q8a[t] + off);
-                        int32_t v23 = q4_dec_sum16(g + 16u, q8a[t] + off + 16u);
-                        bsum[t] += dr->p0[k] * (double)v01 + dr->p1[k] * (double)v23;
+                    if (batch) {
+                        int32_t v01[4], v23[4];
+                        double d01[4], d23[4];
+                        for (int t = 0; t < 4; ++t) {
+                            v01[t] = q4_dec_sum16(g, q8a[t] + off);
+                            v23[t] = q4_dec_sum16(g + 16u, q8a[t] + off + 16u);
+                        }
+                        for (int t = 0; t < 4; ++t) {
+                            d01[t] = (double)v01[t];
+                            d23[t] = (double)v23[t];
+                        }
+                        double p0 = dr->p0[k], p1 = dr->p1[k];
+                        for (int t = 0; t < 4; ++t) bsum[t] += p0 * d01[t] + p1 * d23[t];
+                    } else {
+                        for (int t = 0; t < 4; ++t) {
+                            int32_t v01 = q4_dec_sum16(g, q8a[t] + off);
+                            int32_t v23 = q4_dec_sum16(g + 16u, q8a[t] + off + 16u);
+                            bsum[t] += dr->p0[k] * (double)v01 + dr->p1[k] * (double)v23;
+                        }
                     }
                 }
             }
@@ -3401,6 +3434,89 @@ static void q4_moe_down_row(void *vc, uint64_t r) {
     }
 }
 
+static __thread float *q4_tile_buf = NULL;
+static __thread size_t q4_tile_buf_cap = 0;
+
+static void q4_moe_down_tile(void *vc, uint64_t tb) {
+    Q4MoeDownCtx *c = (Q4MoeDownCtx *)vc;
+    int T = q4_down_tile_width();
+    uint64_t r0 = tb * (uint64_t)T;
+    uint64_t r1 = r0 + (uint64_t)T;
+    if (r1 > 2048u) r1 = 2048u;
+    uint64_t kk_n = r1 - r0;
+    size_t need = (size_t)c->cnt * (size_t)T;
+    if (q4_tile_buf_cap < need) {
+        free(q4_tile_buf);
+        q4_tile_buf = (float *)malloc(need * sizeof(float));
+        q4_tile_buf_cap = q4_tile_buf ? need : 0;
+        if (!q4_tile_buf) return;
+    }
+    float *buf = q4_tile_buf;
+    int row_once = q4_row_decode_once_enabled() && q4_sdot_enabled() && !q4_moe_dot8_enabled() &&
+                   (c->op == Q4_OP_IQ2XXS || c->op == Q4_OP_IQ2XS);
+    for (uint64_t kk = 0; kk < kk_n; ++kk) {
+        uint64_t r = r0 + kk;
+        uint64_t roff = c->down_base + r * c->rb;
+        Q4DecodedRow ddr;
+        if (row_once) q4_row_decode(&ddr, c->op, c->w, roff, 512u);
+        uint64_t base0 = 0;
+        if (q4_moe_dot8_enabled()) {
+            for (; base0 + 8u <= c->cnt; base0 += 8u) {
+                const int8_t *q8s[8]; const float *qds[8]; const int16_t *bss[8];
+                for (int t = 0; t < 8; ++t) {
+                    q8s[t] = c->q8p[base0 + (uint64_t)t]; qds[t] = c->qdp[base0 + (uint64_t)t]; bss[t] = c->bsp[base0 + (uint64_t)t];
+                }
+                float v[8];
+                if (c->op == Q4_OP_IQ2XXS) q4_dot8_iq2xxs(c->w, roff, 512u, q8s, qds, bss, v);
+                else q4_dot8_iq2xs(c->w, roff, 512u, q8s, qds, bss, v);
+                for (uint64_t t = 0; t < 8u; ++t) buf[(base0 + t) * (uint64_t)T + kk] = v[t];
+            }
+        }
+        if (row_once && q4_moe_dec_dot8_enabled()) {
+            for (; base0 + 8u <= c->cnt; base0 += 8u) {
+                const int8_t *q8s[8]; const float *qds[8]; const int16_t *bss[8];
+                for (int t = 0; t < 8; ++t) {
+                    q8s[t] = c->q8p[base0 + (uint64_t)t]; qds[t] = c->qdp[base0 + (uint64_t)t]; bss[t] = c->bsp[base0 + (uint64_t)t];
+                }
+                float v[8];
+                const int16_t *sss[8] = {NULL, NULL, NULL, NULL, NULL, NULL, NULL, NULL};
+                if (c->ssp) for (int t = 0; t < 8; ++t) sss[t] = c->ssp[base0 + (uint64_t)t];
+                q4_dec_dot8(&ddr, q8s, qds, bss, sss, v);
+                for (uint64_t t = 0; t < 8u; ++t) buf[(base0 + t) * (uint64_t)T + kk] = v[t];
+            }
+        }
+        for (; base0 + 4u <= c->cnt; base0 += 4u) {
+            const int8_t *q8s[4]; const float *qds[4]; const int16_t *bss[4];
+            for (int t = 0; t < 4; ++t) {
+                q8s[t] = c->q8p[base0 + (uint64_t)t]; qds[t] = c->qdp[base0 + (uint64_t)t]; bss[t] = c->bsp[base0 + (uint64_t)t];
+            }
+            float v[4];
+            const int16_t *sss[4] = {NULL, NULL, NULL, NULL};
+            if (c->ssp) for (int t = 0; t < 4; ++t) sss[t] = c->ssp[base0 + (uint64_t)t];
+            if (row_once) q4_dec_dot4(&ddr, q8s, qds, bss, sss, v);
+            else if (c->op == Q4_OP_IQ2XXS) {
+                if (q4_iq2xxs_wide_enabled()) q4_dot4_iq2xxs_wide(c->w, roff, 512u, q8s, qds, bss, v);
+                else q4_dot4_iq2xxs(c->w, roff, 512u, q8s, qds, bss, v);
+            } else if (q4_iq2xs_f32_enabled()) q4_dot4_iq2xs_f32(c->w, roff, 512u, q8s, qds, bss, v);
+            else q4_dot4_iq2xs(c->w, roff, 512u, q8s, qds, bss, v);
+            for (uint64_t t = 0; t < 4u; ++t) buf[(base0 + t) * (uint64_t)T + kk] = v[t];
+        }
+        for (; base0 < c->cnt; ++base0) {
+            float v;
+            if (row_once && q4_dec_rem_enabled()) v = q4_dec_dot1(&ddr, c->q8p[base0], c->qdp[base0], c->bsp[base0], NULL);
+            else if (c->op == Q4_OP_IQ2XXS) v = q4_dot_iq2xxs_q8_row(c->w, roff, 512u, c->q8p[base0], c->qdp[base0], c->bsp[base0]);
+            else v = q4_dot_iq2xs_q8_row(c->w, roff, 512u, c->q8p[base0], c->qdp[base0], c->bsp[base0]);
+            buf[base0 * (uint64_t)T + kk] = v;
+        }
+    }
+    for (uint64_t t = 0; t < c->cnt; ++t) {
+        float wl = c->wl[t];
+        float *o = c->out + (uint64_t)c->tok[t] * 2048u + r0;
+        const float *s = buf + t * (uint64_t)T;
+        for (uint64_t kk = 0; kk < kk_n; ++kk) o[kk] += wl * s[kk];
+    }
+}
+
 static int q4_moe_hq_par_enabled(void) {
     static int mode = -1;
     if (mode < 0) { const char *e = getenv("Q4_MOE_HQ_PAR"); mode = (e && e[0] == '0') ? 0 : 1; }
@@ -3834,7 +3950,9 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
         uint64_t t_pd0 = q4_now_ns();
         uint64_t t_sd0 = q4_pool_spin_ns();
         uint64_t t_bd0 = q4_pool_barriers();
-        q4_parallel_rows_min_dyn(q4_moe_down_row, &dc, 2048u, 8u);
+        int dtw = q4_down_tile_width();
+        if (dtw > 0) q4_parallel_rows_min_dyn(q4_moe_down_tile, &dc, (2048u + (uint64_t)dtw - 1u) / (uint64_t)dtw, 8u);
+        else q4_parallel_rows_min_dyn(q4_moe_down_row, &dc, 2048u, 8u);
         g_moe_down_ns += q4_now_ns() - t_pd0;
         { int oi = q4_moe_op_idx(down_op); g_moe_dt_ns[oi] += q4_now_ns() - t_pd0; g_moe_dt_tok[oi] += cnt; g_moe_dt_calls[oi]++; }
         g_moe_spin_down_ns += q4_pool_spin_ns() - t_sd0;

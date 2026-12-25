@@ -1002,3 +1002,64 @@ Host binary `step33_final_16k`, sha256 `813a48da...`; final defaults: `Q4_DEC_RE
 4k PPL final (`bench/s33_ppl4k.log`, default on): count 4000, sum_nll **7939.057105**, PPL **7.277332**, +0.499% vs llama 7.241213, PASS under the 7.386037 limit; exactly matches Step 32. Wall 12:30.65, RSS 9,943,980 kB.
 
 Phone rate for the new code is not measured (no phone binaries were made). The existing phone binary baseline profile shows 29.6 GMAC/s for IQ2_XS down (Step 26); the host 1,024-token rate is now **27.50 GMAC/s** for IQ2_XS down and **21.48 GMAC/s** for IQ1_M gate (Step 32 host values were 20.01 and 14.42). The host rates improved partly from the AVX2 16-byte dot, which the phone NEON path already had; the decoded-row remainder reuse and IQ1_M double accumulation vectorization also apply to the NEON path, but their phone speedup is unmeasured.
+## Step 34: IQ2_XS down output tiling and double-chain check (host-only) (2026-12-25)
+
+No phone binaries were built or deployed, no NPU work, no KV changes, and no changes to the llama.cpp pager path or boot script. ARM NEON syntax compile passed (NDK r29 clang, `--target=aarch64-linux-android28 -O3 -march=armv8.2-a+dotprod -c`); phone rates for the new code are unmeasured. All host runs are x86_64, 8 threads, `Q4_ACCEL=off`, `Q4_PREFILL_BATCH=1024`.
+
+### 1. Output scatter: 32-column tile scratch (landed, bit-exact)
+
+`Q4_DOWN_TILE` (default 32; `=0` disables) replaces the direct per-row `out[tok*2048+r] += wl*v` scatter with a per-worker tile scratch. Each worker takes a tile of 32 output rows for one expert, computes the same `q4_row_decode`/`q4_dec_dot4` (or dot8/remainder) values for all tokens of the expert, stores the unscaled `v` values in a small thread-local f32 buffer `cnt x 32`, then adds the tile into each token output in token order with 32 contiguous float writes per token (`out[...] += wl * v` keeps the same arithmetic order). The full 2048-column single scratch was not used because it would serialize the expert to one worker; the 32-column tile keeps row parallelism and makes each token write 128 contiguous bytes. Tile widths 32/64/128 were tried; 32 was slightly best (256-token IQ2_XS down 530.9 / 534.5 / 533.5 ms; 32.36 / 32.14 / 32.20 GMAC/s).
+
+256-token cooled pair, same binary `step34_test_16k`, 60 s idle before each arm, all bit-exact (`sum_nll=711.2224518943068`, `ppl=16.090237195827545`; `bench/step34_pairs256b.out`):
+
+| Metric (256 tokens) | tile off | tile 32 | Delta |
+|---|---:|---:|---:|
+| IQ2_XS down | 607.0 ms (28.30 GMAC/s) | **530.9 ms (32.36)** | -12.5% |
+| IQ2_XXS down | 1,864.3 ms (36.86) | 1,575.9 ms (43.61) | -15.5% |
+| MoE phase total | 7,641.7 ms | **7,304.7 ms** | -337.0 ms (-4.41%) |
+| Prefill total | 36,493.0 ms | 36,394.8 ms | -98.3 ms (-0.27%) |
+
+### 2. Double accumulation: f32 rejected on real rows, batched conversions neutral
+
+Accuracy check on real IQ2_XS down rows and real activations during a 256-token host PPL run (sampled every 4096th IQ2_XS dot4 call, `bench/step34_diag256.log`): **1,813 rows / 7,252 token sums**. Reference was a long-double exact evaluation of the same decoded-row products. F32 candidate used `fmaf((float)p0*qd, (float)v01, acc)` / `fmaf((float)p1*qd, (float)v23, acc)` with the q8 scale `qd` folded into `p0/p1` per block:
+
+| Path | Max abs error vs f64 ref | Max rel error | RMS error | Token sums different from double output |
+|---|---:|---:|---:|---:|
+| double internal sum | 2.78e-17 | 3.24e-15 | 7.98e-19 | - |
+| double final f32 output | 1.51e-7 | 5.88e-8 | - | - |
+| f32 folded candidate | 1.86e-6 | 0.00305 (near zero) | 5.02e-8 | 5,426 / 7,252 |
+
+The f32 candidate error is about 12x the double output's max absolute error and far above the double internal error, so it does not stay inside the double path's error. Rejected; no f32 path was enabled. The diagnostic code was removed after the run.
+
+Batching the four tokens' int32->double conversions after the four dot products (`Q4_IQ2XS_BATCH`, default off) was bit-exact but neutral: 256-token pair tile off: 607.0 ms / 28.30 GMAC/s without batching vs 606.9 ms / 28.31 with batching (`bench/step34_pairs256b.out`). The compiler already schedules the four independent token chains; kept behind the flag default off.
+
+### Final measurements
+
+Final binary `step34_final_16k`, sha256 `5554ba3b...`, defaults `Q4_DOWN_TILE=32`, `Q4_IQ2XS_BATCH=0`, plus Step 33 defaults (`Q4_DEC_REM=1`, `Q4_IQ1M_VEC=1`, `Q4_IQ2XS_VEC=0`, `Q4_ROW_PACK64=0`). 1,024-token host PPL runs are bit-exact: count 1024, `sum_nll=2278.28734490142`, `ppl=9.252464840355097` (`bench/s34_1024_on2.log`; the first 1024 off arm was noisy on host frequency, so the clean 256-token cooled pair and the 8-turn pair are the direct comparisons):
+
+| Metric (1,024 tokens) | Step 33 final on | Step 34 final on (run 2) | Step 34 on (run 1) |
+|---|---:|---:|---:|
+| Prefill total | 160.512 s | 159.607 s | 160.979 s |
+| MoE phase total | 31.760 s | 31.179 s | 31.045 s |
+| IQ1_S gate | 12,203.8 ms (33.79) | 12,213.0 ms (33.76) | 12,224.2 ms (33.73) |
+| IQ1_M gate | 6,399.0 ms (21.48) | 6,457.7 ms (21.28) | 6,442.6 ms (21.33) |
+| IQ2_XXS gate | 3,287.1 ms (41.81) | 3,540.9 ms (38.82) | 3,281.8 ms (41.88) |
+| IQ2_XXS down | 7,371.3 ms (37.29) | 6,566.9 ms (41.86) | 6,808.1 ms (40.37) |
+| IQ2_XS down | 2,498.9 ms (27.50) | 2,400.4 ms (28.63) | 2,288.3 ms (30.03) |
+
+Host run-to-run drift is about 3-5% on the short type timings; both Step 34 runs show lower MoE and IQ2_XS down time than Step 33, and prefill is essentially flat (the 3.75 s drop from Step 32 to Step 33 was the dominant prefill change; Step 34 trims only the MoE bit).
+
+8-turn host SERVE session pair, same binary `step34_final_16k`, 90 s cool between runs, same harness/turns as Steps 32-33 (`bench/s34_sess_old.log`, `bench/s34_sess_new.log`):
+
+| Metric | tile off | tile 32 | Delta |
+|---|---:|---:|---:|
+| Session elapsed | 198.85 s | **193.11 s** | -5.74 s (-2.89%) |
+| Prefill | 138.28 s | **132.61 s** | -5.67 s (-4.10%) |
+| Decode | 57.62 s | 57.56 s | flat |
+| Min MemAvailable | 13,734 MiB | 13,727 MiB | same |
+
+Against Step 33 final (197.72 s elapsed, 136.88 s prefill, 57.88 s decode), Step 34 default is **193.11 s** elapsed (-4.61 s, -2.33%) and 132.61 s prefill (-4.27 s, -3.12%); decode is flat.
+
+4k PPL final (`bench/s34_ppl4k.log`): count 4000, sum_nll **7939.057105**, PPL **7.277332**, +0.499% vs llama 7.241213, PASS under 7.386037; exactly matches Steps 32-33. Wall 12:33.03, RSS 9,776,300 kB.
+
+Phone rate for the new code is unmeasured (no phone binaries). Host IQ2_XS down rate is now **28.63-30.03 GMAC/s** at 1,024 tokens (Step 33: 27.50) and 32.36 GMAC/s at 256 tokens.
