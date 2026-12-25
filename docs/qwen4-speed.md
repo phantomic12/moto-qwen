@@ -747,3 +747,14 @@ Tested and not enabled:
 - `Q4_IQ1M_F32ACC=1`: float block accumulation for IQ1_M. Slower in all 3 paired rounds (+1.02 to +1.39 s on gate/up; 22.0 -> 18.0 GMAC/s). Flag defaults off.
 
 Default performance is unchanged from bc2523a. The next target is the per-`ib` scalar byte unpack and grid table lookup, not the dot instruction. Final default gate PASS (f32 17.0320, default 16.8218 / -1.23%, reply unchanged). Cooled 8-turn session: 294.28 s best run vs 286.27 s baseline and 313.72 s for the exact bc2523a binary rerun on the same phone state; min Mem 1,942-2,283 MiB.
+
+## Same-state A/B protocol and rejected wide-decode prologues (2026-12-24, step 25)
+
+Baseline drift: two back-to-back default prefill runs without cooling went 108.359 -> 125.503 s (+17.144 s, +15.8%) as starting zones rose from 37.9/38.8 to 43.6/44.6 C. With each run cooled below 39 C first, the same binary went 111.982 -> 113.072 s (+1.090 s, +0.97%). All comparisons below use the cooled protocol and paired before/after arms.
+
+Attempts (all default off, same math/order):
+- `Q4_IQ2XXS_WIDE=1` v1, grid/sign pointer arrays filled with 64-bit loads: 112.504 -> 115.259 s (+2.755 s) in one cooled round; IQ2_XXS gate 33.06 -> 25.60 GMAC/s, down 31.98 -> 26.39. Rejected.
+- `Q4_IQ2XXS_WIDE=1` v2, precomputed signed 16-byte grid vectors on stack: 3 cooled paired prefill deltas +0.683, +1.287, +1.176 s (median +1.176 s, +1.07%). IQ2_XXS gate median 35.24 -> 32.96 GMAC/s (-6.5%); down 32.34 -> 30.15 (-6.8%). Rejected.
+- `Q4_IQ1S_WIDE=1`, wide 64-bit `qs`/`qh` decode into precomputed signed grid vectors: 3 cooled paired prefill deltas +2.168, +2.030, +1.644 s (median +2.030 s, +1.82%). IQ1_S median 34.83 -> 32.00 GMAC/s (-8.1%). Rejected.
+
+Default is unchanged from 6045307. Final default gate PASS (f32 17.0320, default 16.8218 / -1.23%, reply unchanged). Paired cooled 8-turn session: baseline 318.64 s vs final 321.35 s, delta +2.71 s (+0.85%), min Mem 1,918 -> 1,942 MiB. No gain (0% default); grid decode and weight byte loads remain 56-77% of dot4 cycles. Next try: decode each expert row once per prefill batch and reuse decoded weights across the 4-token groups of that row.

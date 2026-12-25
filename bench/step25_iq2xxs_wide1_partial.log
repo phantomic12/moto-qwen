@@ -1,0 +1,7 @@
+=== round 1 before ===
+phase=r1before t0=38359,38824,-273000,35436 t1=43341,44426,-273000,35477 tot_ms=112503.868 ffn_ms=45428 moe_ms=38200.7
+  IQ1S gate_ms=11546.2 gmac=405.9 gmac_s=35.15 | IQ1M gate_ms=5399.9 gmac=135.3 gmac_s=25.05 | IQ2XXS gate_ms=4092.7 gmac=135.3 gmac_s=33.06 down_ms=8459.9 gmac=270.6 gmac_s=31.98 | IQ2XS down_ms=3611.4 gmac=67.6 gmac_s=18.73 | tot_ms=33110.1 tot_gmac=1014.7 tot_gmac_s=30.65
+=== round 1 after ===
+phase=r1after t0=38459,38927,-273000,35430 t1=43303,44381,-273000,35471 tot_ms=115259.283 ffn_ms=48339 moe_ms=41334.1
+  IQ1S gate_ms=11577.8 gmac=405.9 gmac_s=35.06 | IQ1M gate_ms=5509.0 gmac=135.3 gmac_s=24.56 | IQ2XXS gate_ms=5283.8 gmac=135.3 gmac_s=25.60 down_ms=10251.5 gmac=270.6 gmac_s=26.39 | IQ2XS down_ms=3639.1 gmac=67.6 gmac_s=18.59 | tot_ms=36261.2 tot_gmac=1014.7 tot_gmac_s=27.98
+=== round 2 before ===

@@ -1,0 +1,7 @@
+=== baseline run 1 ===
+phase=base1 t0=38465,38916,-273000,35640 t1=38465,44875,-273000,35628 tot_ms=111981.52 ffn_ms=45299 moe_ms=38253.4
+  IQ1S gate_ms=11671.1 gmac=405.9 gmac_s=34.78 | IQ1M gate_ms=5593.8 gmac=135.3 gmac_s=24.19 | IQ2XXS gate_ms=3915.9 gmac=135.3 gmac_s=34.55 down_ms=8621.3 gmac=270.6 gmac_s=31.39 | IQ2XS down_ms=3370.8 gmac=67.6 gmac_s=20.07 | tot_ms=33172.8 tot_gmac=1014.7 tot_gmac_s=30.59
+=== baseline run 2 ===
+phase=base2 t0=38447,38899,-273000,35518 t1=43270,44293,-273000,35524 tot_ms=113071.857 ffn_ms=46078 moe_ms=38870.1
+  IQ1S gate_ms=11632.5 gmac=405.9 gmac_s=34.89 | IQ1M gate_ms=5740.9 gmac=135.3 gmac_s=23.57 | IQ2XXS gate_ms=4031.1 gmac=135.3 gmac_s=33.56 down_ms=8606.3 gmac=270.6 gmac_s=31.44 | IQ2XS down_ms=3530.0 gmac=67.6 gmac_s=19.16 | tot_ms=33540.8 tot_gmac=1014.7 tot_gmac_s=30.25
+BASELINE2DONE
