@@ -1,0 +1,8 @@
+done before 1 tot_ms=108707.189 ffn_ms=43635 IQ2XS_ms=2902.9 moetot_ms=31697.2
+done after 1 tot_ms=108284.81 ffn_ms=43362 IQ2XS_ms=2835.9 moetot_ms=31664.4
+done before 2 tot_ms=119049.852 ffn_ms=48354 IQ2XS_ms=3428.9 moetot_ms=35428.9
+done after 2 tot_ms=126594.083 ffn_ms=50918 IQ2XS_ms=3376.0 moetot_ms=37444.6
+done before 3 tot_ms=126381.871 ffn_ms=50561 IQ2XS_ms=3378.2 moetot_ms=37107.9
+done after 3 tot_ms=124641.956 ffn_ms=49952 IQ2XS_ms=3421.0 moetot_ms=36999.0
+F32XSDONE
+F32XSALLDONE

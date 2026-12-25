@@ -1,0 +1,13 @@
+{"prompt_tokens": 1008, "tokens": 1, "prefill_ms": 128075.232, "first_token_ms": 128968.404, "ms": 128969.172}
+prefix: {'cached': 0, 'lcp': 0, 'reuse': False, 'start': 0, 'np': 1008}
+--- fresh words=980 ---
+prefill_phase: start=0 B=1008 tot_ms=127961.369 emb_ms=46 ple_ms=3099 hc_ms=27222 attn_recr_ms=32340 attn_full_ms=12995 ffn_ms=51850 head_ms=322
+prefill_moe_profile: new=1008 experts=6033 bytes=4402323456 bytes_per_tok=4367384.4 (4.367 MB) moe_ms=43309.2 floor_ms_at_7.9GBps=557.3 floor_ms_per_tok=0.553
+prefill_moe_detail: route_quant_ms=3875.4 group_ms=3.5 gather_ms=220.0 hquant_ms=1518.2 gateup_ms=24175.5 down_ms=13511.6 gate_spin_ms=439.6 down_spin_ms=216.0 flags=6033/6033
+prefill_moe_types: IQ1S gate_ms=13698.5 gmac=405.9 gmac_s=29.63 | IQ1M gate_ms=6461.9 gmac=135.3 gmac_s=20.94 | IQ2XXS gate_ms=4015.8 gmac=135.3 gmac_s=33.69 down_ms=10065.8 gmac=270.6 gmac_s=26.88 | IQ2XS down_ms=3446.5 gmac=67.6 gmac_s=19.63 | tot_ms=37688.4 tot_gmac=1014.7 tot_gmac_s=26.92
+prefill_detail: hc_gpu_ms=15836 hc_gpu_mb=264757 hc_norm_ms=1320 hc_gate_ms=1241 hc_comb_ms=248 recr_gpu_ms=24217 recr_gpu_mb=548336 recr_layer_ms=4084 recr_pool_ms=3960 recr_spin_ms=530 recr_barriers=60 full_gpu_ms=8611 full_gpu_mb=180180 full_attn_ms=1826 kv_mb=700
+prefill_chunk: mode=batch start=0 B=1008 ms=127966 gemm_total=413 gemm_gpu=413 gemm_cpu=0
+prefill_profile: mode=batch start=0 np=1008 new=1008 pbat=1024 batches=1 ms=127966 us_per_new=126951 gemm_total=413 gemm_gpu=413 gemm_cpu=0 pipe_async=0 pipe_sync=0 blocking_readbacks=413 cache_entries=413 cache_mb=1380 cache_hits=0 cache_misses=413 cache_evictions=0
+prefill_phase: start=0 B=1008 tot_ms=127961.369 emb_ms=46 ple_ms=3099 hc_ms=27222 attn_recr_ms=32340 attn_full_ms=12995 ffn_ms=51850 head_ms=322
+prefill_moe_types: IQ1S gate_ms=13698.5 gmac=405.9 gmac_s=29.63 | IQ1M gate_ms=6461.9 gmac=135.3 gmac_s=20.94 | IQ2XXS gate_ms=4015.8 gmac=135.3 gmac_s=33.69 down_ms=10065.8 gmac=270.6 gmac_s=26.88 | IQ2XS down_ms=3446.5 gmac=67.6 gmac_s=19.63 | tot_ms=37688.4 tot_gmac=1014.7 tot_gmac_s=26.92
+temp: 44236 44998 -273000 36541 

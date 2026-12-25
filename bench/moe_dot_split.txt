@@ -1,0 +1,20 @@
+Cost split of MoE dot4 kernels at 1,008 fresh tokens (start of step 24, sdot default on)
+Method: simpleperf cpu-cycles:u user-space PC sampling at 5000 Hz for 120 s (808,013 samples)
+on the --symbols build. Per-instruction cycle counts for all four dot4 symbols were classified
+from the disassembly: dot = sdot/addv/q-register activation loads; accum = double/scalar FP
+and integer multiply-add accumulation; scale = scalar f32 scale ops; decode = grid/weight
+byte loads, grid table loads, index/address arithmetic, loop control.
+Note: a timer-counter version under Q4_PROFILE=1 was tried first with cntvct_el0; its 52 ns
+tick and ~29 ns read cost are larger than the ~10 ns per-ib work, so it reported timer overhead
+and was discarded (not used for the table).
+
+type       decode+control  scale unpack  int8 dot  accum
+IQ1S       55.8%            folded*       22.8%     21.4%
+IQ1M       64.5%            0.3%          9.6%      25.5%
+IQ2XXS     77.3%            folded*       19.7%     3.0%
+IQ2XS      73.1%            2.3%          11.4%     13.3%
+* IQ1S/IQ2XXS scale unpack is integer shifts/masks and is counted in decode.
+
+simpleperf top symbols during the full 120 s fresh prefill:
+q4_dot4_iq1s 186,313 samples (23.1%); q4_dot4_iq2xxs 148,007 (18.3%);
+q4_dot4_iq1m 87,618 (10.8%); q4_dot4_iq2xs 40,529 (5.0%).

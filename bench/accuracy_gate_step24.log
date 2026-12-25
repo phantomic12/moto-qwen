@@ -1,0 +1,7 @@
+gate f32     ppl=17.0320 nll/tok=2.83509 sum_nll=722.9490 count=255
+gate default ppl=16.7841 nll/tok=2.82043 sum_nll=719.2099 count=255 vs_f32=-1.46%
+gate q4_0    ppl=16.7841 nll/tok=2.82043 sum_nll=719.2099 count=255 vs_f32=-1.46%
+quality f32     tokens=64 ratio=- reply='1. **Fix `test_parse_manifest`**: The manifest parser is reading the key as `"ver"` instead of `"ver'
+quality default tokens=64 ratio=0.036 reply='**3 failures — fix in this order:**\r \r 1. **`test_parse_manifest`** — Your edit renamed the key `"ve'
+quality q4_0    tokens=64 ratio=0.036 reply='**3 failures — fix in this order:**\r \r 1. **`test_parse_manifest`** — Your edit renamed the key `"ve'
+GATE PASS

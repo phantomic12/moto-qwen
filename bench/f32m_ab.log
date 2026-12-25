@@ -1,0 +1,8 @@
+done before 1 tot_ms=126801.565 ffn_ms=51149 IQ1M_ms=6147.4 moetot_ms=37548.7
+done after 1 tot_ms=127388.455 ffn_ms=51882 IQ1M_ms=7538.7 moetot_ms=38496.2
+done before 2 tot_ms=127099.793 ffn_ms=51378 IQ1M_ms=6353.2 moetot_ms=37916.2
+done after 2 tot_ms=128132.912 ffn_ms=52642 IQ1M_ms=7433.2 moetot_ms=38926.6
+done before 3 tot_ms=127961.369 ffn_ms=51850 IQ1M_ms=6461.9 moetot_ms=37688.4
+done after 3 tot_ms=131261.714 ffn_ms=53273 IQ1M_ms=7482.8 moetot_ms=39269.7
+F32MDONE
+F32MALLDONE

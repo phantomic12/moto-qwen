@@ -1,0 +1,68 @@
+{
+  "tokens": 255,
+  "max_reply_tokens": 64,
+  "runs": {
+    "f32": {
+      "label": "f32",
+      "count": 255,
+      "sum_nll": 722.949044120978,
+      "nll_per_token": 2.835094290670502,
+      "ppl": 17.032006183968164,
+      "gpu_calls": 445,
+      "gpu_syncs": 0
+    },
+    "default": {
+      "label": "default",
+      "count": 255,
+      "sum_nll": 719.2098841296753,
+      "nll_per_token": 2.8204309181555893,
+      "ppl": 16.784081679562405,
+      "gpu_calls": 445,
+      "gpu_syncs": 0,
+      "above_f32_pct": -1.455638882042709,
+      "pass": true
+    },
+    "q4_0": {
+      "label": "q4_0",
+      "count": 255,
+      "sum_nll": 719.2098841296753,
+      "nll_per_token": 2.8204309181555893,
+      "ppl": 16.784081679562405,
+      "gpu_calls": 445,
+      "gpu_syncs": 0,
+      "above_f32_pct": -1.455638882042709,
+      "pass": true
+    }
+  },
+  "replies": {
+    "f32": {
+      "label": "f32",
+      "prompt_tokens": 202,
+      "reply_tokens": 64,
+      "prefill_ms": 52029.182,
+      "total_ms": 123889.812,
+      "reply": "1. **Fix `test_parse_manifest`**: The manifest parser is reading the key as `\"ver\"` instead of `\"version\"`. Check the manifest parsing logic in `src/cache.blood` — likely a truncated key name or a typo in the key extraction.\r\n\r\n2. **Fix `test_evict_l"
+    },
+    "default": {
+      "label": "default",
+      "prompt_tokens": 202,
+      "reply_tokens": 64,
+      "prefill_ms": 42111.276,
+      "total_ms": 77370.438,
+      "reply": "**3 failures — fix in this order:**\r\n\r\n1. **`test_parse_manifest`** — Your edit renamed the key `\"version\"` to `\"ver\"`. Either revert the rename in `src/cache.blood` or update the test to expect `\"ver\"`. This is the most likely root cause of the oth",
+      "ratio_vs_f32": 0.036072144288577156,
+      "same_as_f32": false
+    },
+    "q4_0": {
+      "label": "q4_0",
+      "prompt_tokens": 202,
+      "reply_tokens": 64,
+      "prefill_ms": 42447.252,
+      "total_ms": 79662.687,
+      "reply": "**3 failures — fix in this order:**\r\n\r\n1. **`test_parse_manifest`** — Your edit renamed the key `\"version\"` to `\"ver\"`. Either revert the rename in `src/cache.blood` or update the test to expect `\"ver\"`. This is the most likely root cause of the oth",
+      "ratio_vs_f32": 0.036072144288577156,
+      "same_as_f32": false
+    }
+  },
+  "pass": true
+}

@@ -728,3 +728,22 @@ suffix result and no new default batch are claimed. `q4_0 KV`, both context
 ceilings and the 8k quality test are not implemented or measured. CPU remains
 the default; f32 MAXSEQ remains 4096.
 
+
+## MoE dot cost split and rejected float accumulation (2026-12-24, step 24)
+
+Hardware-cycle (`simpleperf -e cpu-cycles:u`) split of the four MoE `dot4` kernels at 1,008 fresh tokens:
+
+| Type | Grid decode + weight byte loads + loop/control | Scale unpack | `sdot` dot | Accumulation |
+|---|---:|---:|---:|---:|
+| IQ1_S | 55.8% | integer, in decode | 22.8% | 21.4% |
+| IQ1_M | 64.5% | 0.3% | 9.6% | 25.5% |
+| IQ2_XXS | 77.3% | integer, in decode | 19.7% | 3.0% |
+| IQ2_XS | 73.1% | 2.3% | 11.4% | 13.3% |
+
+Per-type rates at the start of the step (bc2523a, 4 threads, 1,008 fresh): IQ1_S 30.5 GMAC/s, IQ1_M 22.1, IQ2_XXS gate 35.2 / down 27.9, IQ2_XS 20.2; routed MoE total 27.7 GMAC/s and about 36.6 s hot (53.4 s hot median in the prior A/B). The int8 dot is only 10-23% of kernel cycles; grid/weight decoding and loop/address work is 56-77%.
+
+Tested and not enabled:
+- `Q4_IQ2XS_F32ACC=1`: float block accumulation for IQ2_XS. Median paired time saved only 0.053 s on that type (within heat noise), and the accuracy gate reply changed wording (PPL 16.7841 vs 16.8218). Flag defaults off to keep saved replies identical.
+- `Q4_IQ1M_F32ACC=1`: float block accumulation for IQ1_M. Slower in all 3 paired rounds (+1.02 to +1.39 s on gate/up; 22.0 -> 18.0 GMAC/s). Flag defaults off.
+
+Default performance is unchanged from bc2523a. The next target is the per-`ib` scalar byte unpack and grid table lookup, not the dot instruction. Final default gate PASS (f32 17.0320, default 16.8218 / -1.23%, reply unchanged). Cooled 8-turn session: 294.28 s best run vs 286.27 s baseline and 313.72 s for the exact bc2523a binary rerun on the same phone state; min Mem 1,942-2,283 MiB.
