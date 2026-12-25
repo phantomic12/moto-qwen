@@ -1,0 +1,1463 @@
+ Samples |	Source code & Disassembly of step38_sym_16k for cycles:u (1032555 samples, percent: local period)
+-----------------------------------------------------------------------------------------------------------------
+         : 0     0xc0b20 <q4_dec_dot4>:
+     448 :   c0b20:        pushq   %rbp
+      21 :   c0b21:        pushq   %r15
+      47 :   c0b23:        pushq   %r14
+     487 :   c0b25:        pushq   %r13
+      14 :   c0b27:        pushq   %r12
+      30 :   c0b29:        pushq   %rbx
+      47 :   c0b2a:        subq    $0xc8, %rsp
+     441 :   c0b31:        movq    %r8, 0x28(%rsp)
+     101 :   c0b36:        movq    %rsi, 0x8(%rsp)
+     114 :   c0b3b:        movl    (%rdi), %r13d
+     440 :   c0b3e:        vxorpd  %xmm12, %xmm12, %xmm12
+       0 :   c0b43:        leal    -0x6(%r13), %eax
+      16 :   c0b47:        cmpl    $0x3, %eax
+       0 :   c0b4a:        ja      0xc113b <q4_dec_dot4+0x61b>
+      96 :   c0b50:        movq    %rdx, %r12
+     411 :   c0b53:        movq    %rdi, %r14
+       2 :   c0b56:        movq    0x8(%rdi), %rbp
+      58 :   c0b5a:        leaq    -0x9e72d(%rip), %rdx  # 0x22434
+      91 :   c0b61:        movslq  (%rdx,%rax,4), %rax
+     684 :   c0b65:        addq    %rdx, %rax
+      84 :   c0b68:        jmpq    *%rax
+      19 :   c0b6a:        vxorpd  %xmm13, %xmm13, %xmm13
+      14 :   c0b6f:        testq   %rbp, %rbp
+       0 :   c0b72:        je      0xc1f98 <q4_dec_dot4+0x1478>
+      63 :   c0b78:        movq    %rbp, 0x20(%rsp)
+       3 :   c0b7d:        movq    %r13, 0x48(%rsp)
+      31 :   c0b82:        movq    %r9, 0x30(%rsp)
+      17 :   c0b87:        movq    0x8(%rsp), %rdi
+      59 :   c0b8c:        movq    (%rdi), %rax
+     140 :   c0b8f:        movq    0x8(%rdi), %rdx
+      93 :   c0b93:        movq    0x10(%rdi), %rsi
+      49 :   c0b97:        movq    0x18(%rdi), %rdi
+      46 :   c0b9b:        movq    (%rcx), %r8
+      26 :   c0b9e:        movq    0x8(%rcx), %r9
+      47 :   c0ba2:        movq    0x10(%rcx), %r10
+      44 :   c0ba6:        movq    0x18(%rcx), %rcx
+      64 :   c0baa:        movq    (%r12), %r11
+    1032 :   c0bae:        movq    %r11, 0x18(%rsp)
+      62 :   c0bb3:        movq    0x8(%r12), %r11
+     297 :   c0bb8:        movq    %r11, 0x60(%rsp)
+      50 :   c0bbd:        movq    0x10(%r12), %r11
+     317 :   c0bc2:        movq    %r11, 0x50(%rsp)
+      68 :   c0bc7:        movq    0x18(%r12), %r11
+     305 :   c0bcc:        movq    %r11, 0x8(%rsp)
+     108 :   c0bd1:        addq    $0x10, %rdi
+       3 :   c0bd5:        addq    $0x10, %rsi
+      28 :   c0bd9:        addq    $0x10, %rdx
+      23 :   c0bdd:        leaq    0x20(%r14), %r13
+     103 :   c0be1:        addq    $0x10, %rax
+       5 :   c0be5:        leaq    0xd10(%r14), %r11
+      41 :   c0bec:        movq    %r11, 0x40(%rsp)
+      76 :   c0bf1:        xorl    %r11d, %r11d
+      56 :   c0bf4:        vbroadcastss    -0x9faf1(%rip), %xmm0  # 0x2110c
+      92 :   c0bfd:        xorl    %ebx, %ebx
+      25 :   c0bff:        nop
+      98 :   c0c00:        movq    %r11, 0x10(%rsp)
+     110 :   c0c05:        shrl    $0x3, %r11d
+      15 :   c0c09:        shlq    $0x5, %r11
+     690 :   c0c0d:        addq    0x40(%rsp), %r11
+      87 :   c0c12:        xorl    %r12d, %r12d
+      44 :   c0c15:        vpxor   %xmm3, %xmm3, %xmm3
+      18 :   c0c19:        vpxor   %xmm4, %xmm4, %xmm4
+     729 :   c0c1d:        vpxor   %xmm1, %xmm1, %xmm1
+      68 :   c0c21:        vpxor   %xmm2, %xmm2, %xmm2
+      68 :   c0c25:        nopw    %cs:(%rax,%rax)
+      39 :   c0c30:        vpmovsxbw       -0x10(%r13,%r12,8), %ymm6
+    6830 :   c0c37:        vpmovsxbw       (%r13,%r12,8), %ymm5
+     344 :   c0c3e:        vpmovsxbw       -0x10(%rax,%r12,8), %ymm7
+    7232 :   c0c45:        vpmovsxbw       (%rax,%r12,8), %ymm8
+    1081 :   c0c4b:        vpmaddwd        %ymm7, %ymm6, %ymm7
+    2295 :   c0c4f:        vextracti128    $0x1, %ymm7, %xmm9
+    7754 :   c0c55:        vpmaddwd        %ymm5, %ymm8, %ymm8
+     653 :   c0c59:        vextracti128    $0x1, %ymm8, %xmm10
+    3213 :   c0c5f:        vpaddd  %xmm7, %xmm9, %xmm7
+    9015 :   c0c63:        vpaddd  %xmm8, %xmm10, %xmm8
+   14771 :   c0c68:        vpaddd  %xmm7, %xmm8, %xmm7
+    2038 :   c0c6c:        vpshufd $0xee, %xmm7, %xmm8
+     320 :   c0c71:        vpaddd  %xmm7, %xmm8, %xmm7
+   17775 :   c0c75:        vpmovsxbw       -0x10(%rdx,%r12,8), %ymm8
+    1511 :   c0c7c:        vpmovsxbw       (%rdx,%r12,8), %ymm9
+    6069 :   c0c82:        vpmaddwd        %ymm6, %ymm8, %ymm8
+    1269 :   c0c86:        vextracti128    $0x1, %ymm8, %xmm10
+    1046 :   c0c8c:        vpmaddwd        %ymm5, %ymm9, %ymm9
+     798 :   c0c90:        vextracti128    $0x1, %ymm9, %xmm11
+   10600 :   c0c96:        vpaddd  %xmm10, %xmm8, %xmm8
+    3603 :   c0c9b:        vpaddd  %xmm9, %xmm11, %xmm9
+    5234 :   c0ca0:        vpaddd  %xmm9, %xmm8, %xmm8
+    3211 :   c0ca5:        vpshufd $0xee, %xmm8, %xmm9
+    8635 :   c0cab:        vpaddd  %xmm9, %xmm8, %xmm8
+   17198 :   c0cb0:        vphaddd %xmm8, %xmm7, %xmm7
+   24254 :   c0cb5:        vpmovsxbw       -0x10(%rsi,%r12,8), %ymm8
+     468 :   c0cbc:        vpmovsxbw       (%rsi,%r12,8), %ymm9
+    6808 :   c0cc2:        vpmaddwd        %ymm6, %ymm8, %ymm8
+     866 :   c0cc6:        vextracti128    $0x1, %ymm8, %xmm10
+    1163 :   c0ccc:        vpmaddwd        %ymm5, %ymm9, %ymm9
+    1000 :   c0cd0:        vextracti128    $0x1, %ymm9, %xmm11
+   12432 :   c0cd6:        vpaddd  %xmm10, %xmm8, %xmm8
+    3149 :   c0cdb:        vpaddd  %xmm9, %xmm11, %xmm9
+    3350 :   c0ce0:        vpaddd  %xmm9, %xmm8, %xmm8
+    2606 :   c0ce5:        vpshufd $0xee, %xmm8, %xmm9
+    5124 :   c0ceb:        vpmovsxbw       -0x10(%rdi,%r12,8), %ymm10
+     877 :   c0cf2:        vpaddd  %xmm9, %xmm8, %xmm8
+   14941 :   c0cf7:        vpmovsxbw       (%rdi,%r12,8), %ymm9
+    2315 :   c0cfd:        vpmaddwd        %ymm6, %ymm10, %ymm6
+     928 :   c0d01:        vextracti128    $0x1, %ymm6, %xmm10
+    6956 :   c0d07:        vpmaddwd        %ymm5, %ymm9, %ymm5
+    2782 :   c0d0b:        vextracti128    $0x1, %ymm5, %xmm9
+    5519 :   c0d11:        vpaddd  %xmm6, %xmm10, %xmm6
+    7808 :   c0d15:        vpaddd  %xmm5, %xmm9, %xmm5
+   17267 :   c0d19:        vpaddd  %xmm5, %xmm6, %xmm5
+    5755 :   c0d1d:        vpshufd $0xee, %xmm5, %xmm6
+     778 :   c0d22:        vpaddd  %xmm6, %xmm5, %xmm5
+   21127 :   c0d26:        vphaddd %xmm5, %xmm8, %xmm5
+   25601 :   c0d2b:        movl    -0x100(%r11,%r12), %ebp
+     108 :   c0d33:        movl    (%r11,%r12), %r15d
+      39 :   c0d37:        imull   %ebp, %r15d
+      86 :   c0d3b:        vmovd   (%r8,%r12), %xmm6
+    6419 :   c0d41:        vmovd   (%r9,%r12), %xmm8
+     215 :   c0d47:        vpunpcklwd      %xmm8, %xmm6, %xmm6
+     155 :   c0d4c:        vpmovsxwd       %xmm6, %xmm8
+     497 :   c0d51:        vpshufd $0x55, %xmm6, %xmm6
+    6422 :   c0d56:        vpmovsxwd       %xmm6, %xmm6
+    1717 :   c0d5b:        vpaddd  %xmm6, %xmm8, %xmm6
+    6885 :   c0d5f:        vpshufd $0xe8, %xmm7, %xmm7
+     210 :   c0d64:        vmovd   %ebp, %xmm8
+    8568 :   c0d68:        vpbroadcastd    %xmm8, %xmm8
+    1623 :   c0d6d:        vpmulld %xmm8, %xmm7, %xmm7
+   34855 :   c0d72:        vpaddd  %xmm7, %xmm4, %xmm4
+   30648 :   c0d76:        vmovd   %r15d, %xmm7
+      45 :   c0d7b:        vpbroadcastd    %xmm7, %xmm7
+      95 :   c0d80:        vpmulld %xmm6, %xmm7, %xmm6
+   10445 :   c0d85:        vpaddd  %xmm6, %xmm3, %xmm3
+   21275 :   c0d89:        vmovd   (%r10,%r12), %xmm6
+     103 :   c0d8f:        vmovd   (%rcx,%r12), %xmm9
+     100 :   c0d95:        vpunpcklwd      %xmm9, %xmm6, %xmm6
+    1000 :   c0d9a:        vpmovsxwd       %xmm6, %xmm9
+    5681 :   c0d9f:        vpshufd $0x55, %xmm6, %xmm6
+      30 :   c0da4:        vpmovsxwd       %xmm6, %xmm6
+     283 :   c0da9:        vpaddd  %xmm6, %xmm9, %xmm6
+    4048 :   c0dad:        vpshufd $0xe8, %xmm5, %xmm5
+    5368 :   c0db2:        vpmulld %xmm8, %xmm5, %xmm5
+    9145 :   c0db7:        vpmulld %xmm6, %xmm7, %xmm6
+   16689 :   c0dbc:        vpaddd  %xmm5, %xmm2, %xmm2
+    6980 :   c0dc0:        vpaddd  %xmm6, %xmm1, %xmm1
+   22171 :   c0dc4:        addq    $0x4, %r12
+      27 :   c0dc8:        cmpq    $0x20, %r12
+       0 :   c0dcc:        jne     0xc0c30 <q4_dec_dot4+0x110>
+       1 :   c0dd2:        vmovss  0xfd0(%r14,%rbx,4), %xmm5
+      96 :   c0ddc:        vcvtss2sd       %xmm5, %xmm5, %xmm5
+     723 :   c0de0:        vcvtdq2ps       %xmm4, %xmm4
+       3 :   c0de4:        vcvtdq2ps       %xmm3, %xmm3
+      61 :   c0de8:        movq    0x18(%rsp), %r11
+     720 :   c0ded:        vmovss  (%r11,%rbx,4), %xmm6
+     100 :   c0df3:        movq    0x60(%rsp), %r11
+      12 :   c0df8:        vinsertps       $0x10, (%r11,%rbx,4), %xmm6, %xmm6
+     996 :   c0dff:        vfmadd213ps     %xmm4, %xmm0, %xmm3
+      27 :   c0e04:        vcvtps2pd       %xmm6, %xmm4
+     372 :   c0e08:        vmovddup        %xmm5, %xmm5
+    1398 :   c0e0c:        vmulpd  %xmm4, %xmm5, %xmm4
+    1067 :   c0e10:        vcvtps2pd       %xmm3, %xmm3
+     252 :   c0e14:        vfmadd231pd     %xmm3, %xmm4, %xmm12
+    2763 :   c0e19:        vcvtdq2ps       %xmm2, %xmm2
+      57 :   c0e1d:        vcvtdq2ps       %xmm1, %xmm1
+       1 :   c0e21:        vfmadd213ps     %xmm2, %xmm0, %xmm1
+      88 :   c0e26:        movq    0x50(%rsp), %r11
+     735 :   c0e2b:        vmovss  (%r11,%rbx,4), %xmm2
+     139 :   c0e31:        movq    0x8(%rsp), %r11
+       0 :   c0e36:        vinsertps       $0x10, (%r11,%rbx,4), %xmm2, %xmm2
+     899 :   c0e3d:        vcvtps2pd       %xmm2, %xmm2
+     461 :   c0e41:        vmulpd  %xmm2, %xmm5, %xmm2
+    1683 :   c0e45:        vcvtps2pd       %xmm1, %xmm1
+    1443 :   c0e49:        vfmadd231pd     %xmm1, %xmm2, %xmm13
+    2667 :   c0e4e:        incq    %rbx
+      60 :   c0e51:        addq    $0x100, %rdi
+       6 :   c0e58:        addq    $0x100, %rsi
+       2 :   c0e5f:        addq    $0x100, %rdx
+     710 :   c0e66:        addq    $0x100, %r13
+      53 :   c0e6d:        addq    $0x100, %rax
+      19 :   c0e73:        addq    $0x20, %r8
+       1 :   c0e77:        addq    $0x20, %r9
+     699 :   c0e7b:        addq    $0x20, %r10
+      49 :   c0e7f:        addq    $0x20, %rcx
+      17 :   c0e83:        movq    0x10(%rsp), %r11
+       2 :   c0e88:        addq    $0x8, %r11
+     714 :   c0e8c:        cmpq    0x20(%rsp), %rbx
+       0 :   c0e91:        jne     0xc0c00 <q4_dec_dot4+0xe0>
+      14 :   c0e97:        jmp     0xc1f49 <q4_dec_dot4+0x1429>
+      52 :   c0e9c:        testq   %rbp, %rbp
+       0 :   c0e9f:        je      0xc1145 <q4_dec_dot4+0x625>
+      30 :   c0ea5:        movq    %rbp, 0x20(%rsp)
+     294 :   c0eaa:        movq    %r13, 0x48(%rsp)
+      48 :   c0eaf:        movq    %r9, 0x30(%rsp)
+      52 :   c0eb4:        movq    0x8(%rsp), %rsi
+      44 :   c0eb9:        movq    0x10(%rsi), %rax
+     470 :   c0ebd:        movq    (%rsi), %rcx
+      49 :   c0ec0:        movq    0x8(%rsi), %rdx
+      84 :   c0ec4:        movq    0x18(%rsi), %rsi
+      26 :   c0ec8:        movq    (%r12), %rdi
+     471 :   c0ecc:        movq    0x8(%r12), %r8
+      52 :   c0ed1:        movq    0x10(%r12), %r9
+     103 :   c0ed6:        movq    0x18(%r12), %r10
+      69 :   c0edb:        addq    $0x10, %rsi
+     193 :   c0edf:        addq    $0x10, %rax
+      11 :   c0ee3:        addq    $0x10, %rdx
+      81 :   c0ee7:        leaq    0x20(%r14), %r11
+      22 :   c0eeb:        addq    $0x10, %rcx
+     219 :   c0eef:        leaq    0xc10(%r14), %rbx
+      18 :   c0ef6:        xorl    %r15d, %r15d
+      57 :   c0ef9:        xorl    %r12d, %r12d
+      14 :   c0efc:        vxorpd  %xmm13, %xmm13, %xmm13
+     194 :   c0f01:        nopw    %cs:(%rax,%rax)
+     568 :   c0f10:        movl    %r15d, %r13d
+      67 :   c0f13:        shrl    $0x3, %r13d
+      24 :   c0f17:        shlq    $0x5, %r13
+     228 :   c0f1b:        addq    %rbx, %r13
+     547 :   c0f1e:        xorl    %ebp, %ebp
+      72 :   c0f20:        vpxor   %xmm1, %xmm1, %xmm1
+      29 :   c0f24:        vpxor   %xmm0, %xmm0, %xmm0
+     362 :   c0f28:        nopl    (%rax,%rax)
+     591 :   c0f30:        vpmovsxbw       -0x10(%r11,%rbp,8), %ymm3
+    7711 :   c0f37:        vpmovsxbw       (%r11,%rbp,8), %ymm2
+     873 :   c0f3d:        vpmovsxbw       -0x10(%rcx,%rbp,8), %ymm4
+    6944 :   c0f44:        vpmovsxbw       (%rcx,%rbp,8), %ymm5
+    1356 :   c0f4a:        vpmaddwd        %ymm4, %ymm3, %ymm4
+    1318 :   c0f4e:        vextracti128    $0x1, %ymm4, %xmm6
+    7465 :   c0f54:        vpmaddwd        %ymm5, %ymm2, %ymm5
+     302 :   c0f58:        vextracti128    $0x1, %ymm5, %xmm7
+    1723 :   c0f5e:        vpaddd  %xmm6, %xmm4, %xmm4
+    2816 :   c0f62:        vpaddd  %xmm5, %xmm7, %xmm5
+   10342 :   c0f66:        vpaddd  %xmm5, %xmm4, %xmm4
+     988 :   c0f6a:        vpshufd $0xee, %xmm4, %xmm5
+     324 :   c0f6f:        vpaddd  %xmm5, %xmm4, %xmm4
+    8760 :   c0f73:        vpmovsxbw       -0x10(%rdx,%rbp,8), %ymm5
+    4107 :   c0f7a:        vpmovsxbw       (%rdx,%rbp,8), %ymm6
+    3516 :   c0f80:        vpmaddwd        %ymm5, %ymm3, %ymm5
+    3905 :   c0f84:        vextracti128    $0x1, %ymm5, %xmm7
+     574 :   c0f8a:        vpmaddwd        %ymm6, %ymm2, %ymm6
+     459 :   c0f8e:        vextracti128    $0x1, %ymm6, %xmm8
+    6030 :   c0f94:        vpaddd  %xmm7, %xmm5, %xmm5
+    5900 :   c0f98:        vpaddd  %xmm6, %xmm8, %xmm6
+    3996 :   c0f9c:        vpaddd  %xmm6, %xmm5, %xmm5
+    3000 :   c0fa0:        vpshufd $0xee, %xmm5, %xmm6
+    5961 :   c0fa5:        vpaddd  %xmm6, %xmm5, %xmm5
+   22364 :   c0fa9:        vphaddd %xmm5, %xmm4, %xmm4
+   19791 :   c0fae:        vpmovsxbw       -0x10(%rax,%rbp,8), %ymm5
+    1136 :   c0fb5:        vpmovsxbw       (%rax,%rbp,8), %ymm6
+    6367 :   c0fbb:        vpmaddwd        %ymm5, %ymm3, %ymm5
+     961 :   c0fbf:        vextracti128    $0x1, %ymm5, %xmm7
+     545 :   c0fc5:        vpmaddwd        %ymm6, %ymm2, %ymm6
+     667 :   c0fc9:        vextracti128    $0x1, %ymm6, %xmm8
+   12559 :   c0fcf:        vpaddd  %xmm7, %xmm5, %xmm5
+    2534 :   c0fd3:        vpaddd  %xmm6, %xmm8, %xmm6
+    3204 :   c0fd7:        vpaddd  %xmm6, %xmm5, %xmm5
+    1498 :   c0fdb:        vpshufd $0xee, %xmm5, %xmm6
+    4525 :   c0fe0:        vpaddd  %xmm6, %xmm5, %xmm5
+   14960 :   c0fe4:        vpmovsxbw       -0x10(%rsi,%rbp,8), %ymm6
+     254 :   c0feb:        vpmovsxbw       (%rsi,%rbp,8), %ymm7
+    7067 :   c0ff1:        vpmaddwd        %ymm6, %ymm3, %ymm3
+    1085 :   c0ff5:        vextracti128    $0x1, %ymm3, %xmm6
+    3684 :   c0ffb:        vpmaddwd        %ymm7, %ymm2, %ymm2
+    2676 :   c0fff:        vextracti128    $0x1, %ymm2, %xmm7
+   12133 :   c1005:        vpaddd  %xmm6, %xmm3, %xmm3
+    5970 :   c1009:        vpaddd  %xmm2, %xmm7, %xmm2
+   10091 :   c100d:        vpaddd  %xmm2, %xmm3, %xmm2
+    6132 :   c1011:        vpshufd $0xee, %xmm2, %xmm3
+    5370 :   c1016:        vpaddd  %xmm3, %xmm2, %xmm2
+   21306 :   c101a:        vphaddd %xmm2, %xmm5, %xmm2
+   24514 :   c101f:        vpshufd $0xe8, %xmm4, %xmm3
+     257 :   c1024:        vpbroadcastd    (%r13,%rbp), %xmm4
+      17 :   c102b:        vpmulld %xmm4, %xmm3, %xmm3
+    8339 :   c1030:        vpshufd $0xe8, %xmm2, %xmm2
+     356 :   c1035:        vpmulld %xmm4, %xmm2, %xmm2
+   58737 :   c103a:        vpaddd  %xmm3, %xmm1, %xmm1
+     205 :   c103e:        vpaddd  %xmm2, %xmm0, %xmm0
+   33592 :   c1042:        addq    $0x4, %rbp
+       1 :   c1046:        cmpq    $0x20, %rbp
+       0 :   c104a:        jne     0xc0f30 <q4_dec_dot4+0x410>
+       0 :   c1050:        vmovss  0xfd0(%r14,%r12,4), %xmm2
+       5 :   c105a:        vcvtss2sd       %xmm2, %xmm2, %xmm2
+     814 :   c105e:        vmovss  (%rdi,%r12,4), %xmm3
+      42 :   c1064:        vinsertps       $0x10, (%r8,%r12,4), %xmm3, %xmm3
+     844 :   c106b:        vcvtps2pd       %xmm3, %xmm3
+      35 :   c106f:        vcvtdq2ps       %xmm1, %xmm1
+       0 :   c1073:        vmovddup        %xmm2, %xmm2
+     872 :   c1077:        vcvtps2pd       %xmm1, %xmm1
+      41 :   c107b:        vmulpd  %xmm3, %xmm2, %xmm3
+      44 :   c107f:        vfmadd231pd     %xmm1, %xmm3, %xmm12
+    1338 :   c1084:        vcvtdq2ps       %xmm0, %xmm0
+       3 :   c1088:        vmovss  (%r9,%r12,4), %xmm1
+      28 :   c108e:        vinsertps       $0x10, (%r10,%r12,4), %xmm1, %xmm1
+     903 :   c1095:        vcvtps2pd       %xmm1, %xmm1
+      97 :   c1099:        vmulpd  %xmm1, %xmm2, %xmm1
+    1030 :   c109d:        vcvtps2pd       %xmm0, %xmm0
+    2217 :   c10a1:        vfmadd231pd     %xmm0, %xmm1, %xmm13
+    3338 :   c10a6:        incq    %r12
+      29 :   c10a9:        addq    $0x100, %rsi
+       8 :   c10b0:        addq    $0x100, %rax
+       0 :   c10b6:        addq    $0x100, %rdx
+     814 :   c10bd:        addq    $0x100, %r11
+      48 :   c10c4:        addq    $0x100, %rcx
+       4 :   c10cb:        addq    $0x8, %r15
+       0 :   c10cf:        cmpq    0x20(%rsp), %r12
+       0 :   c10d4:        jne     0xc0f10 <q4_dec_dot4+0x3f0>
+     278 :   c10da:        jmp     0xc1f49 <q4_dec_dot4+0x1429>
+      21 :   c10df:        movl    0x317e6(%rip), %r10d  # 0xf28cc <q4_iq2xs_vec_enabled.mode>
+      20 :   c10e6:        testl   %r10d, %r10d
+       0 :   c10e9:        js      0xc1153 <q4_dec_dot4+0x633>
+      37 :   c10eb:        movl    0x317df(%rip), %ecx  # 0xf28d0 <q4_iq2xs_intacc_enabled.mode>
+      93 :   c10f1:        testl   %ecx, %ecx
+       0 :   c10f3:        js      0xc118e <q4_dec_dot4+0x66e>
+      41 :   c10f9:        vxorpd  %xmm13, %xmm13, %xmm13
+       4 :   c10fe:        testq   %rbp, %rbp
+       0 :   c1101:        jne     0xc11cc <q4_dec_dot4+0x6ac>
+       0 :   c1107:        jmp     0xc1f98 <q4_dec_dot4+0x1478>
+       0 :   c110c:        movl    0x317b6(%rip), %edi  # 0xf28c8 <q4_iq1m_vec_enabled.mode>
+       0 :   c1112:        testl   %edi, %edi
+       0 :   c1114:        js      0xc1474 <q4_dec_dot4+0x954>
+       0 :   c111a:        movl    0x31794(%rip), %ecx  # 0xf28b4 <q4_iq1m_intacc_enabled.mode>
+       0 :   c1120:        testl   %ecx, %ecx
+       0 :   c1122:        js      0xc1b14 <q4_dec_dot4+0xff4>
+       0 :   c1128:        vxorpd  %xmm13, %xmm13, %xmm13
+       0 :   c112d:        testq   %rbp, %rbp
+       0 :   c1130:        jne     0xc1b5b <q4_dec_dot4+0x103b>
+       0 :   c1136:        jmp     0xc1f98 <q4_dec_dot4+0x1478>
+       0 :   c113b:        vxorpd  %xmm13, %xmm13, %xmm13
+       0 :   c1140:        jmp     0xc1f98 <q4_dec_dot4+0x1478>
+       0 :   c1145:        vxorpd  %xmm13, %xmm13, %xmm13
+       0 :   c114a:        vxorpd  %xmm0, %xmm0, %xmm0
+       0 :   c114e:        jmp     0xc1f5b <q4_dec_dot4+0x143b>
+       0 :   c1153:        movq    %r9, %rbx
+       0 :   c1156:        leaq    -0xbceda(%rip), %rdi  # 0x4283
+       0 :   c115d:        callq   0xecf90 <_fini+0x17c>
+       0 :   c1162:        xorl    %r10d, %r10d
+       0 :   c1165:        testq   %rax, %rax
+       0 :   c1168:        je      0xc1171 <q4_dec_dot4+0x651>
+       0 :   c116a:        cmpb    $0x31, (%rax)
+       0 :   c116d:        sete    %r10b
+       0 :   c1171:        movl    %r10d, 0x31754(%rip)  # 0xf28cc <q4_iq2xs_vec_enabled.mode>
+       0 :   c1178:        movq    %rbx, %r9
+       0 :   c117b:        vxorpd  %xmm12, %xmm12, %xmm12
+       0 :   c1180:        movl    0x3174a(%rip), %ecx  # 0xf28d0 <q4_iq2xs_intacc_enabled.mode>
+       0 :   c1186:        testl   %ecx, %ecx
+       0 :   c1188:        jns     0xc10f9 <q4_dec_dot4+0x5d9>
+       0 :   c118e:        movl    %r10d, %r15d
+       0 :   c1191:        movq    %r9, %rbx
+       0 :   c1194:        leaq    -0xba3be(%rip), %rdi  # 0x6ddd
+       0 :   c119b:        callq   0xecf90 <_fini+0x17c>
+       0 :   c11a0:        xorl    %ecx, %ecx
+       0 :   c11a2:        testq   %rax, %rax
+       0 :   c11a5:        je      0xc11ad <q4_dec_dot4+0x68d>
+       0 :   c11a7:        cmpb    $0x31, (%rax)
+       0 :   c11aa:        sete    %cl
+       0 :   c11ad:        movl    %ecx, 0x3171d(%rip)  # 0xf28d0 <q4_iq2xs_intacc_enabled.mode>
+       0 :   c11b3:        movq    %rbx, %r9
+       0 :   c11b6:        vxorpd  %xmm12, %xmm12, %xmm12
+       0 :   c11bb:        movl    %r15d, %r10d
+       0 :   c11be:        vxorpd  %xmm13, %xmm13, %xmm13
+       0 :   c11c3:        testq   %rbp, %rbp
+       0 :   c11c6:        je      0xc1f98 <q4_dec_dot4+0x1478>
+      28 :   c11cc:        movq    %rbp, 0x20(%rsp)
+       4 :   c11d1:        movq    %r13, 0x48(%rsp)
+      54 :   c11d6:        movq    %r9, 0x30(%rsp)
+       3 :   c11db:        testl   %ecx, %ecx
+       0 :   c11dd:        je      0xc149a <q4_dec_dot4+0x97a>
+       0 :   c11e3:        movq    0x8(%rsp), %rsi
+       0 :   c11e8:        movq    (%rsi), %rax
+       0 :   c11eb:        movq    0x8(%rsi), %rcx
+       0 :   c11ef:        movq    0x10(%rsi), %rdx
+       0 :   c11f3:        movq    0x18(%rsi), %rsi
+       0 :   c11f7:        movq    (%r12), %rdi
+       0 :   c11fb:        movq    %rdi, 0x10(%rsp)
+       0 :   c1200:        movq    0x8(%r12), %rdi
+       0 :   c1205:        movq    %rdi, 0x18(%rsp)
+       0 :   c120a:        movq    0x10(%r12), %r9
+       0 :   c120f:        movq    0x18(%r12), %r10
+       0 :   c1214:        addq    $0x10, %rsi
+       0 :   c1218:        addq    $0x10, %rdx
+       0 :   c121c:        addq    $0x10, %rcx
+       0 :   c1220:        leaq    0x20(%r14), %r11
+       0 :   c1224:        addq    $0x10, %rax
+       0 :   c1228:        leaq    0xf90(%r14), %rbx
+       0 :   c122f:        xorl    %r15d, %r15d
+       0 :   c1232:        vmovsd  -0x9ff42(%rip), %xmm0  # 0x212f8
+       0 :   c123a:        xorl    %r12d, %r12d
+       0 :   c123d:        nopl    (%rax)
+       0 :   c1240:        movl    %r15d, %r13d
+       0 :   c1243:        andl    $-0x8, %r13d
+       0 :   c1247:        addq    %rbx, %r13
+       0 :   c124a:        xorl    %ebp, %ebp
+       0 :   c124c:        vpxor   %xmm2, %xmm2, %xmm2
+       0 :   c1250:        vpxor   %xmm1, %xmm1, %xmm1
+       0 :   c1254:        nopw    %cs:(%rax,%rax)
+       0 :   c1260:        movzbl  -0x40(%r13), %r8d
+       0 :   c1265:        vpmovsxbw       -0x10(%r11,%rbp), %ymm4
+       0 :   c126c:        vpmovsxbw       (%r11,%rbp), %ymm3
+       0 :   c1272:        movzbl  (%r13), %edi
+       0 :   c1277:        vpmovsxbw       -0x10(%rax,%rbp), %ymm5
+       0 :   c127e:        vpmaddwd        %ymm5, %ymm4, %ymm5
+       0 :   c1282:        vextracti128    $0x1, %ymm5, %xmm6
+       0 :   c1288:        vpaddd  %xmm6, %xmm5, %xmm5
+       0 :   c128c:        vpshufd $0xee, %xmm5, %xmm6
+       0 :   c1291:        vpaddd  %xmm6, %xmm5, %xmm5
+       0 :   c1295:        vpmovsxbw       (%rax,%rbp), %ymm6
+       0 :   c129b:        vpmaddwd        %ymm6, %ymm3, %ymm6
+       0 :   c129f:        vextracti128    $0x1, %ymm6, %xmm7
+       0 :   c12a5:        vpaddd  %xmm7, %xmm6, %xmm6
+       0 :   c12a9:        vpshufd $0xee, %xmm6, %xmm7
+       0 :   c12ae:        vpmovsxbw       -0x10(%rcx,%rbp), %ymm8
+       0 :   c12b5:        vpmaddwd        %ymm4, %ymm8, %ymm8
+       0 :   c12b9:        vextracti128    $0x1, %ymm8, %xmm9
+       0 :   c12bf:        vpaddd  %xmm9, %xmm8, %xmm8
+       0 :   c12c4:        vpshufd $0xee, %xmm8, %xmm9
+       0 :   c12ca:        vpaddd  %xmm9, %xmm8, %xmm8
+       0 :   c12cf:        vphaddd %xmm8, %xmm5, %xmm5
+       0 :   c12d4:        vpaddd  %xmm7, %xmm6, %xmm6
+       0 :   c12d8:        vpmovsxbw       (%rcx,%rbp), %ymm7
+       0 :   c12de:        vpmaddwd        %ymm7, %ymm3, %ymm7
+       0 :   c12e2:        vextracti128    $0x1, %ymm7, %xmm8
+       0 :   c12e8:        vpaddd  %xmm7, %xmm8, %xmm7
+       0 :   c12ec:        vpshufd $0xee, %xmm7, %xmm8
+       0 :   c12f1:        vpaddd  %xmm7, %xmm8, %xmm7
+       0 :   c12f5:        vphaddd %xmm7, %xmm6, %xmm6
+       0 :   c12fa:        vpshufd $0xe8, %xmm5, %xmm7
+       0 :   c12ff:        vmovd   %r8d, %xmm5
+       0 :   c1304:        vpbroadcastd    %xmm5, %xmm5
+       0 :   c1309:        vpmulld %xmm5, %xmm7, %xmm7
+       0 :   c130e:        vpaddd  %xmm2, %xmm7, %xmm2
+       0 :   c1312:        vpshufd $0xe8, %xmm6, %xmm7
+       0 :   c1317:        vmovd   %edi, %xmm6
+       0 :   c131b:        vpbroadcastd    %xmm6, %xmm6
+       0 :   c1320:        vpmulld %xmm6, %xmm7, %xmm7
+       0 :   c1325:        vpmovsxbw       -0x10(%rdx,%rbp), %ymm8
+       0 :   c132c:        vpmaddwd        %ymm4, %ymm8, %ymm8
+       0 :   c1330:        vextracti128    $0x1, %ymm8, %xmm9
+       0 :   c1336:        vpaddd  %xmm9, %xmm8, %xmm8
+       0 :   c133b:        vpshufd $0xee, %xmm8, %xmm9
+       0 :   c1341:        vpaddd  %xmm9, %xmm8, %xmm8
+       0 :   c1346:        vpmovsxbw       (%rdx,%rbp), %ymm9
+       0 :   c134c:        vpmaddwd        %ymm3, %ymm9, %ymm9
+       0 :   c1350:        vextracti128    $0x1, %ymm9, %xmm10
+       0 :   c1356:        vpaddd  %xmm10, %xmm9, %xmm9
+       0 :   c135b:        vpmovsxbw       -0x10(%rsi,%rbp), %ymm10
+       0 :   c1362:        vpmaddwd        %ymm4, %ymm10, %ymm4
+       0 :   c1366:        vextracti128    $0x1, %ymm4, %xmm10
+       0 :   c136c:        vpaddd  %xmm4, %xmm10, %xmm4
+       0 :   c1370:        vpshufd $0xee, %xmm4, %xmm10
+       0 :   c1375:        vpaddd  %xmm4, %xmm10, %xmm4
+       0 :   c1379:        vphaddd %xmm4, %xmm8, %xmm4
+       0 :   c137e:        vpshufd $0xee, %xmm9, %xmm8
+       0 :   c1384:        vpaddd  %xmm8, %xmm9, %xmm8
+       0 :   c1389:        vpmovsxbw       (%rsi,%rbp), %ymm9
+       0 :   c138f:        vpmaddwd        %ymm3, %ymm9, %ymm3
+       0 :   c1393:        vextracti128    $0x1, %ymm3, %xmm9
+       0 :   c1399:        vpaddd  %xmm3, %xmm9, %xmm3
+       0 :   c139d:        vpshufd $0xee, %xmm3, %xmm9
+       0 :   c13a2:        vpaddd  %xmm3, %xmm9, %xmm3
+       0 :   c13a6:        vphaddd %xmm3, %xmm8, %xmm3
+       0 :   c13ab:        vpaddd  %xmm7, %xmm2, %xmm2
+       0 :   c13af:        vpshufd $0xe8, %xmm4, %xmm4
+       0 :   c13b4:        vpmulld %xmm5, %xmm4, %xmm4
+       0 :   c13b9:        vpaddd  %xmm1, %xmm4, %xmm1
+       0 :   c13bd:        vpshufd $0xe8, %xmm3, %xmm3
+       0 :   c13c2:        vpmulld %xmm6, %xmm3, %xmm3
+       0 :   c13c7:        vpaddd  %xmm3, %xmm1, %xmm1
+       0 :   c13cb:        addq    $0x20, %rbp
+       0 :   c13cf:        incq    %r13
+       0 :   c13d2:        cmpq    $0x100, %rbp
+       0 :   c13d9:        jne     0xc1260 <q4_dec_dot4+0x740>
+       0 :   c13df:        vmovss  0xfd0(%r14,%r12,4), %xmm3
+       0 :   c13e9:        vcvtss2sd       %xmm3, %xmm3, %xmm3
+       0 :   c13ed:        vmulsd  %xmm0, %xmm3, %xmm3
+       0 :   c13f1:        vcvtdq2pd       %xmm2, %xmm2
+       0 :   c13f5:        vmovddup        %xmm3, %xmm3
+       0 :   c13f9:        vmulpd  %xmm2, %xmm3, %xmm2
+       0 :   c13fd:        movq    0x10(%rsp), %rdi
+       0 :   c1402:        vmovss  (%rdi,%r12,4), %xmm4
+       0 :   c1408:        movq    0x18(%rsp), %rdi
+       0 :   c140d:        vinsertps       $0x10, (%rdi,%r12,4), %xmm4, %xmm4
+       0 :   c1414:        vcvtps2pd       %xmm4, %xmm4
+       0 :   c1418:        vcvtdq2pd       %xmm1, %xmm1
+       0 :   c141c:        vfmadd231pd     %xmm4, %xmm2, %xmm12
+       0 :   c1421:        vmovss  (%r9,%r12,4), %xmm2
+       0 :   c1427:        vinsertps       $0x10, (%r10,%r12,4), %xmm2, %xmm2
+       0 :   c142e:        vmulpd  %xmm1, %xmm3, %xmm1
+       0 :   c1432:        vcvtps2pd       %xmm2, %xmm2
+       0 :   c1436:        vfmadd231pd     %xmm2, %xmm1, %xmm13
+       0 :   c143b:        incq    %r12
+       0 :   c143e:        addq    $0x100, %rsi
+       0 :   c1445:        addq    $0x100, %rdx
+       0 :   c144c:        addq    $0x100, %rcx
+       0 :   c1453:        addq    $0x100, %r11
+       0 :   c145a:        addq    $0x100, %rax
+       0 :   c1460:        addq    $0x8, %r15
+       0 :   c1464:        cmpq    0x20(%rsp), %r12
+       0 :   c1469:        jne     0xc1240 <q4_dec_dot4+0x720>
+       0 :   c146f:        jmp     0xc1f49 <q4_dec_dot4+0x1429>
+       0 :   c1474:        movq    %r9, %r15
+       0 :   c1477:        leaq    -0xbb4dd(%rip), %rdi  # 0x5fa1
+       0 :   c147e:        callq   0xecf90 <_fini+0x17c>
+       0 :   c1483:        testq   %rax, %rax
+       0 :   c1486:        je      0xc1af3 <q4_dec_dot4+0xfd3>
+       0 :   c148c:        xorl    %edi, %edi
+       0 :   c148e:        cmpb    $0x30, (%rax)
+       0 :   c1491:        setne   %dil
+       0 :   c1495:        jmp     0xc1af8 <q4_dec_dot4+0xfd8>
+      41 :   c149a:        movl    0x31434(%rip), %ecx  # 0xf28d4 <q4_iq2xs_batch_enabled.mode>
+      43 :   c14a0:        leaq    0xa10(%r14), %r11
+      32 :   c14a7:        addq    $0x20, %r14
+       6 :   c14ab:        movl    $0x10, %ebp
+      19 :   c14b0:        xorl    %r15d, %r15d
+      16 :   c14b3:        xorl    %r13d, %r13d
+      28 :   c14b6:        movq    0x8(%rsp), %r9
+       4 :   c14bb:        movl    %r10d, 0x10(%rsp)
+      25 :   c14c0:        movq    %r11, 0x18(%rsp)
+      19 :   c14c5:        jmp     0xc1535 <q4_dec_dot4+0xa15>
+       0 :   c14c7:        nopw    (%rax,%rax)
+     142 :   c14d0:        movq    (%r12), %rax
+       1 :   c14d4:        movq    0x8(%r12), %rdx
+       0 :   c14d9:        vmovss  (%rax,%r13,4), %xmm1
+       4 :   c14df:        vinsertps       $0x10, (%rdx,%r13,4), %xmm1, %xmm1
+     130 :   c14e6:        vcvtps2pd       %xmm1, %xmm1
+      12 :   c14ea:        movq    0x10(%r12), %rax
+     138 :   c14ef:        movq    0x18(%r12), %rdx
+       0 :   c14f4:        vmovss  (%rax,%r13,4), %xmm2
+       2 :   c14fa:        vinsertps       $0x10, (%rdx,%r13,4), %xmm2, %xmm2
+     137 :   c1501:        vcvtps2pd       %xmm2, %xmm2
+      67 :   c1505:        vfmadd231pd     %xmm0, %xmm1, %xmm12
+      88 :   c150a:        vextractf128    $0x1, %ymm0, %xmm0
+      61 :   c1510:        vfmadd231pd     %xmm0, %xmm2, %xmm13
+     325 :   c1515:        incq    %r13
+       3 :   c1518:        addq    $0x8, %r15
+       0 :   c151c:        addq    $0x100, %rbp
+       0 :   c1523:        addq    $0x100, %r14
+     138 :   c152a:        cmpq    0x20(%rsp), %r13
+       0 :   c152f:        je      0xc1f49 <q4_dec_dot4+0x1429>
+      28 :   c1535:        movl    %r15d, %ebx
+       5 :   c1538:        shrl    $0x3, %ebx
+      27 :   c153b:        shlq    $0x6, %rbx
+     100 :   c153f:        addq    %r11, %rbx
+      28 :   c1542:        testl   %r10d, %r10d
+       0 :   c1545:        je      0xc1710 <q4_dec_dot4+0xbf0>
+       0 :   c154b:        movq    0x18(%r9), %rax
+       0 :   c154f:        addq    %rbp, %rax
+       0 :   c1552:        movq    0x10(%r9), %rdx
+       0 :   c1556:        addq    %rbp, %rdx
+       0 :   c1559:        movq    0x8(%r9), %rsi
+       0 :   c155d:        addq    %rbp, %rsi
+       0 :   c1560:        movq    (%r9), %rdi
+       0 :   c1563:        addq    %rbp, %rdi
+       0 :   c1566:        vxorpd  %xmm0, %xmm0, %xmm0
+       0 :   c156a:        xorl    %r8d, %r8d
+       0 :   c156d:        nopl    (%rax)
+       0 :   c1570:        vpmovsxbw       -0x10(%r14,%r8,4), %ymm4
+       0 :   c1577:        vpmovsxbw       (%r14,%r8,4), %ymm2
+       0 :   c157d:        vpmovsxbw       -0x10(%rdi,%r8,4), %ymm1
+       0 :   c1584:        vpmaddwd        %ymm1, %ymm4, %ymm1
+       0 :   c1588:        vextracti128    $0x1, %ymm1, %xmm3
+       0 :   c158e:        vpaddd  %xmm3, %xmm1, %xmm1
+       0 :   c1592:        vpsrldq $0x8, %xmm1, %xmm3
+       0 :   c1597:        vpaddd  %xmm3, %xmm1, %xmm3
+       0 :   c159b:        vpmovsxbw       (%rdi,%r8,4), %ymm1
+       0 :   c15a1:        vpmaddwd        %ymm1, %ymm2, %ymm1
+       0 :   c15a5:        vextracti128    $0x1, %ymm1, %xmm5
+       0 :   c15ab:        vpaddd  %xmm5, %xmm1, %xmm1
+       0 :   c15af:        vpsrldq $0x8, %xmm1, %xmm5
+       0 :   c15b4:        vpaddd  %xmm5, %xmm1, %xmm1
+       0 :   c15b8:        vpmovsxbw       -0x10(%rsi,%r8,4), %ymm5
+       0 :   c15bf:        vpmaddwd        %ymm5, %ymm4, %ymm5
+       0 :   c15c3:        vextracti128    $0x1, %ymm5, %xmm6
+       0 :   c15c9:        vpaddd  %xmm6, %xmm5, %xmm5
+       0 :   c15cd:        vpsrldq $0x8, %xmm5, %xmm6
+       0 :   c15d2:        vpmovsxbw       (%rsi,%r8,4), %ymm7
+       0 :   c15d8:        vpaddd  %xmm6, %xmm5, %xmm6
+       0 :   c15dc:        vpmaddwd        %ymm7, %ymm2, %ymm5
+       0 :   c15e0:        vextracti128    $0x1, %ymm5, %xmm7
+       0 :   c15e6:        vpaddd  %xmm7, %xmm5, %xmm5
+       0 :   c15ea:        vpsrldq $0x8, %xmm5, %xmm7
+       0 :   c15ef:        vpaddd  %xmm7, %xmm5, %xmm5
+       0 :   c15f3:        vpmovsxbw       -0x10(%rdx,%r8,4), %ymm7
+       0 :   c15fa:        vpmaddwd        %ymm7, %ymm4, %ymm7
+       0 :   c15fe:        vextracti128    $0x1, %ymm7, %xmm8
+       0 :   c1604:        vpaddd  %xmm7, %xmm8, %xmm7
+       0 :   c1608:        vpsrldq $0x8, %xmm7, %xmm8
+       0 :   c160d:        vpaddd  %xmm7, %xmm8, %xmm7
+       0 :   c1611:        vpmovsxbw       (%rdx,%r8,4), %ymm8
+       0 :   c1617:        vpmaddwd        %ymm2, %ymm8, %ymm8
+       0 :   c161b:        vextracti128    $0x1, %ymm8, %xmm9
+       0 :   c1621:        vpaddd  %xmm9, %xmm8, %xmm8
+       0 :   c1626:        vpsrldq $0x8, %xmm8, %xmm9
+       0 :   c162c:        vpaddd  %xmm9, %xmm8, %xmm8
+       0 :   c1631:        vpmovsxbw       -0x10(%rax,%r8,4), %ymm9
+       0 :   c1638:        vpmaddwd        %ymm4, %ymm9, %ymm4
+       0 :   c163c:        vextracti128    $0x1, %ymm4, %xmm9
+       0 :   c1642:        vpaddd  %xmm4, %xmm9, %xmm4
+       0 :   c1646:        vpsrldq $0x8, %xmm4, %xmm9
+       0 :   c164b:        vpmovsxbw       (%rax,%r8,4), %ymm10
+       0 :   c1651:        vpaddd  %xmm4, %xmm9, %xmm4
+       0 :   c1655:        vpmaddwd        %ymm2, %ymm10, %ymm2
+       0 :   c1659:        vextracti128    $0x1, %ymm2, %xmm9
+       0 :   c165f:        vpaddd  %xmm2, %xmm9, %xmm2
+       0 :   c1663:        vpsrldq $0x8, %xmm2, %xmm9
+       0 :   c1668:        vpaddd  %xmm2, %xmm9, %xmm2
+       0 :   c166c:        vpunpckldq      %xmm6, %xmm3, %xmm9
+       0 :   c1670:        vpshufd $0x55, %xmm3, %xmm3
+       0 :   c1675:        vpblendd        $0x2, %xmm6, %xmm3, %xmm3
+       0 :   c167b:        vpunpcklqdq     %xmm7, %xmm9, %xmm6
+       0 :   c167f:        vinsertps       $0x68, %xmm7, %xmm3, %xmm3
+       0 :   c1685:        vpbroadcastd    %xmm4, %xmm7
+       0 :   c168a:        vpblendd        $0x8, %xmm7, %xmm6, %xmm6
+       0 :   c1690:        vinsertps       $0x70, %xmm4, %xmm3, %xmm3
+       0 :   c1696:        vpaddd  %xmm3, %xmm6, %xmm3
+       0 :   c169a:        vpunpckldq      %xmm5, %xmm1, %xmm4
+       0 :   c169e:        vpshufd $0x55, %xmm1, %xmm1
+       0 :   c16a3:        vpblendd        $0x2, %xmm5, %xmm1, %xmm1
+       0 :   c16a9:        vpunpcklqdq     %xmm8, %xmm4, %xmm4
+       0 :   c16ae:        vinsertps       $0x68, %xmm8, %xmm1, %xmm1
+       0 :   c16b4:        vpbroadcastd    %xmm2, %xmm5
+       0 :   c16b9:        vpblendd        $0x8, %xmm5, %xmm4, %xmm4
+       0 :   c16bf:        vinsertps       $0x70, %xmm2, %xmm1, %xmm1
+       0 :   c16c5:        vpaddd  %xmm1, %xmm4, %xmm1
+       0 :   c16c9:        vcvtdq2pd       %xmm3, %ymm2
+       0 :   c16cd:        vcvtdq2pd       %xmm1, %ymm1
+       0 :   c16d1:        vbroadcastsd    -0x200(%rbx,%r8), %ymm3
+       0 :   c16db:        vmulpd  %ymm2, %ymm3, %ymm2
+       0 :   c16df:        vbroadcastsd    (%rbx,%r8), %ymm3
+       0 :   c16e5:        vfmadd213pd     %ymm2, %ymm1, %ymm3
+       0 :   c16ea:        vaddpd  %ymm3, %ymm0, %ymm0
+       0 :   c16ee:        addq    $0x8, %r8
+       0 :   c16f2:        cmpq    $0x40, %r8
+       0 :   c16f6:        jne     0xc1570 <q4_dec_dot4+0xa50>
+       0 :   c16fc:        jmp     0xc14d0 <q4_dec_dot4+0x9b0>
+       0 :   c1701:        nopw    %cs:(%rax,%rax)
+       0 :   c1710:        testl   %ecx, %ecx
+       0 :   c1712:        js      0xc18e1 <q4_dec_dot4+0xdc1>
+      23 :   c1718:        movq    (%r9), %rax
+      93 :   c171b:        testl   %ecx, %ecx
+       0 :   c171d:        je      0xc1935 <q4_dec_dot4+0xe15>
+       0 :   c1723:        movq    0x18(%r9), %rdx
+       0 :   c1727:        addq    %rbp, %rdx
+       0 :   c172a:        movq    0x10(%r9), %rsi
+       0 :   c172e:        addq    %rbp, %rsi
+       0 :   c1731:        movq    0x8(%r9), %rdi
+       0 :   c1735:        addq    %rbp, %rdi
+       0 :   c1738:        addq    %rbp, %rax
+       0 :   c173b:        vxorpd  %xmm0, %xmm0, %xmm0
+       0 :   c173f:        xorl    %r8d, %r8d
+       0 :   c1742:        nopw    %cs:(%rax,%rax)
+       0 :   c1750:        vpmovsxbw       -0x10(%r14,%r8,4), %ymm4
+       0 :   c1757:        vpmovsxbw       (%r14,%r8,4), %ymm2
+       0 :   c175d:        vpmovsxbw       -0x10(%rax,%r8,4), %ymm1
+       0 :   c1764:        vpmaddwd        %ymm1, %ymm4, %ymm1
+       0 :   c1768:        vextracti128    $0x1, %ymm1, %xmm3
+       0 :   c176e:        vpaddd  %xmm3, %xmm1, %xmm1
+       0 :   c1772:        vpsrldq $0x8, %xmm1, %xmm3
+       0 :   c1777:        vpaddd  %xmm3, %xmm1, %xmm3
+       0 :   c177b:        vpmovsxbw       (%rax,%r8,4), %ymm1
+       0 :   c1781:        vpmaddwd        %ymm1, %ymm2, %ymm1
+       0 :   c1785:        vextracti128    $0x1, %ymm1, %xmm5
+       0 :   c178b:        vpaddd  %xmm5, %xmm1, %xmm1
+       0 :   c178f:        vpsrldq $0x8, %xmm1, %xmm5
+       0 :   c1794:        vpaddd  %xmm5, %xmm1, %xmm1
+       0 :   c1798:        vpmovsxbw       -0x10(%rdi,%r8,4), %ymm5
+       0 :   c179f:        vpmaddwd        %ymm5, %ymm4, %ymm5
+       0 :   c17a3:        vextracti128    $0x1, %ymm5, %xmm6
+       0 :   c17a9:        vpaddd  %xmm6, %xmm5, %xmm5
+       0 :   c17ad:        vpsrldq $0x8, %xmm5, %xmm6
+       0 :   c17b2:        vpmovsxbw       (%rdi,%r8,4), %ymm7
+       0 :   c17b8:        vpaddd  %xmm6, %xmm5, %xmm6
+       0 :   c17bc:        vpmaddwd        %ymm7, %ymm2, %ymm5
+       0 :   c17c0:        vextracti128    $0x1, %ymm5, %xmm7
+       0 :   c17c6:        vpaddd  %xmm7, %xmm5, %xmm5
+       0 :   c17ca:        vpsrldq $0x8, %xmm5, %xmm7
+       0 :   c17cf:        vpaddd  %xmm7, %xmm5, %xmm5
+       0 :   c17d3:        vpmovsxbw       -0x10(%rsi,%r8,4), %ymm7
+       0 :   c17da:        vpmaddwd        %ymm7, %ymm4, %ymm7
+       0 :   c17de:        vextracti128    $0x1, %ymm7, %xmm8
+       0 :   c17e4:        vpaddd  %xmm7, %xmm8, %xmm7
+       0 :   c17e8:        vpsrldq $0x8, %xmm7, %xmm8
+       0 :   c17ed:        vpaddd  %xmm7, %xmm8, %xmm7
+       0 :   c17f1:        vpmovsxbw       (%rsi,%r8,4), %ymm8
+       0 :   c17f7:        vpmaddwd        %ymm2, %ymm8, %ymm8
+       0 :   c17fb:        vextracti128    $0x1, %ymm8, %xmm9
+       0 :   c1801:        vpaddd  %xmm9, %xmm8, %xmm8
+       0 :   c1806:        vpsrldq $0x8, %xmm8, %xmm9
+       0 :   c180c:        vpaddd  %xmm9, %xmm8, %xmm8
+       0 :   c1811:        vpmovsxbw       -0x10(%rdx,%r8,4), %ymm9
+       0 :   c1818:        vpmaddwd        %ymm4, %ymm9, %ymm4
+       0 :   c181c:        vextracti128    $0x1, %ymm4, %xmm9
+       0 :   c1822:        vpaddd  %xmm4, %xmm9, %xmm4
+       0 :   c1826:        vpsrldq $0x8, %xmm4, %xmm9
+       0 :   c182b:        vpmovsxbw       (%rdx,%r8,4), %ymm10
+       0 :   c1831:        vpaddd  %xmm4, %xmm9, %xmm4
+       0 :   c1835:        vpmaddwd        %ymm2, %ymm10, %ymm2
+       0 :   c1839:        vextracti128    $0x1, %ymm2, %xmm9
+       0 :   c183f:        vpaddd  %xmm2, %xmm9, %xmm2
+       0 :   c1843:        vpunpckldq      %xmm6, %xmm3, %xmm9
+       0 :   c1847:        vpshufd $0x55, %xmm3, %xmm3
+       0 :   c184c:        vpblendd        $0x2, %xmm6, %xmm3, %xmm3
+       0 :   c1852:        vpsrldq $0x8, %xmm2, %xmm6
+       0 :   c1857:        vpunpcklqdq     %xmm7, %xmm9, %xmm9
+       0 :   c185b:        vinsertps       $0x68, %xmm7, %xmm3, %xmm3
+       0 :   c1861:        vpbroadcastd    %xmm4, %xmm7
+       0 :   c1866:        vpblendd        $0x8, %xmm7, %xmm9, %xmm7
+       0 :   c186c:        vinsertps       $0x70, %xmm4, %xmm3, %xmm3
+       0 :   c1872:        vpaddd  %xmm3, %xmm7, %xmm3
+       0 :   c1876:        vcvtdq2pd       %xmm3, %ymm3
+       0 :   c187a:        vpaddd  %xmm6, %xmm2, %xmm2
+       0 :   c187e:        vpunpckldq      %xmm5, %xmm1, %xmm4
+       0 :   c1882:        vpshufd $0x55, %xmm1, %xmm1
+       0 :   c1887:        vpblendd        $0x2, %xmm5, %xmm1, %xmm1
+       0 :   c188d:        vpunpcklqdq     %xmm8, %xmm4, %xmm4
+       0 :   c1892:        vinsertps       $0x68, %xmm8, %xmm1, %xmm1
+       0 :   c1898:        vpbroadcastd    %xmm2, %xmm5
+       0 :   c189d:        vpblendd        $0x8, %xmm5, %xmm4, %xmm4
+       0 :   c18a3:        vinsertps       $0x70, %xmm2, %xmm1, %xmm1
+       0 :   c18a9:        vpaddd  %xmm1, %xmm4, %xmm1
+       0 :   c18ad:        vcvtdq2pd       %xmm1, %ymm1
+       0 :   c18b1:        vbroadcastsd    (%rbx,%r8), %ymm2
+       0 :   c18b7:        vmulpd  %ymm1, %ymm2, %ymm1
+       0 :   c18bb:        vbroadcastsd    -0x200(%rbx,%r8), %ymm2
+       0 :   c18c5:        vfmadd213pd     %ymm1, %ymm3, %ymm2
+       0 :   c18ca:        vaddpd  %ymm2, %ymm0, %ymm0
+       0 :   c18ce:        addq    $0x8, %r8
+       0 :   c18d2:        cmpq    $0x40, %r8
+       0 :   c18d6:        jne     0xc1750 <q4_dec_dot4+0xc30>
+       0 :   c18dc:        jmp     0xc14d0 <q4_dec_dot4+0x9b0>
+       0 :   c18e1:        vmovapd %xmm13, 0x60(%rsp)
+       0 :   c18e7:        vmovapd %xmm12, 0x50(%rsp)
+       0 :   c18ed:        leaq    -0xbd2af(%rip), %rdi  # 0x4645
+       0 :   c18f4:        vzeroupper
+       0 :   c18f7:        callq   0xecf90 <_fini+0x17c>
+       0 :   c18fc:        xorl    %ecx, %ecx
+       0 :   c18fe:        testq   %rax, %rax
+       0 :   c1901:        je      0xc1909 <q4_dec_dot4+0xde9>
+       0 :   c1903:        cmpb    $0x31, (%rax)
+       0 :   c1906:        sete    %cl
+       0 :   c1909:        movl    %ecx, 0x30fc5(%rip)  # 0xf28d4 <q4_iq2xs_batch_enabled.mode>
+       0 :   c190f:        vmovapd 0x50(%rsp), %xmm12
+       0 :   c1915:        vmovapd 0x60(%rsp), %xmm13
+       0 :   c191b:        movq    0x8(%rsp), %r9
+       0 :   c1920:        movl    0x10(%rsp), %r10d
+       0 :   c1925:        movq    0x18(%rsp), %r11
+       0 :   c192a:        movq    (%r9), %rax
+       0 :   c192d:        testl   %ecx, %ecx
+       0 :   c192f:        jne     0xc1723 <q4_dec_dot4+0xc03>
+      24 :   c1935:        movq    0x18(%r9), %rcx
+       6 :   c1939:        addq    %rbp, %rcx
+      27 :   c193c:        movq    0x10(%r9), %rdx
+      90 :   c1940:        addq    %rbp, %rdx
+      31 :   c1943:        movq    0x8(%r9), %rsi
+       3 :   c1947:        addq    %rbp, %rsi
+      42 :   c194a:        addq    %rbp, %rax
+      83 :   c194d:        vxorpd  %xmm0, %xmm0, %xmm0
+      20 :   c1951:        xorl    %edi, %edi
+       0 :   c1953:        nopw    %cs:(%rax,%rax)
+      42 :   c1960:        vpmovsxbw       -0x10(%r14,%rdi,4), %ymm4
+    1661 :   c1967:        vpmovsxbw       (%r14,%rdi,4), %ymm2
+      84 :   c196d:        vpmovsxbw       -0x10(%rax,%rdi,4), %ymm1
+    1267 :   c1974:        vpmaddwd        %ymm1, %ymm4, %ymm1
+     498 :   c1978:        vextracti128    $0x1, %ymm1, %xmm3
+     466 :   c197e:        vpaddd  %xmm3, %xmm1, %xmm1
+    1224 :   c1982:        vpsrldq $0x8, %xmm1, %xmm3
+     748 :   c1987:        vpaddd  %xmm3, %xmm1, %xmm3
+    2281 :   c198b:        vpmovsxbw       (%rax,%rdi,4), %ymm1
+      83 :   c1991:        vpmaddwd        %ymm1, %ymm2, %ymm1
+     434 :   c1995:        vextracti128    $0x1, %ymm1, %xmm5
+     786 :   c199b:        vpaddd  %xmm5, %xmm1, %xmm1
+     493 :   c199f:        vpsrldq $0x8, %xmm1, %xmm5
+      24 :   c19a4:        vpaddd  %xmm5, %xmm1, %xmm1
+    2268 :   c19a8:        vpmovsxbw       -0x10(%rsi,%rdi,4), %ymm5
+     268 :   c19af:        vpmaddwd        %ymm5, %ymm4, %ymm5
+     137 :   c19b3:        vextracti128    $0x1, %ymm5, %xmm6
+    1019 :   c19b9:        vpaddd  %xmm6, %xmm5, %xmm5
+    1099 :   c19bd:        vpsrldq $0x8, %xmm5, %xmm6
+      14 :   c19c2:        vpmovsxbw       (%rsi,%rdi,4), %ymm7
+     734 :   c19c8:        vpaddd  %xmm6, %xmm5, %xmm6
+    2210 :   c19cc:        vpmaddwd        %ymm7, %ymm2, %ymm5
+     142 :   c19d0:        vextracti128    $0x1, %ymm5, %xmm7
+     352 :   c19d6:        vpaddd  %xmm7, %xmm5, %xmm5
+    1476 :   c19da:        vpsrldq $0x8, %xmm5, %xmm7
+     504 :   c19df:        vpaddd  %xmm7, %xmm5, %xmm5
+    2432 :   c19e3:        vpmovsxbw       -0x10(%rdx,%rdi,4), %ymm7
+     287 :   c19ea:        vpmaddwd        %ymm7, %ymm4, %ymm7
+     496 :   c19ee:        vextracti128    $0x1, %ymm7, %xmm8
+    1430 :   c19f4:        vpaddd  %xmm7, %xmm8, %xmm7
+    1890 :   c19f8:        vpsrldq $0x8, %xmm7, %xmm8
+     171 :   c19fd:        vpaddd  %xmm7, %xmm8, %xmm7
+    3196 :   c1a01:        vpmovsxbw       (%rdx,%rdi,4), %ymm8
+     124 :   c1a07:        vpmaddwd        %ymm2, %ymm8, %ymm8
+     338 :   c1a0b:        vextracti128    $0x1, %ymm8, %xmm9
+    1449 :   c1a11:        vpaddd  %xmm9, %xmm8, %xmm8
+    1696 :   c1a16:        vpsrldq $0x8, %xmm8, %xmm9
+      30 :   c1a1c:        vpaddd  %xmm9, %xmm8, %xmm8
+    3226 :   c1a21:        vpmovsxbw       -0x10(%rcx,%rdi,4), %ymm9
+     208 :   c1a28:        vpmaddwd        %ymm4, %ymm9, %ymm4
+     216 :   c1a2c:        vextracti128    $0x1, %ymm4, %xmm9
+    1156 :   c1a32:        vpaddd  %xmm4, %xmm9, %xmm4
+    1585 :   c1a36:        vpsrldq $0x8, %xmm4, %xmm9
+      32 :   c1a3b:        vpmovsxbw       (%rcx,%rdi,4), %ymm10
+     623 :   c1a41:        vpaddd  %xmm4, %xmm9, %xmm4
+    3041 :   c1a45:        vpmaddwd        %ymm2, %ymm10, %ymm2
+      94 :   c1a49:        vextracti128    $0x1, %ymm2, %xmm9
+     239 :   c1a4f:        vpaddd  %xmm2, %xmm9, %xmm2
+    1519 :   c1a53:        vpunpckldq      %xmm6, %xmm3, %xmm9
+     702 :   c1a57:        vpshufd $0x55, %xmm3, %xmm3
+      84 :   c1a5c:        vpblendd        $0x2, %xmm6, %xmm3, %xmm3
+     437 :   c1a62:        vpsrldq $0x8, %xmm2, %xmm6
+     801 :   c1a67:        vpunpcklqdq     %xmm7, %xmm9, %xmm9
+    1385 :   c1a6b:        vinsertps       $0x68, %xmm7, %xmm3, %xmm3
+     204 :   c1a71:        vpbroadcastd    %xmm4, %xmm7
+     679 :   c1a76:        vpblendd        $0x8, %xmm7, %xmm9, %xmm7
+    2755 :   c1a7c:        vinsertps       $0x70, %xmm4, %xmm3, %xmm3
+    1010 :   c1a82:        vpaddd  %xmm3, %xmm7, %xmm3
+    1344 :   c1a86:        vcvtdq2pd       %xmm3, %ymm3
+    4508 :   c1a8a:        vpaddd  %xmm6, %xmm2, %xmm2
+      68 :   c1a8e:        vpunpckldq      %xmm5, %xmm1, %xmm4
+      79 :   c1a92:        vpshufd $0x55, %xmm1, %xmm1
+     142 :   c1a97:        vpblendd        $0x2, %xmm5, %xmm1, %xmm1
+    1928 :   c1a9d:        vpunpcklqdq     %xmm8, %xmm4, %xmm4
+     353 :   c1aa2:        vinsertps       $0x68, %xmm8, %xmm1, %xmm1
+     436 :   c1aa8:        vpbroadcastd    %xmm2, %xmm5
+     457 :   c1aad:        vpblendd        $0x8, %xmm5, %xmm4, %xmm4
+    3578 :   c1ab3:        vinsertps       $0x70, %xmm2, %xmm1, %xmm1
+     593 :   c1ab9:        vpaddd  %xmm1, %xmm4, %xmm1
+    1834 :   c1abd:        vcvtdq2pd       %xmm1, %ymm1
+    4578 :   c1ac1:        vbroadcastsd    (%rbx,%rdi), %ymm2
+      57 :   c1ac7:        vmulpd  %ymm1, %ymm2, %ymm1
+    4484 :   c1acb:        vbroadcastsd    -0x200(%rbx,%rdi), %ymm2
+       2 :   c1ad5:        vfmadd213pd     %ymm1, %ymm3, %ymm2
+    4706 :   c1ada:        vaddpd  %ymm2, %ymm0, %ymm0
+    4792 :   c1ade:        addq    $0x8, %rdi
+       0 :   c1ae2:        cmpq    $0x40, %rdi
+       0 :   c1ae6:        jne     0xc1960 <q4_dec_dot4+0xe40>
+       0 :   c1aec:        xorl    %ecx, %ecx
+       0 :   c1aee:        jmp     0xc14d0 <q4_dec_dot4+0x9b0>
+       0 :   c1af3:        movl    $0x1, %edi
+       0 :   c1af8:        movl    %edi, 0x30dca(%rip)  # 0xf28c8 <q4_iq1m_vec_enabled.mode>
+       0 :   c1afe:        movq    %r15, %r9
+       0 :   c1b01:        vxorpd  %xmm12, %xmm12, %xmm12
+       0 :   c1b06:        movl    0x30da8(%rip), %ecx  # 0xf28b4 <q4_iq1m_intacc_enabled.mode>
+       0 :   c1b0c:        testl   %ecx, %ecx
+       0 :   c1b0e:        jns     0xc1128 <q4_dec_dot4+0x608>
+       0 :   c1b14:        movl    %edi, 0x38(%rsp)
+       0 :   c1b18:        movq    %r9, %r15
+       0 :   c1b1b:        leaq    -0xa8f6b(%rip), %rdi  # 0x18bb7
+       0 :   c1b22:        callq   0xecf90 <_fini+0x17c>
+       0 :   c1b27:        testq   %rax, %rax
+       0 :   c1b2a:        je      0xc1b36 <q4_dec_dot4+0x1016>
+       0 :   c1b2c:        xorl    %ecx, %ecx
+       0 :   c1b2e:        cmpb    $0x30, (%rax)
+       0 :   c1b31:        setne   %cl
+       0 :   c1b34:        jmp     0xc1b3b <q4_dec_dot4+0x101b>
+       0 :   c1b36:        movl    $0x1, %ecx
+       0 :   c1b3b:        movl    %ecx, 0x30d73(%rip)  # 0xf28b4 <q4_iq1m_intacc_enabled.mode>
+       0 :   c1b41:        movq    %r15, %r9
+       0 :   c1b44:        vxorpd  %xmm12, %xmm12, %xmm12
+       0 :   c1b49:        movl    0x38(%rsp), %edi
+       0 :   c1b4d:        vxorpd  %xmm13, %xmm13, %xmm13
+       0 :   c1b52:        testq   %rbp, %rbp
+       0 :   c1b55:        je      0xc1f98 <q4_dec_dot4+0x1478>
+       0 :   c1b5b:        movq    %rbp, 0x20(%rsp)
+       0 :   c1b60:        movq    %r13, 0x48(%rsp)
+       0 :   c1b65:        movq    %r9, 0x30(%rsp)
+       0 :   c1b6a:        testl   %ecx, %ecx
+       0 :   c1b6c:        je      0xc1fd2 <q4_dec_dot4+0x14b2>
+       0 :   c1b72:        movq    0x8(%rsp), %rdx
+       0 :   c1b77:        movq    (%rdx), %rax
+       0 :   c1b7a:        movq    0x8(%rdx), %rcx
+       0 :   c1b7e:        movq    0x28(%rsp), %rsi
+       0 :   c1b83:        movq    (%rsi), %rdi
+       0 :   c1b86:        movq    %rdi, 0x40(%rsp)
+       0 :   c1b8b:        movq    0x8(%rsi), %rdi
+       0 :   c1b8f:        movq    %rdi, 0x90(%rsp)
+       0 :   c1b97:        movq    0x10(%rdx), %rdi
+       0 :   c1b9b:        movq    0x10(%rsi), %r8
+       0 :   c1b9f:        movq    %r8, 0x88(%rsp)
+       0 :   c1ba7:        movq    0x18(%rdx), %r10
+       0 :   c1bab:        movq    0x18(%rsi), %rdx
+       0 :   c1baf:        movq    %rdx, 0x8(%rsp)
+       0 :   c1bb4:        movq    (%r12), %rdx
+       0 :   c1bb8:        movq    %rdx, 0x80(%rsp)
+       0 :   c1bc0:        movq    0x8(%r12), %rdx
+       0 :   c1bc5:        movq    %rdx, 0x78(%rsp)
+       0 :   c1bca:        movq    0x10(%r12), %rdx
+       0 :   c1bcf:        movq    %rdx, 0x28(%rsp)
+       0 :   c1bd4:        movq    0x18(%r12), %rdx
+       0 :   c1bd9:        movq    %rdx, 0x38(%rsp)
+       0 :   c1bde:        xorl    %r13d, %r13d
+       0 :   c1be1:        xorl    %ebp, %ebp
+       0 :   c1be3:        xorl    %esi, %esi
+       0 :   c1be5:        nopw    %cs:(%rax,%rax)
+       0 :   c1bf0:        movq    %rsi, 0x50(%rsp)
+       0 :   c1bf5:        vmovapd %xmm13, 0x60(%rsp)
+       0 :   c1bfb:        vmovapd %xmm12, %xmm0
+       0 :   c1bff:        movl    %r13d, %esi
+       0 :   c1c02:        shrl    $0x3, %esi
+       0 :   c1c05:        movq    %r13, 0x10(%rsp)
+       0 :   c1c0a:        andl    $-0x8, %r13d
+       0 :   c1c0e:        addq    $0xf90, %r13
+       0 :   c1c15:        shlq    $0x6, %rsi
+       0 :   c1c19:        leaq    (%rsi,%rsi,2), %r9
+       0 :   c1c1d:        movq    0x8(%rsp), %rdx
+       0 :   c1c22:        leaq    (%rdx,%r9), %r8
+       0 :   c1c26:        movq    0x88(%rsp), %rdx
+       0 :   c1c2e:        leaq    (%rdx,%r9), %r11
+       0 :   c1c32:        movq    0x90(%rsp), %rdx
+       0 :   c1c3a:        leaq    (%rdx,%r9), %rbx
+       0 :   c1c3e:        addq    0x40(%rsp), %r9
+       0 :   c1c43:        xorl    %r15d, %r15d
+       0 :   c1c46:        movq    %rbp, 0x18(%rsp)
+       0 :   c1c4b:        vpxor   %xmm2, %xmm2, %xmm2
+       0 :   c1c4f:        vpxor   %xmm1, %xmm1, %xmm1
+       0 :   c1c53:        nopw    %cs:(%rax,%rax)
+       0 :   c1c60:        movzbl  -0x80(%r14,%r13), %esi
+       0 :   c1c66:        movl    %esi, %r12d
+       0 :   c1c69:        vpmovsxbw       0x10(%r14,%rbp), %ymm3
+       0 :   c1c70:        andl    $0x3, %r12d
+       0 :   c1c74:        addl    %r12d, %r12d
+       0 :   c1c77:        leaq    (%r9,%r12), %rdx
+       0 :   c1c7b:        shrl    %esi
+       0 :   c1c7d:        andl    $0x6, %esi
+       0 :   c1c80:        movzwl  0x8(%r15,%rdx), %edx
+       0 :   c1c86:        vmovd   %edx, %xmm4
+       0 :   c1c8a:        leaq    (%rbx,%r12), %rdx
+       0 :   c1c8e:        vpinsrw $0x1, 0x8(%r15,%rdx), %xmm4, %xmm4
+       0 :   c1c96:        leaq    (%r9,%rsi), %rdx
+       0 :   c1c9a:        movzwl  0x10(%r15,%rdx), %edx
+       0 :   c1ca0:        vmovd   %edx, %xmm5
+       0 :   c1ca4:        leaq    (%rbx,%rsi), %rdx
+       0 :   c1ca8:        vpinsrw $0x1, 0x10(%r15,%rdx), %xmm5, %xmm5
+       0 :   c1cb0:        movzbl  -0x40(%r14,%r13), %edx
+       0 :   c1cb6:        vpmovsxbw       0x20(%r14,%rbp), %ymm8
+       0 :   c1cbd:        vmovd   %edx, %xmm6
+       0 :   c1cc1:        movzbl  (%r14,%r13), %edx
+       0 :   c1cc6:        vmovd   %edx, %xmm7
+       0 :   c1cca:        leaq    (%r11,%r12), %rdx
+       0 :   c1cce:        movzwl  0x8(%r15,%rdx), %edx
+       0 :   c1cd4:        vmovd   %edx, %xmm9
+       0 :   c1cd8:        vpmovsxbw       (%rax,%rbp), %ymm10
+       0 :   c1cde:        vpmaddwd        %ymm3, %ymm10, %ymm10
+       0 :   c1ce2:        vextracti128    $0x1, %ymm10, %xmm11
+       0 :   c1ce8:        vpaddd  %xmm11, %xmm10, %xmm10
+       0 :   c1ced:        vpshufd $0xee, %xmm10, %xmm11
+       0 :   c1cf3:        vpaddd  %xmm11, %xmm10, %xmm10
+       0 :   c1cf8:        vpmovsxbw       0x10(%rax,%rbp), %ymm11
+       0 :   c1cff:        vpmaddwd        %ymm11, %ymm8, %ymm11
+       0 :   c1d04:        vextracti128    $0x1, %ymm11, %xmm12
+       0 :   c1d0a:        vpaddd  %xmm12, %xmm11, %xmm11
+       0 :   c1d0f:        vpshufd $0xee, %xmm11, %xmm12
+       0 :   c1d15:        vpmovsxbw       (%rcx,%rbp), %ymm13
+       0 :   c1d1b:        vpmaddwd        %ymm3, %ymm13, %ymm13
+       0 :   c1d1f:        vextracti128    $0x1, %ymm13, %xmm14
+       0 :   c1d25:        vpaddd  %xmm14, %xmm13, %xmm13
+       0 :   c1d2a:        vpshufd $0xee, %xmm13, %xmm14
+       0 :   c1d30:        vpaddd  %xmm14, %xmm13, %xmm13
+       0 :   c1d35:        vphaddd %xmm13, %xmm10, %xmm10
+       0 :   c1d3a:        vpaddd  %xmm12, %xmm11, %xmm11
+       0 :   c1d3f:        vpmovsxbw       0x10(%rcx,%rbp), %ymm12
+       0 :   c1d46:        vpmaddwd        %ymm12, %ymm8, %ymm12
+       0 :   c1d4b:        vextracti128    $0x1, %ymm12, %xmm13
+       0 :   c1d51:        vpaddd  %xmm13, %xmm12, %xmm12
+       0 :   c1d56:        vpshufd $0xee, %xmm12, %xmm13
+       0 :   c1d5c:        vpaddd  %xmm13, %xmm12, %xmm12
+       0 :   c1d61:        vphaddd %xmm12, %xmm11, %xmm11
+       0 :   c1d66:        addq    %r8, %r12
+       0 :   c1d69:        vpinsrw $0x1, 0x8(%r15,%r12), %xmm9, %xmm9
+       0 :   c1d71:        leaq    (%r11,%rsi), %rdx
+       0 :   c1d75:        movzwl  0x10(%r15,%rdx), %edx
+       0 :   c1d7b:        vmovd   %edx, %xmm12
+       0 :   c1d7f:        vpmovsxbw       (%rdi,%rbp), %ymm13
+       0 :   c1d85:        vpmaddwd        %ymm3, %ymm13, %ymm13
+       0 :   c1d89:        vextracti128    $0x1, %ymm13, %xmm14
+       0 :   c1d8f:        vpaddd  %xmm14, %xmm13, %xmm13
+       0 :   c1d94:        vpshufd $0xee, %xmm13, %xmm14
+       0 :   c1d9a:        vpaddd  %xmm14, %xmm13, %xmm13
+       0 :   c1d9f:        vpmovsxbw       0x10(%rdi,%rbp), %ymm14
+       0 :   c1da6:        vpmaddwd        %ymm14, %ymm8, %ymm14
+       0 :   c1dab:        vextracti128    $0x1, %ymm14, %xmm15
+       0 :   c1db1:        vpaddd  %xmm15, %xmm14, %xmm14
+       0 :   c1db6:        vpmovsxbw       (%r10,%rbp), %ymm15
+       0 :   c1dbc:        vpmaddwd        %ymm3, %ymm15, %ymm3
+       0 :   c1dc0:        vextracti128    $0x1, %ymm3, %xmm15
+       0 :   c1dc6:        vpaddd  %xmm3, %xmm15, %xmm3
+       0 :   c1dca:        vpshufd $0xee, %xmm3, %xmm15
+       0 :   c1dcf:        vpaddd  %xmm3, %xmm15, %xmm3
+       0 :   c1dd3:        vphaddd %xmm3, %xmm13, %xmm3
+       0 :   c1dd8:        vpshufd $0xee, %xmm14, %xmm13
+       0 :   c1dde:        vpaddd  %xmm13, %xmm14, %xmm13
+       0 :   c1de3:        vpmovsxbw       0x10(%r10,%rbp), %ymm14
+       0 :   c1dea:        vpmaddwd        %ymm14, %ymm8, %ymm8
+       0 :   c1def:        vextracti128    $0x1, %ymm8, %xmm14
+       0 :   c1df5:        vpaddd  %xmm14, %xmm8, %xmm8
+       0 :   c1dfa:        vpshufd $0xee, %xmm8, %xmm14
+       0 :   c1e00:        vpaddd  %xmm14, %xmm8, %xmm8
+       0 :   c1e05:        vphaddd %xmm8, %xmm13, %xmm8
+       0 :   c1e0a:        addq    %r8, %rsi
+       0 :   c1e0d:        vpinsrw $0x1, 0x10(%r15,%rsi), %xmm12, %xmm12
+       0 :   c1e15:        vpmovsxwd       %xmm4, %xmm4
+       0 :   c1e1a:        vpshufd $0xe8, %xmm10, %xmm10
+       0 :   c1e20:        vpslld  $0x3, %xmm10, %xmm10
+       0 :   c1e26:        vpaddd  %xmm4, %xmm10, %xmm4
+       0 :   c1e2a:        vpmovsxwd       %xmm5, %xmm5
+       0 :   c1e2f:        vpbroadcastd    %xmm6, %xmm6
+       0 :   c1e34:        vpmulld %xmm6, %xmm4, %xmm4
+       0 :   c1e39:        vpshufd $0xe8, %xmm11, %xmm10
+       0 :   c1e3f:        vpslld  $0x3, %xmm10, %xmm10
+       0 :   c1e45:        vpaddd  %xmm5, %xmm10, %xmm5
+       0 :   c1e49:        vpbroadcastd    %xmm7, %xmm7
+       0 :   c1e4e:        vpmulld %xmm7, %xmm5, %xmm5
+       0 :   c1e53:        vpaddd  %xmm2, %xmm4, %xmm2
+       0 :   c1e57:        vpaddd  %xmm5, %xmm2, %xmm2
+       0 :   c1e5b:        vpmovsxwd       %xmm9, %xmm4
+       0 :   c1e60:        vpshufd $0xe8, %xmm3, %xmm3
+       0 :   c1e65:        vpslld  $0x3, %xmm3, %xmm3
+       0 :   c1e6a:        vpaddd  %xmm4, %xmm3, %xmm3
+       0 :   c1e6e:        vpmulld %xmm6, %xmm3, %xmm3
+       0 :   c1e73:        vpmovsxwd       %xmm12, %xmm4
+       0 :   c1e78:        vpaddd  %xmm1, %xmm3, %xmm1
+       0 :   c1e7c:        vpshufd $0xe8, %xmm8, %xmm3
+       0 :   c1e82:        vpslld  $0x3, %xmm3, %xmm3
+       0 :   c1e87:        vpaddd  %xmm4, %xmm3, %xmm3
+       0 :   c1e8b:        vpmulld %xmm7, %xmm3, %xmm3
+       0 :   c1e90:        vpaddd  %xmm3, %xmm1, %xmm1
+       0 :   c1e94:        addq    $0x20, %rbp
+       0 :   c1e98:        incq    %r13
+       0 :   c1e9b:        addq    $0x18, %r15
+       0 :   c1e9f:        cmpq    $0xc0, %r15
+       0 :   c1ea6:        jne     0xc1c60 <q4_dec_dot4+0x1140>
+       0 :   c1eac:        movq    0x50(%rsp), %rsi
+       0 :   c1eb1:        vmovss  0xfd0(%r14,%rsi,4), %xmm3
+       0 :   c1ebb:        vcvtss2sd       %xmm3, %xmm3, %xmm3
+       0 :   c1ebf:        vmulsd  -0xa0bcf(%rip), %xmm3, %xmm3  # 0x212f8
+       0 :   c1ec7:        vcvtdq2pd       %xmm2, %xmm2
+       0 :   c1ecb:        vmovddup        %xmm3, %xmm3
+       0 :   c1ecf:        vmulpd  %xmm2, %xmm3, %xmm2
+       0 :   c1ed3:        movq    0x80(%rsp), %rdx
+       0 :   c1edb:        vmovss  (%rdx,%rsi,4), %xmm4
+       0 :   c1ee0:        movq    0x78(%rsp), %rdx
+       0 :   c1ee5:        vinsertps       $0x10, (%rdx,%rsi,4), %xmm4, %xmm4
+       0 :   c1eec:        vcvtps2pd       %xmm4, %xmm4
+       0 :   c1ef0:        vcvtdq2pd       %xmm1, %xmm1
+       0 :   c1ef4:        vmovapd %xmm0, %xmm12
+       0 :   c1ef8:        vfmadd231pd     %xmm4, %xmm2, %xmm12
+       0 :   c1efd:        movq    0x28(%rsp), %rdx
+       0 :   c1f02:        vmovss  (%rdx,%rsi,4), %xmm2
+       0 :   c1f07:        movq    0x38(%rsp), %rdx
+       0 :   c1f0c:        vinsertps       $0x10, (%rdx,%rsi,4), %xmm2, %xmm2
+       0 :   c1f13:        vmulpd  %xmm1, %xmm3, %xmm1
+       0 :   c1f17:        vcvtps2pd       %xmm2, %xmm2
+       0 :   c1f1b:        vmovapd 0x60(%rsp), %xmm13
+       0 :   c1f21:        vfmadd231pd     %xmm2, %xmm1, %xmm13
+       0 :   c1f26:        incq    %rsi
+       0 :   c1f29:        movq    0x18(%rsp), %rbp
+       0 :   c1f2e:        addq    $0x100, %rbp
+       0 :   c1f35:        movq    0x10(%rsp), %r13
+       0 :   c1f3a:        addq    $0x8, %r13
+       0 :   c1f3e:        cmpq    0x20(%rsp), %rsi
+       0 :   c1f43:        jne     0xc1bf0 <q4_dec_dot4+0x10d0>
+      25 :   c1f49:        cmpl    $0x8, 0x48(%rsp)
+      91 :   c1f4e:        jne     0xc1f93 <q4_dec_dot4+0x1473>
+       3 :   c1f50:        vshufpd $0x1, %xmm13, %xmm13, %xmm0
+     331 :   c1f56:        movq    0x30(%rsp), %r9
+      23 :   c1f5b:        vcvtpd2ps       %xmm12, %xmm1
+      15 :   c1f60:        vbroadcastss    -0xa0e5d(%rip), %xmm2  # 0x2110c
+     333 :   c1f69:        vmulps  %xmm2, %xmm1, %xmm1
+      99 :   c1f6d:        vmovlps %xmm1, (%r9)
+      73 :   c1f72:        vcvtsd2ss       %xmm13, %xmm13, %xmm1
+     664 :   c1f77:        vmovss  -0xa0e73(%rip), %xmm2  # 0x2110c
+       6 :   c1f7f:        vmulss  %xmm2, %xmm1, %xmm1
+    1224 :   c1f83:        vmovss  %xmm1, 0x8(%r9)
+     336 :   c1f89:        vcvtsd2ss       %xmm0, %xmm0, %xmm0
+      10 :   c1f8d:        vmulss  %xmm2, %xmm0, %xmm0
+     343 :   c1f91:        jmp     0xc1fb7 <q4_dec_dot4+0x1497>
+     198 :   c1f93:        movq    0x30(%rsp), %r9
+      20 :   c1f98:        vcvtpd2ps       %xmm12, %xmm0
+     173 :   c1f9d:        vmovlpd %xmm0, (%r9)
+     208 :   c1fa2:        vcvtsd2ss       %xmm13, %xmm13, %xmm0
+     284 :   c1fa7:        vmovss  %xmm0, 0x8(%r9)
+     175 :   c1fad:        vshufpd $0x1, %xmm13, %xmm13, %xmm0
+      21 :   c1fb3:        vcvtsd2ss       %xmm0, %xmm0, %xmm0
+     476 :   c1fb7:        vmovss  %xmm0, 0xc(%r9)
+     352 :   c1fbd:        addq    $0xc8, %rsp
+       9 :   c1fc4:        popq    %rbx
+      41 :   c1fc5:        popq    %r12
+     169 :   c1fc7:        popq    %r13
+     353 :   c1fc9:        popq    %r14
+      24 :   c1fcb:        popq    %r15
+      17 :   c1fcd:        popq    %rbp
+     144 :   c1fce:        vzeroupper
+     456 :   c1fd1:        retq
+       0 :   c1fd2:        movq    (%r12), %rax
+       0 :   c1fd6:        movq    %rax, 0xc0(%rsp)
+       0 :   c1fde:        movq    0x8(%r12), %rax
+       0 :   c1fe3:        movq    %rax, 0xb8(%rsp)
+       0 :   c1feb:        movq    0x10(%r12), %rax
+       0 :   c1ff0:        movq    %rax, 0xb0(%rsp)
+       0 :   c1ff8:        movq    0x18(%r12), %rax
+       0 :   c1ffd:        movq    %rax, 0xa8(%rsp)
+       0 :   c2005:        movq    0x8(%rsp), %rdx
+       0 :   c200a:        movq    (%rdx), %r9
+       0 :   c200d:        movq    0x28(%rsp), %rax
+       0 :   c2012:        movq    (%rax), %rax
+       0 :   c2015:        movq    %rax, 0x10(%rsp)
+       0 :   c201a:        leaq    0xa10(%r14), %rax
+       0 :   c2021:        movq    %rax, 0xa0(%rsp)
+       0 :   c2029:        leaq    0xf10(%r14), %rax
+       0 :   c2030:        movq    %rax, 0x98(%rsp)
+       0 :   c2038:        addq    $0x10, %r9
+       0 :   c203c:        leaq    0x20(%r14), %r12
+       0 :   c2040:        addq    $0xe13, %r14
+       0 :   c2047:        movl    $0x10, %esi
+       0 :   c204c:        xorl    %ecx, %ecx
+       0 :   c204e:        vmovsd  -0xa0d5e(%rip), %xmm0  # 0x212f8
+       0 :   c2056:        vmovq   -0xc023e(%rip), %xmm2  # 0x1e20
+       0 :   c205e:        vmovq   -0xbffd6(%rip), %xmm3  # 0x2090
+       0 :   c2066:        vbroadcastsd    -0xa0d77(%rip), %ymm4  # 0x212f8
+       0 :   c206f:        xorl    %eax, %eax
+       0 :   c2071:        xorl    %ebx, %ebx
+       0 :   c2073:        xorl    %r8d, %r8d
+       0 :   c2076:        movl    %edi, 0x38(%rsp)
+       0 :   c207a:        jmp     0xc2144 <q4_dec_dot4+0x1624>
+       0 :   c207f:        nop
+       0 :   c2080:        movq    0xc0(%rsp), %rax
+       0 :   c2088:        movq    0x78(%rsp), %r8
+       0 :   c208d:        vmovss  (%rax,%r8,4), %xmm1
+       0 :   c2093:        movq    0xb8(%rsp), %rax
+       0 :   c209b:        vinsertps       $0x10, (%rax,%r8,4), %xmm1, %xmm1
+       0 :   c20a2:        vcvtps2pd       %xmm1, %xmm1
+       0 :   c20a6:        movq    0xb0(%rsp), %rax
+       0 :   c20ae:        vmovss  (%rax,%r8,4), %xmm6
+       0 :   c20b4:        movq    0xa8(%rsp), %rax
+       0 :   c20bc:        vinsertps       $0x10, (%rax,%r8,4), %xmm6, %xmm6
+       0 :   c20c3:        vcvtps2pd       %xmm6, %xmm6
+       0 :   c20c7:        vmovapd 0x50(%rsp), %xmm12
+       0 :   c20cd:        vfmadd231pd     %xmm5, %xmm1, %xmm12
+       0 :   c20d2:        vextractf128    $0x1, %ymm5, %xmm1
+       0 :   c20d8:        vmovapd 0x60(%rsp), %xmm13
+       0 :   c20de:        vfmadd231pd     %xmm1, %xmm6, %xmm13
+       0 :   c20e3:        incq    %r8
+       0 :   c20e6:        movq    0x80(%rsp), %rbx
+       0 :   c20ee:        addq    $0xc0, %rbx
+       0 :   c20f5:        addq    $0xc0, %rdi
+       0 :   c20fc:        movq    %rdi, 0x10(%rsp)
+       0 :   c2101:        movl    0x88(%rsp), %eax
+       0 :   c2108:        addl    $0x8, %eax
+       0 :   c210b:        movq    0x40(%rsp), %rsi
+       0 :   c2110:        addq    $0x100, %rsi
+       0 :   c2117:        addq    $0x100, %r9
+       0 :   c211e:        addq    $0x100, %r12
+       0 :   c2125:        movq    0x90(%rsp), %rcx
+       0 :   c212d:        addl    $0x20, %ecx
+       0 :   c2130:        cmpq    0x20(%rsp), %r8
+       0 :   c2135:        movq    0x8(%rsp), %rdx
+       0 :   c213a:        movl    0x38(%rsp), %edi
+       0 :   c213e:        je      0xc1f49 <q4_dec_dot4+0x1429>
+       0 :   c2144:        movq    %r8, 0x78(%rsp)
+       0 :   c2149:        vmovapd %xmm13, 0x60(%rsp)
+       0 :   c214f:        vmovapd %xmm12, 0x50(%rsp)
+       0 :   c2155:        movl    %eax, 0x88(%rsp)
+       0 :   c215c:        movl    %eax, %r15d
+       0 :   c215f:        movq    0xa0(%rsp), %rax
+       0 :   c2167:        leaq    (%rax,%r15,8), %rax
+       0 :   c216b:        movq    %rax, 0x18(%rsp)
+       0 :   c2170:        testl   %edi, %edi
+       0 :   c2172:        movq    %rsi, 0x40(%rsp)
+       0 :   c2177:        movq    %rcx, 0x90(%rsp)
+       0 :   c217f:        movq    %rbx, 0x80(%rsp)
+       0 :   c2187:        je      0xc2440 <q4_dec_dot4+0x1920>
+       0 :   c218d:        addq    0x98(%rsp), %r15
+       0 :   c2195:        movq    0x28(%rsp), %rax
+       0 :   c219a:        movq    0x18(%rax), %r13
+       0 :   c219e:        addq    %rbx, %r13
+       0 :   c21a1:        movq    0x10(%rax), %r10
+       0 :   c21a5:        addq    %rbx, %r10
+       0 :   c21a8:        movq    0x8(%rax), %rbp
+       0 :   c21ac:        addq    %rbx, %rbp
+       0 :   c21af:        movq    0x18(%rdx), %rbx
+       0 :   c21b3:        addq    %rsi, %rbx
+       0 :   c21b6:        movq    0x10(%rdx), %r8
+       0 :   c21ba:        addq    %rsi, %r8
+       0 :   c21bd:        movq    0x8(%rdx), %rax
+       0 :   c21c1:        addq    %rsi, %rax
+       0 :   c21c4:        vxorpd  %xmm5, %xmm5, %xmm5
+       0 :   c21c8:        xorl    %r11d, %r11d
+       0 :   c21cb:        xorl    %ecx, %ecx
+       0 :   c21cd:        nopl    (%rax)
+       0 :   c21d0:        movq    %r12, %rsi
+       0 :   c21d3:        movq    %r9, %r12
+       0 :   c21d6:        movzbl  (%r15), %r9d
+       0 :   c21da:        movl    %r9d, %edx
+       0 :   c21dd:        andl    $0x3, %edx
+       0 :   c21e0:        addl    %edx, %edx
+       0 :   c21e2:        movq    0x10(%rsp), %rdi
+       0 :   c21e7:        addq    %rdx, %rdi
+       0 :   c21ea:        movswl  0x8(%rcx,%rdi), %edi
+       0 :   c21ef:        vmovd   %edi, %xmm6
+       0 :   c21f3:        leaq    (%rbp,%rdx), %rdi
+       0 :   c21f8:        movswl  0x8(%rcx,%rdi), %edi
+       0 :   c21fd:        vpinsrd $0x1, %edi, %xmm6, %xmm6
+       0 :   c2203:        leaq    (%r10,%rdx), %rdi
+       0 :   c2207:        movswl  0x8(%rcx,%rdi), %edi
+       0 :   c220c:        vpinsrd $0x2, %edi, %xmm6, %xmm6
+       0 :   c2212:        movq    0x10(%rsp), %rdi
+       0 :   c2217:        shrl    %r9d
+       0 :   c221a:        addq    %r13, %rdx
+       0 :   c221d:        movswl  0x8(%rcx,%rdx), %edx
+       0 :   c2222:        vpinsrd $0x3, %edx, %xmm6, %xmm6
+       0 :   c2228:        andl    $0x6, %r9d
+       0 :   c222c:        leaq    (%rdi,%r9), %rdx
+       0 :   c2230:        movswl  0x10(%rcx,%rdx), %edx
+       0 :   c2235:        vmovd   %edx, %xmm7
+       0 :   c2239:        leaq    (%r9,%rbp), %rdx
+       0 :   c223d:        movswl  0x10(%rcx,%rdx), %edx
+       0 :   c2242:        vpinsrd $0x1, %edx, %xmm7, %xmm7
+       0 :   c2248:        leaq    (%r10,%r9), %rdx
+       0 :   c224c:        movswl  0x10(%rcx,%rdx), %edx
+       0 :   c2251:        vpinsrd $0x2, %edx, %xmm7, %xmm7
+       0 :   c2257:        addq    %r13, %r9
+       0 :   c225a:        movswl  0x10(%rcx,%r9), %edx
+       0 :   c2260:        movq    %r12, %r9
+       0 :   c2263:        movq    %rsi, %r12
+       0 :   c2266:        movq    0x18(%rsp), %rsi
+       0 :   c226b:        vpinsrd $0x3, %edx, %xmm7, %xmm7
+       0 :   c2271:        vpmovsxbw       -0x10(%r12,%r11,4), %ymm11
+       0 :   c2278:        vpmovsxbw       (%r12,%r11,4), %ymm9
+       0 :   c227e:        vpmovsxbw       -0x10(%r9,%r11,4), %ymm8
+       0 :   c2285:        vpmaddwd        %ymm8, %ymm11, %ymm8
+       0 :   c228a:        vextracti128    $0x1, %ymm8, %xmm10
+       0 :   c2290:        vpaddd  %xmm10, %xmm8, %xmm8
+       0 :   c2295:        vpsrldq $0x8, %xmm8, %xmm10
+       0 :   c229b:        vpmovsxbw       (%r9,%r11,4), %ymm12
+       0 :   c22a1:        vpaddd  %xmm10, %xmm8, %xmm10
+       0 :   c22a6:        vpmaddwd        %ymm12, %ymm9, %ymm8
+       0 :   c22ab:        vextracti128    $0x1, %ymm8, %xmm12
+       0 :   c22b1:        vpaddd  %xmm12, %xmm8, %xmm8
+       0 :   c22b6:        vpsrldq $0x8, %xmm8, %xmm12
+       0 :   c22bc:        vpaddd  %xmm12, %xmm8, %xmm8
+       0 :   c22c1:        vpmovsxbw       -0x10(%rax,%r11,4), %ymm12
+       0 :   c22c8:        vpmaddwd        %ymm12, %ymm11, %ymm12
+       0 :   c22cd:        vextracti128    $0x1, %ymm12, %xmm13
+       0 :   c22d3:        vpaddd  %xmm13, %xmm12, %xmm12
+       0 :   c22d8:        vpsrldq $0x8, %xmm12, %xmm13
+       0 :   c22de:        vpaddd  %xmm13, %xmm12, %xmm13
+       0 :   c22e3:        vpmovsxbw       (%rax,%r11,4), %ymm12
+       0 :   c22e9:        vpmaddwd        %ymm12, %ymm9, %ymm12
+       0 :   c22ee:        vextracti128    $0x1, %ymm12, %xmm14
+       0 :   c22f4:        vpaddd  %xmm14, %xmm12, %xmm12
+       0 :   c22f9:        vpsrldq $0x8, %xmm12, %xmm14
+       0 :   c22ff:        vpaddd  %xmm14, %xmm12, %xmm12
+       0 :   c2304:        vpmovsxbw       -0x10(%r8,%r11,4), %ymm14
+       0 :   c230b:        vpmaddwd        %ymm14, %ymm11, %ymm14
+       0 :   c2310:        vextracti128    $0x1, %ymm14, %xmm15
+       0 :   c2316:        vpaddd  %xmm15, %xmm14, %xmm14
+       0 :   c231b:        vpsrldq $0x8, %xmm14, %xmm15
+       0 :   c2321:        vpmovsxbw       (%r8,%r11,4), %ymm1
+       0 :   c2327:        vpaddd  %xmm15, %xmm14, %xmm14
+       0 :   c232c:        vpmaddwd        %ymm1, %ymm9, %ymm1
+       0 :   c2330:        vextracti128    $0x1, %ymm1, %xmm15
+       0 :   c2336:        vpaddd  %xmm1, %xmm15, %xmm1
+       0 :   c233a:        vpsrldq $0x8, %xmm1, %xmm15
+       0 :   c233f:        vpaddd  %xmm1, %xmm15, %xmm1
+       0 :   c2343:        vpmovsxbw       -0x10(%rbx,%r11,4), %ymm15
+       0 :   c234a:        vpmaddwd        %ymm15, %ymm11, %ymm11
+       0 :   c234f:        vextracti128    $0x1, %ymm11, %xmm15
+       0 :   c2355:        vpaddd  %xmm15, %xmm11, %xmm11
+       0 :   c235a:        vpsrldq $0x8, %xmm11, %xmm15
+       0 :   c2360:        vpaddd  %xmm15, %xmm11, %xmm11
+       0 :   c2365:        vpmovsxbw       (%rbx,%r11,4), %ymm15
+       0 :   c236b:        vpmaddwd        %ymm15, %ymm9, %ymm9
+       0 :   c2370:        vextracti128    $0x1, %ymm9, %xmm15
+       0 :   c2376:        vpaddd  %xmm15, %xmm9, %xmm9
+       0 :   c237b:        vpsrldq $0x8, %xmm9, %xmm15
+       0 :   c2381:        vpaddd  %xmm15, %xmm9, %xmm9
+       0 :   c2386:        vpunpckldq      %xmm13, %xmm10, %xmm15
+       0 :   c238b:        vpshufd $0x55, %xmm10, %xmm10
+       0 :   c2391:        vpblendd        $0x2, %xmm13, %xmm10, %xmm10
+       0 :   c2397:        vpunpcklqdq     %xmm14, %xmm15, %xmm13
+       0 :   c239c:        vinsertps       $0x68, %xmm14, %xmm10, %xmm10
+       0 :   c23a2:        vpbroadcastd    %xmm11, %xmm14
+       0 :   c23a7:        vpblendd        $0x8, %xmm14, %xmm13, %xmm13
+       0 :   c23ad:        vinsertps       $0x70, %xmm11, %xmm10, %xmm10
+       0 :   c23b3:        vpaddd  %xmm10, %xmm13, %xmm10
+       0 :   c23b8:        vcvtdq2pd       %xmm10, %ymm10
+       0 :   c23bd:        vpunpckldq      %xmm12, %xmm8, %xmm11
+       0 :   c23c2:        vpshufd $0x55, %xmm8, %xmm8
+       0 :   c23c8:        vpblendd        $0x2, %xmm12, %xmm8, %xmm8
+       0 :   c23ce:        vpunpcklqdq     %xmm1, %xmm11, %xmm11
+       0 :   c23d2:        vinsertps       $0x68, %xmm1, %xmm8, %xmm1
+       0 :   c23d8:        vpbroadcastd    %xmm9, %xmm8
+       0 :   c23dd:        vpblendd        $0x8, %xmm8, %xmm11, %xmm8
+       0 :   c23e3:        vinsertps       $0x70, %xmm9, %xmm1, %xmm1
+       0 :   c23e9:        vpaddd  %xmm1, %xmm8, %xmm1
+       0 :   c23ed:        vcvtdq2pd       %xmm1, %ymm1
+       0 :   c23f1:        vcvtdq2pd       %xmm6, %ymm6
+       0 :   c23f5:        vcvtdq2pd       %xmm7, %ymm7
+       0 :   c23f9:        vfmadd213pd     %ymm10, %ymm4, %ymm6
+       0 :   c23fe:        vfmadd213pd     %ymm1, %ymm4, %ymm7
+       0 :   c2403:        vbroadcastsd    -0x200(%rsi,%r11), %ymm1
+       0 :   c240d:        vfmadd213pd     %ymm5, %ymm6, %ymm1
+       0 :   c2412:        vbroadcastsd    (%rsi,%r11), %ymm5
+       0 :   c2418:        vfmadd213pd     %ymm1, %ymm7, %ymm5
+       0 :   c241d:        addq    $0x18, %rcx
+       0 :   c2421:        addq    $0x8, %r11
+       0 :   c2425:        incq    %r15
+       0 :   c2428:        cmpq    $0xc0, %rcx
+       0 :   c242f:        jne     0xc21d0 <q4_dec_dot4+0x16b0>
+       0 :   c2435:        jmp     0xc2080 <q4_dec_dot4+0x1560>
+       0 :   c243a:        nopw    (%rax,%rax)
+       0 :   c2440:        movl    %ecx, %r10d
+       0 :   c2443:        addq    %r14, %r10
+       0 :   c2446:        movq    0x28(%rsp), %rcx
+       0 :   c244b:        movq    0x18(%rcx), %rax
+       0 :   c244f:        addq    %rbx, %rax
+       0 :   c2452:        movq    0x10(%rcx), %r8
+       0 :   c2456:        addq    %rbx, %r8
+       0 :   c2459:        movq    0x8(%rcx), %r11
+       0 :   c245d:        addq    %rbx, %r11
+       0 :   c2460:        movq    0x18(%rdx), %rcx
+       0 :   c2464:        addq    %rsi, %rcx
+       0 :   c2467:        movq    0x10(%rdx), %rbx
+       0 :   c246b:        addq    %rsi, %rbx
+       0 :   c246e:        movq    0x8(%rdx), %r15
+       0 :   c2472:        addq    %rsi, %r15
+       0 :   c2475:        vxorpd  %xmm5, %xmm5, %xmm5
+       0 :   c2479:        xorl    %r13d, %r13d
+       0 :   c247c:        xorl    %ebp, %ebp
+       0 :   c247e:        movq    0x10(%rsp), %rdi
+       0 :   c2483:        movq    0x18(%rsp), %rsi
+       0 :   c2488:        nopl    (%rax,%rax)
+       0 :   c2490:        vpmovsxbw       -0x10(%r12,%r13,8), %ymm8
+       0 :   c2497:        vpmovsxbw       (%r12,%r13,8), %ymm6
+       0 :   c249d:        movsbl  -0x3(%r10,%r13), %edx
+       0 :   c24a3:        vxorps  %xmm15, %xmm15, %xmm15
+       0 :   c24a8:        vcvtsi2sd       %edx, %xmm15, %xmm1
+       0 :   c24ac:        vmulsd  %xmm0, %xmm1, %xmm9
+       0 :   c24b0:        movsbl  -0x2(%r10,%r13), %edx
+       0 :   c24b6:        vxorps  %xmm15, %xmm15, %xmm15
+       0 :   c24bb:        vcvtsi2sd       %edx, %xmm15, %xmm1
+       0 :   c24bf:        vmulsd  %xmm0, %xmm1, %xmm11
+       0 :   c24c3:        vpmovsxbw       -0x10(%r9,%r13,8), %ymm1
+       0 :   c24ca:        vpmaddwd        %ymm1, %ymm8, %ymm1
+       0 :   c24ce:        vextracti128    $0x1, %ymm1, %xmm7
+       0 :   c24d4:        vpaddd  %xmm7, %xmm1, %xmm1
+       0 :   c24d8:        vpsrldq $0x8, %xmm1, %xmm7
+       0 :   c24dd:        vpaddd  %xmm7, %xmm1, %xmm10
+       0 :   c24e1:        vpmovsxbw       (%r9,%r13,8), %ymm1
+       0 :   c24e7:        vpmaddwd        %ymm1, %ymm6, %ymm1
+       0 :   c24eb:        vextracti128    $0x1, %ymm1, %xmm7
+       0 :   c24f1:        vpaddd  %xmm7, %xmm1, %xmm1
+       0 :   c24f5:        vpsrldq $0x8, %xmm1, %xmm7
+       0 :   c24fa:        vpmovsxbw       -0x10(%r15,%r13,8), %ymm12
+       0 :   c2501:        vpaddd  %xmm7, %xmm1, %xmm7
+       0 :   c2505:        vpmaddwd        %ymm12, %ymm8, %ymm1
+       0 :   c250a:        vextracti128    $0x1, %ymm1, %xmm12
+       0 :   c2510:        vpaddd  %xmm1, %xmm12, %xmm1
+       0 :   c2514:        vpsrldq $0x8, %xmm1, %xmm12
+       0 :   c2519:        vpaddd  %xmm1, %xmm12, %xmm12
+       0 :   c251d:        vmovq   (%rdi,%rbp), %xmm1
+       0 :   c2522:        vmovq   (%r11,%rbp), %xmm13
+       0 :   c2528:        vpunpcklwd      %xmm13, %xmm1, %xmm13
+       0 :   c252d:        vmovq   (%r8,%rbp), %xmm14
+       0 :   c2533:        vpshufd $0x55, %xmm13, %xmm1
+       0 :   c2539:        vpsrld  $0x10, %xmm14, %xmm15
+       0 :   c253f:        vpunpckldq      %xmm15, %xmm1, %xmm1
+       0 :   c2544:        vmovq   (%rax,%rbp), %xmm15
+       0 :   c2549:        vpunpcklwd      %xmm15, %xmm1, %xmm1
+       0 :   c254e:        vpshufb %xmm2, %xmm1, %xmm1
+       0 :   c2553:        vpmovsxwd       %xmm1, %xmm1
+       0 :   c2558:        vcvtdq2pd       %xmm1, %ymm1
+       0 :   c255c:        vbroadcastsd    %xmm11, %ymm11
+       0 :   c2561:        vmulpd  %ymm1, %ymm11, %ymm1
+       0 :   c2565:        vpunpckldq      %xmm14, %xmm13, %xmm11
+       0 :   c256a:        vpunpcklwd      %xmm15, %xmm11, %xmm11
+       0 :   c256f:        vpshufb -0xc0868(%rip), %xmm11, %xmm11  # 0x1d10
+       0 :   c2578:        vpmovsxwd       %xmm11, %xmm11
+       0 :   c257d:        vcvtdq2pd       %xmm11, %ymm11
+       0 :   c2582:        vbroadcastsd    %xmm9, %ymm9
+       0 :   c2587:        vfmadd213pd     %ymm1, %ymm11, %ymm9
+       0 :   c258c:        vpmovsxbw       -0x10(%rbx,%r13,8), %ymm1
+       0 :   c2593:        vpmaddwd        %ymm1, %ymm8, %ymm1
+       0 :   c2597:        vextracti128    $0x1, %ymm1, %xmm11
+       0 :   c259d:        vpaddd  %xmm1, %xmm11, %xmm1
+       0 :   c25a1:        vpsrldq $0x8, %xmm1, %xmm11
+       0 :   c25a6:        vpaddd  %xmm1, %xmm11, %xmm1
+       0 :   c25aa:        vpmovsxbw       -0x10(%rcx,%r13,8), %ymm11
+       0 :   c25b1:        vpmaddwd        %ymm11, %ymm8, %ymm8
+       0 :   c25b6:        vextracti128    $0x1, %ymm8, %xmm11
+       0 :   c25bc:        vpaddd  %xmm11, %xmm8, %xmm8
+       0 :   c25c1:        vpsrldq $0x8, %xmm8, %xmm11
+       0 :   c25c7:        vpaddd  %xmm11, %xmm8, %xmm8
+       0 :   c25cc:        vpunpckldq      %xmm12, %xmm10, %xmm11
+       0 :   c25d1:        vpshufd $0x55, %xmm10, %xmm10
+       0 :   c25d7:        vpblendd        $0x2, %xmm12, %xmm10, %xmm10
+       0 :   c25dd:        vpunpcklqdq     %xmm1, %xmm11, %xmm11
+       0 :   c25e1:        vinsertps       $0x68, %xmm1, %xmm10, %xmm1
+       0 :   c25e7:        vpbroadcastd    %xmm8, %xmm10
+       0 :   c25ec:        vpblendd        $0x8, %xmm10, %xmm11, %xmm10
+       0 :   c25f2:        vinsertps       $0x70, %xmm8, %xmm1, %xmm1
+       0 :   c25f8:        vpaddd  %xmm1, %xmm10, %xmm1
+       0 :   c25fc:        movsbl  (%r10,%r13), %edx
+       0 :   c2601:        vcvtdq2pd       %xmm1, %ymm1
+       0 :   c2605:        vaddpd  %ymm1, %ymm9, %ymm1
+       0 :   c2609:        vbroadcastsd    -0x200(%rsi,%r13,2), %ymm8
+       0 :   c2613:        vfmadd213pd     %ymm5, %ymm1, %ymm8
+       0 :   c2618:        vpmovsxbw       (%r15,%r13,8), %ymm1
+       0 :   c261e:        vpmaddwd        %ymm1, %ymm6, %ymm1
+       0 :   c2622:        vextracti128    $0x1, %ymm1, %xmm5
+       0 :   c2628:        vpaddd  %xmm5, %xmm1, %xmm1
+       0 :   c262c:        vpsrldq $0x8, %xmm1, %xmm5
+       0 :   c2631:        vpaddd  %xmm5, %xmm1, %xmm5
+       0 :   c2635:        vpshufd $0xee, %xmm13, %xmm1
+       0 :   c263b:        vpblendd        $0x2, %xmm14, %xmm1, %xmm1
+       0 :   c2641:        vpsrlq  $0x30, %xmm14, %xmm9
+       0 :   c2647:        vpalignr        $0xc, %xmm13, %xmm9, %xmm9
+       0 :   c264d:        vcvtsi2sd       %edx, %xmm0, %xmm10
+       0 :   c2651:        vpunpcklwd      %xmm15, %xmm1, %xmm1
+       0 :   c2656:        vpblendw        $0x8, %xmm15, %xmm9, %xmm9
+       0 :   c265c:        movsbl  -0x1(%r10,%r13), %edx
+       0 :   c2662:        vmulsd  %xmm0, %xmm10, %xmm10
+       0 :   c2666:        vpmovsxwd       %xmm9, %xmm9
+       0 :   c266b:        vcvtdq2pd       %xmm9, %ymm9
+       0 :   c2670:        vbroadcastsd    %xmm10, %ymm10
+       0 :   c2675:        vmulpd  %ymm9, %ymm10, %ymm9
+       0 :   c267a:        vcvtsi2sd       %edx, %xmm4, %xmm10
+       0 :   c267e:        vmulsd  %xmm0, %xmm10, %xmm10
+       0 :   c2682:        vpshufb %xmm3, %xmm1, %xmm1
+       0 :   c2687:        vpmovsxwd       %xmm1, %xmm1
+       0 :   c268c:        vcvtdq2pd       %xmm1, %ymm1
+       0 :   c2690:        vbroadcastsd    %xmm10, %ymm10
+       0 :   c2695:        vfmadd213pd     %ymm9, %ymm1, %ymm10
+       0 :   c269a:        vpmovsxbw       (%rbx,%r13,8), %ymm1
+       0 :   c26a0:        vpmaddwd        %ymm1, %ymm6, %ymm1
+       0 :   c26a4:        vextracti128    $0x1, %ymm1, %xmm9
+       0 :   c26aa:        vpaddd  %xmm1, %xmm9, %xmm1
+       0 :   c26ae:        vpsrldq $0x8, %xmm1, %xmm9
+       0 :   c26b3:        vpaddd  %xmm1, %xmm9, %xmm1
+       0 :   c26b7:        vpmovsxbw       (%rcx,%r13,8), %ymm9
+       0 :   c26bd:        vpmaddwd        %ymm6, %ymm9, %ymm6
+       0 :   c26c1:        vextracti128    $0x1, %ymm6, %xmm9
+       0 :   c26c7:        vpaddd  %xmm6, %xmm9, %xmm6
+       0 :   c26cb:        vpsrldq $0x8, %xmm6, %xmm9
+       0 :   c26d0:        vpaddd  %xmm6, %xmm9, %xmm6
+       0 :   c26d4:        vpunpckldq      %xmm5, %xmm7, %xmm9
+       0 :   c26d8:        vpshufd $0x55, %xmm7, %xmm7
+       0 :   c26dd:        vpblendd        $0x2, %xmm5, %xmm7, %xmm5
+       0 :   c26e3:        vpunpcklqdq     %xmm1, %xmm9, %xmm7
+       0 :   c26e7:        vinsertps       $0x68, %xmm1, %xmm5, %xmm1
+       0 :   c26ed:        vpbroadcastd    %xmm6, %xmm5
+       0 :   c26f2:        vpblendd        $0x8, %xmm5, %xmm7, %xmm5
+       0 :   c26f8:        vinsertps       $0x70, %xmm6, %xmm1, %xmm1
+       0 :   c26fe:        vpaddd  %xmm1, %xmm5, %xmm1
+       0 :   c2702:        vcvtdq2pd       %xmm1, %ymm1
+       0 :   c2706:        vaddpd  %ymm1, %ymm10, %ymm1
+       0 :   c270a:        vbroadcastsd    (%rsi,%r13,2), %ymm5
+       0 :   c2710:        vfmadd213pd     %ymm8, %ymm1, %ymm5
+       0 :   c2715:        addq    $0x18, %rbp
+       0 :   c2719:        addq    $0x4, %r13
+       0 :   c271d:        cmpq    $0x20, %r13
+       0 :   c2721:        jne     0xc2490 <q4_dec_dot4+0x1970>
+       0 :   c2727:        jmp     0xc2080 <q4_dec_dot4+0x1560>

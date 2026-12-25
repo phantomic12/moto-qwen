@@ -1,0 +1,14 @@
+# started on Fri Dec 25 15:46:59 2026
+
+
+ Performance counter stats for 'env Q4_THREADS=8 Q4_ACCEL=off Q4_PREFILL_BATCH=1024 Q4_PROFILE=1 Q4_PPL=1 Q4_KV=turbo4 Q4_IQ1M_CORR=1 Q4_IQ2XS_LANE=1 /home/yoav/blood/proj/bin/step38_final_16k /home/yoav/models/qwen4-35b-a3b/UD-IQ1_S/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf /home/yoav/models/qwen4-35b-a3b/UD-IQ1_S/Qwen4-35B-A3B-UD-IQ1_S-00002-of-00002.gguf PPL /home/yoav/q4tmp/step29_ppl_text_4k.txt /tmp/s38_ab256_on_r1_out 256':
+
+   869,305,226,314      cycles:u                                                              
+ 1,031,070,950,870      instructions:u                                                        
+
+      38.986823282 seconds time elapsed
+
+     284.183432000 seconds user
+       1.309757000 seconds sys
+
+

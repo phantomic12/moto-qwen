@@ -1,0 +1,12 @@
+ppl_result: count=1024 sum_nll=2278.28734490142 nll_per_token=2.224889985255293 ppl=9.252464840355097
+prefill_phase: start=0 B=1024 tot_ms=170559.698 emb_ms=12 ple_ms=1742 hc_ms=22767 attn_recr_ms=60787 attn_full_ms=16725 ffn_ms=37888 head_ms=30617
+prefill_moe_profile: new=1024 experts=8096 bytes=5841289216 bytes_per_tok=5704384.0 (5.704 MB) moe_ms=32324.8 floor_ms_at_7.9GBps=739.4 floor_ms_per_tok=0.722
+prefill_moe_detail: route_quant_ms=1572.1 group_ms=9.6 gather_ms=17.7 hquant_ms=626.6 gateup_ms=19964.2 down_ms=10131.6 gate_spin_ms=988.8 down_spin_ms=1100.6 flags=8096/8096
+prefill_moe_types: IQ1S gate_ms=12836.4 gmac=412.3 gmac_s=32.12 | IQ1M gate_ms=3427.8 gmac=137.4 gmac_s=40.09 | IQ2XXS gate_ms=3700.3 gmac=137.4 gmac_s=37.14 down_ms=7401.1 gmac=274.9 gmac_s=37.14 | IQ2XS down_ms=2730.7 gmac=68.7 gmac_s=25.17 | tot_ms=30096.5 tot_gmac=1030.8 tot_gmac_s=34.25
+prefill_detail: hc_gpu_ms=0 hc_gpu_mb=0 hc_norm_ms=587 hc_gate_ms=1027 hc_comb_ms=279 recr_gpu_ms=0 recr_gpu_mb=0 recr_layer_ms=8144 recr_pool_ms=60004 recr_spin_ms=6369 recr_barriers=61500 full_gpu_ms=0 full_gpu_mb=0 full_attn_ms=4671 kv_mb=4055
+prefill_chunk: mode=batch start=0 B=1024 ms=170564 gemm_total=540 gemm_gpu=0 gemm_cpu=540
+prefill_profile: mode=batch start=0 np=1024 new=1024 pbat=1024 batches=1 ms=170564 us_per_new=166567 gemm_total=540 gemm_gpu=0 gemm_cpu=540 pipe_async=0 pipe_sync=0 blocking_readbacks=0 cache_entries=0 cache_mb=0 cache_hits=0 cache_misses=0 cache_evictions=0
+ppl_done count=1024
+[ perf record: Woken up 1189 times to write data ]
+[ perf record: Captured and wrote 299.314 MB /home/yoav/q4tmp/s38_prof1024.perf (7845704 samples) ]
+RC_0

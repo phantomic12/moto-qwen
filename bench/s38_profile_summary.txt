@@ -1,0 +1,47 @@
+Step 38 q8sum correction profile in fused IQ1_M gate+up lane path (host x86_64)
+=============================================================================
+Source: Step 37 default (Q4_IQ1M_GUFUSE=1, Q4_IQ1M_LANE=1). Symbol build
+bin/step38_sym_16k (sha256 ca490dcce6f4bc6fe8de223ed0f6800d7a61bf8421538acabb8f2a8008e17939).
+Host perf 7.3.11: perf record -e cycles:u -F 6000, one real 1,024-token
+PPL prefill: Q4_THREADS=8 Q4_ACCEL=off Q4_PREFILL_BATCH=1024
+Q4_PROFILE=1 Q4_PPL=1 Q4_KV=turbo4. Log bench/s38_prof1024.log is
+bit-exact (sum_nll=2278.28734490142); IQ1M gate 3,427.8 ms / 40.09 GMAC/s
+under perf. Annotate counts bench/s38_ann1024_q4_*.txt.
+
+q4_moe_gate_row: 141,370 cycles:u samples total
+  before loop/setup            17,510  12.4%
+  fused per-ib loop b8c10+    113,119  80.0%
+  after loop/block finish      10,741   7.6%
+Separate q4_row_decode: 59,053 samples.
+
+Inside the fused per-ib loop (113,119 samples):
+  dot/ymm work (q8+weight loads/scales, vpmaddwd, vpaddd)  48,526 42.9%
+  loop control (incq/addq/cmpq/jne and loop pointer moves)  7,783  6.9%
+  correction gather/address (dpat loads/masks, pointer
+    loads, leaq, stride adds, q8sum movzwl loads)          21,034 18.6%
+  correction packing into xmm (vpinsrw + vmovd gather)      10,252  9.1%
+  correction arithmetic (vpmaddwd/vpaddd/vpbroadcastd)       8,966  7.9%
+  SIMD moves/spills (stack vmovaps/vmovd loads+stores)        8,581  7.6%
+  dot scale/broadcast setup (odd loads, vmovd+vpbroadcastw)   7,977  7.0%
+The correction path is about 48,833 samples (43.2% of the loop, 34.5% of
+gate_row): gather/address 18.6%, packing 9.1%, arithmetic 7.9%, moves 7.6%.
+Block finish is 10,741 samples (7.6% of gate_row).
+
+Step 38 changes:
+1. Q4_IQ1M_CORR (default on): precompute ccoef[k*4+l] = odd*d_l in
+   q4_row_decode for IQ1M (odd<=15, delta sign +/-1, fits int8). The
+   correction odd*(d0*S0+d1*S1+d2*S2+d3*S3) is identical to the old pair
+   table lookup. On AVX2, fold it into the int16 effective weights:
+   w_eff = 8*odd*decoded_weight + odd*d_l (|w_eff| <= 135, int16), so the
+   inner loop has no q8sum gather at all and block result is lane_sum(gl).
+   On NEON/scalar, scale decoded weight by odd*8 (<=120 fits int8) and
+   accumulate correction from contiguous raw q8sum S0..S3 times ccoef,
+   then ga = lane_sum + gc. The integer value and block double finish
+   are unchanged; max per ib <= 32*135*127 = 548,640, max block
+   4,389,120 < 2^23.
+2. Q4_IQ2XS_LANE (default on): IQ2_XS int32 lane accumulation with
+   scaled int16 weights on AVX2 (odd<=31, |w|<=43, product <=1,333 fits
+   int16), int32 lane multiplier on NEON/scalar. One horizontal sum per
+   block and one double conversion per block. Block bound stays
+   43,679,744 < 2^26; old double chain association is bit-exact per the
+   Step 35 bound, and all 256/1,024/4,000 token gates verified exact.

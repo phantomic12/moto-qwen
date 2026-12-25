@@ -2557,6 +2557,12 @@ static int q4_iq2xs_intacc_enabled(void) {
     return mode;
 }
 
+static int q4_iq2xs_lane_enabled(void) {
+    static int mode = -1;
+    if (mode < 0) { const char *e = getenv("Q4_IQ2XS_LANE"); mode = (e && e[0] == '0') ? 0 : 1; }
+    return mode;
+}
+
 static int q4_iq1m_intacc_enabled(void) {
     static int mode = -1;
     if (mode < 0) { const char *e = getenv("Q4_IQ1M_INTACC"); mode = (e && e[0] == '0') ? 0 : 1; }
@@ -2572,6 +2578,12 @@ static int q4_iq1m_gufuse_enabled(void) {
 static int q4_iq1m_lane_enabled(void) {
     static int mode = -1;
     if (mode < 0) { const char *e = getenv("Q4_IQ1M_LANE"); mode = (e && e[0] == '0') ? 0 : 1; }
+    return mode;
+}
+
+static int q4_iq1m_corr_enabled(void) {
+    static int mode = -1;
+    if (mode < 0) { const char *e = getenv("Q4_IQ1M_CORR"); mode = (e && e[0] == '0') ? 0 : 1; }
     return mode;
 }
 
@@ -2598,6 +2610,7 @@ typedef struct {
     int32_t s0[Q4_DR_MAX_IB];  // IQ1_S: ls, IQ1_M: delta01, IQ2_XXS: ls
     int32_t s1[Q4_DR_MAX_IB];  // IQ1_S: delta, IQ1_M: delta23
     int8_t ds[Q4_DR_MAX_IB * 4u]; // IQ1_M: individual delta signs per l
+    int8_t ccoef[Q4_DR_MAX_IB * 4u]; // IQ1_M: odd * delta sign per l
     int8_t dpat[Q4_DR_MAX_IB]; // IQ1_M: delta pattern index for table
     uint8_t odd0[Q4_DR_MAX_IB]; // IQ1_M/IQ2_XS: integer scale multiplier odd1
     uint8_t odd1[Q4_DR_MAX_IB]; // IQ1_M/IQ2_XS: integer scale multiplier odd2
@@ -2677,6 +2690,10 @@ static void q4_row_decode(Q4DecodedRow *dr, int op, const uint8_t *w, uint64_t r
                 dr->ds[k * 4u + 1u] = (int8_t)d1;
                 dr->ds[k * 4u + 2u] = (int8_t)d2;
                 dr->ds[k * 4u + 3u] = (int8_t)d3;
+                dr->ccoef[k * 4u + 0u] = (int8_t)(odd1 * d0);
+                dr->ccoef[k * 4u + 1u] = (int8_t)(odd1 * d1);
+                dr->ccoef[k * 4u + 2u] = (int8_t)(odd2 * d2);
+                dr->ccoef[k * 4u + 3u] = (int8_t)(odd2 * d3);
                 dr->dpat[k] = (int8_t)((d0 < 0 ? 1 : 0) | (d1 < 0 ? 2 : 0) |
                                        (d2 < 0 ? 4 : 0) | (d3 < 0 ? 8 : 0));
             }
@@ -2786,6 +2803,10 @@ Q4_DOT4_TARGET static inline q4_lane_t q4_lane_dot_acc(q4_lane_t acc, q4_lane_w_
     __m256i a16 = _mm256_cvtepi8_epi16(_mm_loadu_si128((const __m128i *)a));
     return _mm256_add_epi32(acc, _mm256_madd_epi16(gw, a16));
 }
+Q4_DOT4_TARGET static inline q4_lane_w_t q4_lane_waddoff(q4_lane_w_t w, int32_t lo, int32_t hi) {
+    __m256i off = _mm256_set_m128i(_mm_set1_epi16((short)hi), _mm_set1_epi16((short)lo));
+    return _mm256_add_epi16(w, off);
+}
 Q4_DOT4_TARGET static inline int32_t q4_lane_sum(q4_lane_t v) {
     __m128i s = _mm_add_epi32(_mm256_castsi256_si128(v), _mm256_extracti128_si256(v, 1));
     s = _mm_add_epi32(s, _mm_srli_si128(s, 8));
@@ -2802,6 +2823,40 @@ Q4_DOT4_TARGET static inline q4_lane_t q4_lane_dot_acc(q4_lane_t acc, q4_lane_w_
     return acc + gw.s * (q4_dot8_i8(gw.g, a) + q4_dot8_i8(gw.g + 8u, a + 8u));
 }
 Q4_DOT4_TARGET static inline int32_t q4_lane_sum(q4_lane_t v) { return v; }
+#endif
+
+#if defined(Q4_USE_NEON)
+typedef int8x16_t q4_xs_w_t;
+typedef int32x4_t q4_xs_lane_t;
+Q4_DOT4_TARGET static inline q4_xs_w_t q4_xs_wload(const int8_t *g) { return vld1q_s8(g); }
+Q4_DOT4_TARGET static inline q4_xs_w_t q4_xs_wprep(q4_xs_w_t w, int32_t odd) { (void)odd; return w; }
+Q4_DOT4_TARGET static inline q4_xs_lane_t q4_xs_zero(void) { return vdupq_n_s32(0); }
+Q4_DOT4_TARGET static inline q4_xs_lane_t q4_xs_dot_acc(q4_xs_lane_t acc, q4_xs_w_t w, const int8_t *a, int32_t odd) {
+    int32x4_t d = vdotq_s32(vdupq_n_s32(0), w, vld1q_s8(a));
+    return vaddq_s32(acc, vmulq_n_s32(d, odd));
+}
+Q4_DOT4_TARGET static inline int32_t q4_xs_sum(q4_xs_lane_t v) { return vaddvq_s32(v); }
+#elif defined(Q4_USE_AVX2)
+typedef q4_lane_w_t q4_xs_w_t;
+typedef q4_lane_t q4_xs_lane_t;
+Q4_DOT4_TARGET static inline q4_xs_w_t q4_xs_wload(const int8_t *g) { return q4_lane_wload(g); }
+Q4_DOT4_TARGET static inline q4_xs_w_t q4_xs_wprep(q4_xs_w_t w, int32_t odd) { return q4_lane_wscale(w, odd); }
+Q4_DOT4_TARGET static inline q4_xs_lane_t q4_xs_zero(void) { return q4_lane_zero(); }
+Q4_DOT4_TARGET static inline q4_xs_lane_t q4_xs_dot_acc(q4_xs_lane_t acc, q4_xs_w_t w, const int8_t *a, int32_t odd) {
+    (void)odd;
+    return q4_lane_dot_acc(acc, w, a);
+}
+Q4_DOT4_TARGET static inline int32_t q4_xs_sum(q4_xs_lane_t v) { return q4_lane_sum(v); }
+#else
+typedef const int8_t *q4_xs_w_t;
+typedef int32_t q4_xs_lane_t;
+Q4_DOT4_TARGET static inline q4_xs_w_t q4_xs_wload(const int8_t *g) { return g; }
+Q4_DOT4_TARGET static inline q4_xs_w_t q4_xs_wprep(q4_xs_w_t w, int32_t odd) { (void)odd; return w; }
+Q4_DOT4_TARGET static inline q4_xs_lane_t q4_xs_zero(void) { return 0; }
+Q4_DOT4_TARGET static inline q4_xs_lane_t q4_xs_dot_acc(q4_xs_lane_t acc, q4_xs_w_t w, const int8_t *a, int32_t odd) {
+    return acc + odd * (q4_dot8_i8(w, a) + q4_dot8_i8(w + 8u, a + 8u));
+}
+Q4_DOT4_TARGET static inline int32_t q4_xs_sum(q4_xs_lane_t v) { return v; }
 #endif
 
 Q4_DOT4_TARGET static inline int32_t q4_dec_sum32(const int8_t *g, const int8_t *a) {
@@ -3012,7 +3067,30 @@ Q4_DOT4_TARGET static void q4_dec_dot4(const Q4DecodedRow *dr, const int8_t *q8a
     } else if (op == Q4_OP_IQ2XS) {
         int vec = q4_iq2xs_vec_enabled();
         int iacc = q4_iq2xs_intacc_enabled();
+        int xlane = q4_iq2xs_lane_enabled();
         for (uint64_t bi = 0; bi < blocks; ++bi) {
+            if (xlane) {
+                q4_xs_lane_t al[4];
+                for (int t = 0; t < 4; ++t) al[t] = q4_xs_zero();
+                for (uint32_t ib32 = 0; ib32 < 8u; ++ib32) {
+                    uint64_t off = bi * 256u + ib32 * 32u;
+                    uint32_t k = (uint32_t)(bi * 8u + ib32);
+                    int32_t o0 = (int32_t)dr->odd0[k], o1 = (int32_t)dr->odd1[k];
+                    q4_xs_w_t w01 = q4_xs_wprep(q4_xs_wload(dr->w + off), o0);
+                    q4_xs_w_t w23 = q4_xs_wprep(q4_xs_wload(dr->w + off + 16u), o1);
+                    for (int t = 0; t < 4; ++t) {
+                        const int8_t *aq = q8a[t] + off;
+                        al[t] = q4_xs_dot_acc(al[t], w01, aq, o0);
+                        al[t] = q4_xs_dot_acc(al[t], w23, aq + 16u, o1);
+                    }
+                }
+                double dsc = (double)dr->d[bi] * 0.125;
+                for (int t = 0; t < 4; ++t) {
+                    int32_t acc = q4_xs_sum(al[t]);
+                    sumf[t] += (dsc * (double)acc) * (double)qda[t][bi];
+                }
+                continue;
+            }
             if (iacc) {
                 int32_t acc[4] = {0, 0, 0, 0};
                 for (uint32_t ib32 = 0; ib32 < 8u; ++ib32) {
@@ -3192,7 +3270,24 @@ Q4_DOT4_TARGET static float q4_dec_dot1(const Q4DecodedRow *dr, const int8_t *q8
     } else if (op == Q4_OP_IQ2XS) {
         (void)bs; (void)q8sum;
         int iacc = q4_iq2xs_intacc_enabled();
+        int xlane = q4_iq2xs_lane_enabled();
         for (uint64_t bi = 0; bi < blocks; ++bi) {
+            if (xlane) {
+                q4_xs_lane_t al = q4_xs_zero();
+                for (uint32_t ib32 = 0; ib32 < 8u; ++ib32) {
+                    uint64_t off = bi * 256u + ib32 * 32u;
+                    uint32_t k = (uint32_t)(bi * 8u + ib32);
+                    int32_t o0 = (int32_t)dr->odd0[k], o1 = (int32_t)dr->odd1[k];
+                    q4_xs_w_t w01 = q4_xs_wprep(q4_xs_wload(dr->w + off), o0);
+                    q4_xs_w_t w23 = q4_xs_wprep(q4_xs_wload(dr->w + off + 16u), o1);
+                    al = q4_xs_dot_acc(al, w01, q8 + off, o0);
+                    al = q4_xs_dot_acc(al, w23, q8 + off + 16u, o1);
+                }
+                double dsc = (double)dr->d[bi] * 0.125;
+                int32_t acc = q4_xs_sum(al);
+                sumf += (dsc * (double)acc) * (double)qd[bi];
+                continue;
+            }
             if (iacc) {
                 int32_t acc = 0;
                 for (uint32_t ib32 = 0; ib32 < 8u; ++ib32) {
@@ -3350,39 +3445,99 @@ Q4_DOT4_TARGET static void q4_dec_dot4_iq1m_gu(const Q4DecodedRow *gd, const Q4D
         int32_t ga[4] = {0, 0, 0, 0};
         int32_t ua[4] = {0, 0, 0, 0};
         if (lane) {
+            int corr = q4_iq1m_corr_enabled();
             q4_lane_t gl[4], ul[4];
-            int32_t gc[4] = {0, 0, 0, 0}, uc[4] = {0, 0, 0, 0};
             for (int t = 0; t < 4; ++t) { gl[t] = q4_lane_zero(); ul[t] = q4_lane_zero(); }
-            for (uint32_t ib = 0; ib < 8u; ++ib) {
-                uint64_t off = bi * 256u + ib * 32u;
-                const int8_t *gw = gd->w + off;
-                const int8_t *uw = ud->w + off;
-                uint32_t k = (uint32_t)(bi * 8u + ib);
-                uint64_t si = (uint64_t)k * 12u;
-                int gp01 = gd->dpat[k] & 3, gp23 = (gd->dpat[k] >> 2) & 3;
-                int up01 = ud->dpat[k] & 3, up23 = (ud->dpat[k] >> 2) & 3;
-                int32_t go0 = (int32_t)gd->odd0[k], go1 = (int32_t)gd->odd1[k];
-                int32_t uo0 = (int32_t)ud->odd0[k], uo1 = (int32_t)ud->odd1[k];
-                q4_lane_w_t gw01 = q4_lane_wscale(q4_lane_wload(gw), go0);
-                q4_lane_w_t gw23 = q4_lane_wscale(q4_lane_wload(gw + 16u), go1);
-                q4_lane_w_t uw01 = q4_lane_wscale(q4_lane_wload(uw), uo0);
-                q4_lane_w_t uw23 = q4_lane_wscale(q4_lane_wload(uw + 16u), uo1);
-                for (int t = 0; t < 4; ++t) {
-                    const int8_t *aq = q8a[t] + off;
-                    const int16_t *qs = q8sum[t] + si;
-                    int32_t gc01 = (int32_t)qs[4 + gp01], gc23 = (int32_t)qs[8 + gp23];
-                    int32_t uc01 = (int32_t)qs[4 + up01], uc23 = (int32_t)qs[8 + up23];
-                    gl[t] = q4_lane_dot_acc(gl[t], gw01, aq);
-                    gl[t] = q4_lane_dot_acc(gl[t], gw23, aq + 16u);
-                    ul[t] = q4_lane_dot_acc(ul[t], uw01, aq);
-                    ul[t] = q4_lane_dot_acc(ul[t], uw23, aq + 16u);
-                    gc[t] += go0 * gc01 + go1 * gc23;
-                    uc[t] += uo0 * uc01 + uo1 * uc23;
+            if (corr) {
+#if defined(Q4_USE_AVX2)
+                for (uint32_t ib = 0; ib < 8u; ++ib) {
+                    uint64_t off = bi * 256u + ib * 32u;
+                    uint32_t k = (uint32_t)(bi * 8u + ib);
+                    int32_t go0 = (int32_t)gd->odd0[k], go1 = (int32_t)gd->odd1[k];
+                    int32_t uo0 = (int32_t)ud->odd0[k], uo1 = (int32_t)ud->odd1[k];
+                    const int8_t *gcf = gd->ccoef + (uint64_t)k * 4u;
+                    const int8_t *ucf = ud->ccoef + (uint64_t)k * 4u;
+                    q4_lane_w_t gw01 = q4_lane_waddoff(q4_lane_wscale(q4_lane_wload(gd->w + off), go0 * 8), gcf[0], gcf[1]);
+                    q4_lane_w_t gw23 = q4_lane_waddoff(q4_lane_wscale(q4_lane_wload(gd->w + off + 16u), go1 * 8), gcf[2], gcf[3]);
+                    q4_lane_w_t uw01 = q4_lane_waddoff(q4_lane_wscale(q4_lane_wload(ud->w + off), uo0 * 8), ucf[0], ucf[1]);
+                    q4_lane_w_t uw23 = q4_lane_waddoff(q4_lane_wscale(q4_lane_wload(ud->w + off + 16u), uo1 * 8), ucf[2], ucf[3]);
+                    for (int t = 0; t < 4; ++t) {
+                        const int8_t *aq = q8a[t] + off;
+                        gl[t] = q4_lane_dot_acc(gl[t], gw01, aq);
+                        gl[t] = q4_lane_dot_acc(gl[t], gw23, aq + 16u);
+                        ul[t] = q4_lane_dot_acc(ul[t], uw01, aq);
+                        ul[t] = q4_lane_dot_acc(ul[t], uw23, aq + 16u);
+                    }
                 }
-            }
-            for (int t = 0; t < 4; ++t) {
-                ga[t] = 8 * q4_lane_sum(gl[t]) + gc[t];
-                ua[t] = 8 * q4_lane_sum(ul[t]) + uc[t];
+                for (int t = 0; t < 4; ++t) {
+                    ga[t] = q4_lane_sum(gl[t]);
+                    ua[t] = q4_lane_sum(ul[t]);
+                }
+#else
+                int32_t gc[4] = {0, 0, 0, 0}, uc[4] = {0, 0, 0, 0};
+                for (uint32_t ib = 0; ib < 8u; ++ib) {
+                    uint64_t off = bi * 256u + ib * 32u;
+                    uint32_t k = (uint32_t)(bi * 8u + ib);
+                    uint64_t si = (uint64_t)k * 12u;
+                    int32_t go0 = (int32_t)gd->odd0[k], go1 = (int32_t)gd->odd1[k];
+                    int32_t uo0 = (int32_t)ud->odd0[k], uo1 = (int32_t)ud->odd1[k];
+                    const int8_t *gcf = gd->ccoef + (uint64_t)k * 4u;
+                    const int8_t *ucf = ud->ccoef + (uint64_t)k * 4u;
+                    q4_lane_w_t gw01 = q4_lane_wscale(q4_lane_wload(gd->w + off), go0 * 8);
+                    q4_lane_w_t gw23 = q4_lane_wscale(q4_lane_wload(gd->w + off + 16u), go1 * 8);
+                    q4_lane_w_t uw01 = q4_lane_wscale(q4_lane_wload(ud->w + off), uo0 * 8);
+                    q4_lane_w_t uw23 = q4_lane_wscale(q4_lane_wload(ud->w + off + 16u), uo1 * 8);
+                    for (int t = 0; t < 4; ++t) {
+                        const int8_t *aq = q8a[t] + off;
+                        const int16_t *qs = q8sum[t] + si;
+                        gl[t] = q4_lane_dot_acc(gl[t], gw01, aq);
+                        gl[t] = q4_lane_dot_acc(gl[t], gw23, aq + 16u);
+                        ul[t] = q4_lane_dot_acc(ul[t], uw01, aq);
+                        ul[t] = q4_lane_dot_acc(ul[t], uw23, aq + 16u);
+                        int32_t s0 = (int32_t)qs[0], s1 = (int32_t)qs[1];
+                        int32_t s2 = (int32_t)qs[2], s3 = (int32_t)qs[3];
+                        gc[t] += gcf[0] * s0 + gcf[1] * s1 + gcf[2] * s2 + gcf[3] * s3;
+                        uc[t] += ucf[0] * s0 + ucf[1] * s1 + ucf[2] * s2 + ucf[3] * s3;
+                    }
+                }
+                for (int t = 0; t < 4; ++t) {
+                    ga[t] = q4_lane_sum(gl[t]) + gc[t];
+                    ua[t] = q4_lane_sum(ul[t]) + uc[t];
+                }
+#endif
+            } else {
+                int32_t gc[4] = {0, 0, 0, 0}, uc[4] = {0, 0, 0, 0};
+                for (uint32_t ib = 0; ib < 8u; ++ib) {
+                    uint64_t off = bi * 256u + ib * 32u;
+                    const int8_t *gw = gd->w + off;
+                    const int8_t *uw = ud->w + off;
+                    uint32_t k = (uint32_t)(bi * 8u + ib);
+                    uint64_t si = (uint64_t)k * 12u;
+                    int gp01 = gd->dpat[k] & 3, gp23 = (gd->dpat[k] >> 2) & 3;
+                    int up01 = ud->dpat[k] & 3, up23 = (ud->dpat[k] >> 2) & 3;
+                    int32_t go0 = (int32_t)gd->odd0[k], go1 = (int32_t)gd->odd1[k];
+                    int32_t uo0 = (int32_t)ud->odd0[k], uo1 = (int32_t)ud->odd1[k];
+                    q4_lane_w_t gw01 = q4_lane_wscale(q4_lane_wload(gw), go0);
+                    q4_lane_w_t gw23 = q4_lane_wscale(q4_lane_wload(gw + 16u), go1);
+                    q4_lane_w_t uw01 = q4_lane_wscale(q4_lane_wload(uw), uo0);
+                    q4_lane_w_t uw23 = q4_lane_wscale(q4_lane_wload(uw + 16u), uo1);
+                    for (int t = 0; t < 4; ++t) {
+                        const int8_t *aq = q8a[t] + off;
+                        const int16_t *qs = q8sum[t] + si;
+                        int32_t gc01 = (int32_t)qs[4 + gp01], gc23 = (int32_t)qs[8 + gp23];
+                        int32_t uc01 = (int32_t)qs[4 + up01], uc23 = (int32_t)qs[8 + up23];
+                        gl[t] = q4_lane_dot_acc(gl[t], gw01, aq);
+                        gl[t] = q4_lane_dot_acc(gl[t], gw23, aq + 16u);
+                        ul[t] = q4_lane_dot_acc(ul[t], uw01, aq);
+                        ul[t] = q4_lane_dot_acc(ul[t], uw23, aq + 16u);
+                        gc[t] += go0 * gc01 + go1 * gc23;
+                        uc[t] += uo0 * uc01 + uo1 * uc23;
+                    }
+                }
+                for (int t = 0; t < 4; ++t) {
+                    ga[t] = 8 * q4_lane_sum(gl[t]) + gc[t];
+                    ua[t] = 8 * q4_lane_sum(ul[t]) + uc[t];
+                }
             }
         } else {
             for (uint32_t ib = 0; ib < 8u; ++ib) {
@@ -3428,30 +3583,85 @@ Q4_DOT4_TARGET static void q4_dec_dot1_iq1m_gu(const Q4DecodedRow *gd, const Q4D
     for (uint64_t bi = 0; bi < blocks; ++bi) {
         int32_t ga = 0, ua = 0;
         if (lane) {
+            int corr = q4_iq1m_corr_enabled();
             q4_lane_t gl = q4_lane_zero(), ul = q4_lane_zero();
-            int32_t gc = 0, uc = 0;
-            for (uint32_t ib = 0; ib < 8u; ++ib) {
-                uint64_t off = bi * 256u + ib * 32u;
-                uint32_t k = (uint32_t)(bi * 8u + ib);
-                uint64_t si = (uint64_t)k * 12u;
-                const int8_t *aq = q8 + off;
-                int gp01 = gd->dpat[k] & 3, gp23 = (gd->dpat[k] >> 2) & 3;
-                int up01 = ud->dpat[k] & 3, up23 = (ud->dpat[k] >> 2) & 3;
-                int32_t go0 = (int32_t)gd->odd0[k], go1 = (int32_t)gd->odd1[k];
-                int32_t uo0 = (int32_t)ud->odd0[k], uo1 = (int32_t)ud->odd1[k];
-                int32_t gc01 = (int32_t)q8sum[si + 4u + (uint64_t)gp01];
-                int32_t gc23 = (int32_t)q8sum[si + 8u + (uint64_t)gp23];
-                int32_t uc01 = (int32_t)q8sum[si + 4u + (uint64_t)up01];
-                int32_t uc23 = (int32_t)q8sum[si + 8u + (uint64_t)up23];
-                gl = q4_lane_dot_acc(gl, q4_lane_wscale(q4_lane_wload(gd->w + off), go0), aq);
-                gl = q4_lane_dot_acc(gl, q4_lane_wscale(q4_lane_wload(gd->w + off + 16u), go1), aq + 16u);
-                ul = q4_lane_dot_acc(ul, q4_lane_wscale(q4_lane_wload(ud->w + off), uo0), aq);
-                ul = q4_lane_dot_acc(ul, q4_lane_wscale(q4_lane_wload(ud->w + off + 16u), uo1), aq + 16u);
-                gc += go0 * gc01 + go1 * gc23;
-                uc += uo0 * uc01 + uo1 * uc23;
+            if (corr) {
+#if defined(Q4_USE_AVX2)
+                for (uint32_t ib = 0; ib < 8u; ++ib) {
+                    uint64_t off = bi * 256u + ib * 32u;
+                    uint32_t k = (uint32_t)(bi * 8u + ib);
+                    int32_t go0 = (int32_t)gd->odd0[k], go1 = (int32_t)gd->odd1[k];
+                    int32_t uo0 = (int32_t)ud->odd0[k], uo1 = (int32_t)ud->odd1[k];
+                    const int8_t *gcf = gd->ccoef + (uint64_t)k * 4u;
+                    const int8_t *ucf = ud->ccoef + (uint64_t)k * 4u;
+                    q4_lane_w_t gw01 = q4_lane_waddoff(q4_lane_wscale(q4_lane_wload(gd->w + off), go0 * 8), gcf[0], gcf[1]);
+                    q4_lane_w_t gw23 = q4_lane_waddoff(q4_lane_wscale(q4_lane_wload(gd->w + off + 16u), go1 * 8), gcf[2], gcf[3]);
+                    q4_lane_w_t uw01 = q4_lane_waddoff(q4_lane_wscale(q4_lane_wload(ud->w + off), uo0 * 8), ucf[0], ucf[1]);
+                    q4_lane_w_t uw23 = q4_lane_waddoff(q4_lane_wscale(q4_lane_wload(ud->w + off + 16u), uo1 * 8), ucf[2], ucf[3]);
+                    const int8_t *aq = q8 + off;
+                    gl = q4_lane_dot_acc(gl, gw01, aq);
+                    gl = q4_lane_dot_acc(gl, gw23, aq + 16u);
+                    ul = q4_lane_dot_acc(ul, uw01, aq);
+                    ul = q4_lane_dot_acc(ul, uw23, aq + 16u);
+                }
+                ga = q4_lane_sum(gl);
+                ua = q4_lane_sum(ul);
+#else
+                int32_t gc = 0, uc = 0;
+                for (uint32_t ib = 0; ib < 8u; ++ib) {
+                    uint64_t off = bi * 256u + ib * 32u;
+                    uint32_t k = (uint32_t)(bi * 8u + ib);
+                    uint64_t si = (uint64_t)k * 12u;
+                    int32_t go0 = (int32_t)gd->odd0[k], go1 = (int32_t)gd->odd1[k];
+                    int32_t uo0 = (int32_t)ud->odd0[k], uo1 = (int32_t)ud->odd1[k];
+                    const int8_t *gcf = gd->ccoef + (uint64_t)k * 4u;
+                    const int8_t *ucf = ud->ccoef + (uint64_t)k * 4u;
+                    q4_lane_w_t gw01 = q4_lane_wscale(q4_lane_wload(gd->w + off), go0 * 8);
+                    q4_lane_w_t gw23 = q4_lane_wscale(q4_lane_wload(gd->w + off + 16u), go1 * 8);
+                    q4_lane_w_t uw01 = q4_lane_wscale(q4_lane_wload(ud->w + off), uo0 * 8);
+                    q4_lane_w_t uw23 = q4_lane_wscale(q4_lane_wload(ud->w + off + 16u), uo1 * 8);
+                    const int8_t *aq = q8 + off;
+                    gl = q4_lane_dot_acc(gl, gw01, aq);
+                    gl = q4_lane_dot_acc(gl, gw23, aq + 16u);
+                    ul = q4_lane_dot_acc(ul, uw01, aq);
+                    ul = q4_lane_dot_acc(ul, uw23, aq + 16u);
+                    int32_t s0 = (int32_t)q8sum[si + 0u], s1 = (int32_t)q8sum[si + 1u];
+                    int32_t s2 = (int32_t)q8sum[si + 2u], s3 = (int32_t)q8sum[si + 3u];
+                    gc += gcf[0] * s0 + gcf[1] * s1 + gcf[2] * s2 + gcf[3] * s3;
+                    uc += ucf[0] * s0 + ucf[1] * s1 + ucf[2] * s2 + ucf[3] * s3;
+                }
+                ga = q4_lane_sum(gl) + gc;
+                ua = q4_lane_sum(ul) + uc;
+#endif
+            } else {
+                int32_t gc = 0, uc = 0;
+                for (uint32_t ib = 0; ib < 8u; ++ib) {
+                    uint64_t off = bi * 256u + ib * 32u;
+                    uint32_t k = (uint32_t)(bi * 8u + ib);
+                    uint64_t si = (uint64_t)k * 12u;
+                    const int8_t *aq = q8 + off;
+                    int gp01 = gd->dpat[k] & 3, gp23 = (gd->dpat[k] >> 2) & 3;
+                    int up01 = ud->dpat[k] & 3, up23 = (ud->dpat[k] >> 2) & 3;
+                    int32_t go0 = (int32_t)gd->odd0[k], go1 = (int32_t)gd->odd1[k];
+                    int32_t uo0 = (int32_t)ud->odd0[k], uo1 = (int32_t)ud->odd1[k];
+                    q4_lane_w_t gw01 = q4_lane_wscale(q4_lane_wload(gd->w + off), go0);
+                    q4_lane_w_t gw23 = q4_lane_wscale(q4_lane_wload(gd->w + off + 16u), go1);
+                    q4_lane_w_t uw01 = q4_lane_wscale(q4_lane_wload(ud->w + off), uo0);
+                    q4_lane_w_t uw23 = q4_lane_wscale(q4_lane_wload(ud->w + off + 16u), uo1);
+                    int32_t gc01 = (int32_t)q8sum[si + 4u + (uint64_t)gp01];
+                    int32_t gc23 = (int32_t)q8sum[si + 8u + (uint64_t)gp23];
+                    int32_t uc01 = (int32_t)q8sum[si + 4u + (uint64_t)up01];
+                    int32_t uc23 = (int32_t)q8sum[si + 8u + (uint64_t)up23];
+                    gl = q4_lane_dot_acc(gl, gw01, aq);
+                    gl = q4_lane_dot_acc(gl, gw23, aq + 16u);
+                    ul = q4_lane_dot_acc(ul, uw01, aq);
+                    ul = q4_lane_dot_acc(ul, uw23, aq + 16u);
+                    gc += go0 * gc01 + go1 * gc23;
+                    uc += uo0 * uc01 + uo1 * uc23;
+                }
+                ga = 8 * q4_lane_sum(gl) + gc;
+                ua = 8 * q4_lane_sum(ul) + uc;
             }
-            ga = 8 * q4_lane_sum(gl) + gc;
-            ua = 8 * q4_lane_sum(ul) + uc;
         } else {
             for (uint32_t ib = 0; ib < 8u; ++ib) {
                 uint64_t off = bi * 256u + ib * 32u;
