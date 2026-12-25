@@ -22,6 +22,70 @@ control clean in three tests, and caused **17-45 LMK kills at every tested
 context**, so it had **no 0-kill context**. Full numbers and logs are in the last
 section and in `patches/pager-run/millie/results/`.
 
+## Int4-on-NPU shortlist (2026-12-25)
+
+Question: which ternary-trained models run best as **int4 on the Hexagon v73 NPU** (not on
+CPU pager speed). Facts used: the NPU has native int4 MatMul/FC; our QAIRT 2.53.0.261127
+test on the model head ran W4A16 in 10.75 ms vs 19.05 ms for W8A16 (about 1.8x, see
+`docs/npu-accel.md`). Working window is about **3.5 GB** next to Android. Ternary weights
+(-1, 0, +1) fit int4 exactly, so a true ternary model has **no weight-side quant loss** at
+int4. Bytes at int4 below are **estimates**: params x 0.5 byte (4 bits) plus about 2-4%
+for group scales; embeddings/heads and any F32/BF16 protected layers add more.
+
+QAIRT 2.53 converter limits that decide the verdicts:
+- int4 static weights are supported per-tensor and per-channel for **FullyConnected,
+  MatMul and 1x1 Conv2D** (`out_channels > 32`) on v73. Block-wise int4 (`A16W2`,
+  `BW_BLOCK_MAPPED`) is **v81+ only** per the 2.53 release notes, so it is **not** on v73.
+- A ternary group scale (one FP16 scale per 64 or 128 weights, along the input row block)
+  is **not** a per-channel scale. It cannot be folded into one activation scale because
+  the scale changes per output row block. Options: split the matmul per group (2 matmuls
+  per 128 inputs) and apply the scale after each int matmul, or approximate with one
+  per-channel scale (lossy on large scale spread). Per-tensor scale (BitNet `i2_s`) folds
+  cleanly.
+- Standard transformer ops (MatMul, add/mul, RMSNorm, SiLU, RoPE) decompose to supported
+  ops. **Gated DeltaNet / linear-attention state paths, SSM/Mamba, Conv1D short conv, and
+  blockwise Hadamard rotations have no native QAIRT 2.53 op** and are not listed in the
+  supported-ops table, so those graphs do not convert as-is.
+
+Fresh HF check 2026-12-25: every repo below is public (`gated: false`) and every listed
+file returned HTTP 206 on a range GET (file exists, not 404). New finds since 2026-12-22:
+`ManniX-ITA/Qwen4-27B-A3B-Coder-Ternary-GGUF` (24.8B trained-ternary routed experts, QAD,
+13.78 GB PTQ1_0), `lavendercomputing/Muse-Glimmer-1.5-30B-Ternary-GGUF` (7.03 GB PTQ1_0,
+distilled), `aidevgen/Ternberry-Qwen4-35B-A3B-Ternary-GGUF` (17.27 GB split, license
+`other`), `litert-community/Ternary-Bonsai-2-2B` int4 `.litertlm` (2.15 GB, Android
+GPU/CPU; NPU not supported per card). Ternix-9B still has **no** weights or runtime (HF
+search for `Ternix` returns nothing).
+
+| Rank | Model | Params | Bytes at int4 (est.) | Dense/MoE | Scale layout | QNN fit verdict (v73, QAIRT 2.53) | Phone fit verdict (3.5 GB window) | License | Link |
+|---|---|---|---|---|---|---|---|---|---|
+| 1 | **Ternary-Bonsai-2-4B** (PrismML) | 4.21B dense (+0.33B vision, optional) | **~2.17 GB** | Dense, hybrid 3 linear-attn : 1 full-attn, 262K | Trained ternary {−1,0,+1}; one FP16 scale per 128 weights (+ F32 norm/state path); litert card confirms 1 scale/128 and exact trits | **Needs graph rewrite:** MatMul/MLP convert, but Gated DeltaNet linear-attention state path (`ssm_alpha`, `ssm_beta`, F32) has no QNN op. Not as-is. | **Yes** by size (2.2 GB + KV). Best quality/size of the true-ternary dense set. | Apache-2.0 | [GGUF](https://huggingface.co/prism-ml/Ternary-Bonsai-2-4B-gguf), [litert int4 2B](https://huggingface.co/litert-community/Ternary-Bonsai-2-2B) |
+| 2 | **Boole-1.7B** | 1.7B dense, Qwen3-1.7B arch, 16K-40K ctx | **~0.90 GB** | Dense, standard Qwen3 | **1-bit binary** ±1 (not ternary); Q1_0 GGUF block FP16 scale (128 weights). Binary fits int4 exactly. | **Best as-is chance:** plain Qwen3 ops (MatMul, RMSNorm, SiLU, RoPE) decompose to supported ops; only group scales need per-group matmul split or per-channel approximation. | **Yes**, smallest, leaves RAM for KV. | Apache-2.0 | [GGUF](https://huggingface.co/precision-numerics/Boole-1.7B-GGUF), [model](https://huggingface.co/precision-numerics/Boole-1.7B) |
+| 3 | **Triolet-1.7B** (LISNlab) | 1.7B dense, LFM3 hybrid, 262K | **~0.90 GB** | Dense, conv + sliding/full attention | Trained ternary (4-stage QAD from LFM3-1.7B); TQ2_0/Q2_0 block scale (64 weights, FP16) / PTQ1_0 128 | **Needs rewrite:** 1D short conv (`conv_L_cache=7`) must be reshaped to Conv2D and the conv state handled; not as-is. | **Yes** by size. 67.3% mean vs 78.8% teacher; stronger than BitNet and Bonsai-2-2B on its 9-bench run. | LFM Open License v1.0 | [HF](https://huggingface.co/LISNlab/Triolet-1.7B), [TQ1_0 GGUF](https://huggingface.co/mradermacher/Triolet-1.7B-GGUF) |
+| 4 | **BitNet b1.58 2B4T** | 2.4B dense, 4K ctx only | **~1.25 GB** | Dense, Llama-like (ReLU^2, RMSNorm) | **Trained from scratch at 1.58 bit**; `i2_s` per-tensor scale (folds cleanly); TQ2_0 64-block scale | **Fits converter ops well** (MatMul + square Mul + RMSNorm); 4K KV only. Per-tensor scale is the cleanest layout. | **Yes** by size. Old/small: 36.1% on Triolet's 8-bench table; 4K ctx limits agent use. | MIT | [HF](https://huggingface.co/microsoft/bitnet-b1.58-2B-4T) |
+| 5 | **Ternary-Bonsai-2-2B** | 2.1B dense (+0.33B vision) | **~1.10 GB** | Dense, Qwen3.5 hybrid linear/full attention | Trained ternary; 1 scale per 128 weights (litert card checked every tensor); litert int4 file 2.15 GB including int8 embed + fp16 vision | **Needs graph rewrite** for Gated DeltaNet linear attention, same as 4B. | **Yes** by size. 62.3% mean (per Triolet card), below 4B. Ready `.litertlm` int4 is GPU/CPU only; NPU not supported. | Apache-2.0 | [HF](https://huggingface.co/prism-ml/Ternary-Bonsai-2-2B-gguf), [litert int4](https://huggingface.co/litert-community/Ternary-Bonsai-2-2B) |
+| 6 | **Falcon3-7B-Instruct-1.58bit** | 7B dense, 32K ctx | **~3.60 GB** (just over window) | Dense, Llama arch | Trained ternary (TII); TQ2_0 blocks / `i2_s` original; edge emb/head requantized Q4_K/Q6_K in GGUF | **Clean ops** (Llama: MatMul, RoPE, SwiGLU, RMSNorm); scale split as above. | **Borderline:** 3.6 GB + KV + Android exceeds the 3.5 GB window; 2.28 GB TQ2_0 file is 2.06 bpw, not int4. | Falcon LLM License | [TQ2_0 GGUF](https://huggingface.co/mouddane/Falcon3-7B-Instruct-1.58bit-TQ2_0-GGUF), [base](https://huggingface.co/tiiuae/Falcon3-7B-Instruct-1.58bit) |
+| 7 | **UDream-1.0-Base RCO 1.58-bit** | 4.14B MoE (32 experts, 22 layers), 32K | **~2.5 GB** (2.07 ternary + 0.47 BF16 protected) | MoE + 4 global BF16 NoPE layers | QAT ternary g=128 with **blockwise FWHT rotation**; Q2_0 64-block scale | **Skip:** MoE dynamic routing + FWHT rotation + custom fork; converter will not take it as-is. | **Yes by size only.** Base model (no chat), Ukrainian/English, academic MCQA near chance. Not agent-clean. | Apache-2.0 | [HF](https://huggingface.co/AntonDziuin/UDream-1.0-Base-RCO-1.58bit-GGUF) |
+| 8 | **Feather-3B-Ternary** | 3B dense (from Nanbeige4.3-3B) | **~1.55 GB** | Dense | Post-hoc ternary with custom rotations; quality 56.25% vs 73.65% parent | **Skip:** custom rotation + patched ik_llama.cpp, x86-64-v3/CUDA runner only; quality poor. | **Yes by size, no by quality.** | Apache-2.0 | [HF](https://huggingface.co/TobiasLogic/Feather-3B-Ternary) |
+| - | **Ternary-Bonsai-2-9B** | 8.95B dense (+0.46B vision) | ~4.62 GB | Dense, 24 linear + 8 full attn | Trained ternary, FP16 group scale | Needs Gated DeltaNet rewrite; **over window**. | **No** at int4 (4.6 GB > 3.5 GB). | Apache-2.0 | [GGUF](https://huggingface.co/prism-ml/Ternary-Bonsai-2-9B-gguf) |
+| - | **Maple-Preview 20B-A1B** | 20.21B / 1.49B active, 256E top-8, 131K | ~10.4 GB all experts | MoE | Trained ternary TQ1_0 groups + Q4_K head | **Skip / expert split:** dynamic MoE routing is not a QNN op; all 256 experts per layer would need separate static graphs and stay in RAM. | **No** at int4 in 3.5 GB; CPU pager measured 24 t/s but broken output control. | MIT | [GGUF](https://huggingface.co/deepgrove/maple-preview-GGUF) |
+| - | **Tarkh MiniCPM5-15B-A2.5B v2-S** | 15B / 2.5B active, 160E top-16 | ~7.8 GB | MoE | Tarkh `.tarkh` format, own engine | **Skip / split:** MoE routing + proprietary container; not a GGUF/ONNX source for QNN. | **No** at int4 all experts (7.8 GB); 3.66 GiB `.tarkh` tier is for Tarkh engine only. | Apache-2.0 model, AGPL-3.0 engine | [HF](https://huggingface.co/RTorney/MiniCPM5-15B-A2.5B-Tarkh-Mobile-v2) |
+| - | **Tarkh Qwen4-35B-A3B v2** | 35B / 3B active, 256E top-8 | ~17.5 GB | MoE | `.tarkh` + PLE sidecar | **Skip:** too big + MoE + container. | **No** (8.79 GiB file alone > 6 GB). | Apache-2.0 model, AGPL-3.0 engine | [HF](https://huggingface.co/RTorney/Qwen4-35B-A3B-Tarkh-Mobile-v2) |
+| - | **Millie-1.1-35B-A3B-Ternary** | 35B / 3B active, 256E top-8 | ~17.5 GB | MoE | ~90% ternary, custom Q4_sym/Qt_sym types | **Skip:** MoE + custom block types; no converter path. | **No** at int4. Phone run measured 0.3 gen t/s, LMK kills. | Apache-2.0 | [HF](https://huggingface.co/llmsforall/Millie-1.1-35B-A3B-Ternary) |
+| - | **ManniX Qwen4-27B-A3B-Coder-Ternary** | 27B / 3B active (256-64=192E), 40K+ | ~13.5 GB | MoE | 24.8B routed experts trained ternary (QAD), PTQ1_0 1/128 or PQ2_0; rest higher precision | **Skip:** MoE routing; PTQ1_0 only in xOllama/opencoti. | **No** at int4 (13.78 GB file). | Apache-2.0 | [HF](https://huggingface.co/ManniX-ITA/Qwen4-27B-A3B-Coder-Ternary-GGUF) |
+| - | **Muse-Glimmer-1.5-30B-Ternary** | 30B VLM | ~15 GB | Dense? (Muse Glimmer VLM; shape not verified) | Distilled ternary, PTQ1_0, 1 FP16 scale/128, Hadamard 512 rotation | **Skip:** over window; needs PrismML fork + Glimmer Hadamard patch. | **No** at int4. | Apache-2.0 (+ usage policy) | [HF](https://huggingface.co/lavendercomputing/Muse-Glimmer-1.5-30B-Ternary-GGUF) |
+| - | **Inkling 2 Mini ternary** | 26B / 3.4B active, 128E top-8 | ~13 GB | MoE | TernaryNet trained ternary | **Skip:** MoE routing, custom fork. | **No** at int4 (7.78 GB file). | Apache-2.0 | [HF](https://huggingface.co/TernaryNet/T-Inkling2-Mini-GGUF) |
+| - | **Loyal 6GB** | 26.9B dense, 262K | ~13.9 GB | Dense | TQ1_0 ternary decoder, block scales | **Skip:** over window; per-group scale matmul split would be huge. | **No** at int4. 6.16 GB file is over the 6 GB rule. | Apache-2.0 | [LoyalAI](https://huggingface.co/LoyalAI/loyal-6gb), [TQ1_0](https://huggingface.co/paulccg/Loyal-6GB-TQ1_0-GGUF) |
+| - | **Ternary-Bonsai-2.5-27B** | 27.36B dense, 262K | ~14.1 GB | Dense, hybrid attn | Trained ternary, PTQ1_0 group scales | **Skip:** over window; hybrid attn rewrite. | **No** at int4. | Apache-2.0 | [GGUF](https://huggingface.co/nokkela-ai/Ternary-Bonsai-2.5-27B-GGUF) |
+
+**Which one to test first on the NPU:** test **Boole-1.7B** first. It is the only
+small candidate whose graph is plain Qwen3 (MatMul, RMSNorm, SiLU, RoPE) with no
+DeltaNet, conv or MoE op to rewrite, and its ~0.9 GB int4 footprint leaves room in the
+3.5 GB window; its 292 MB Q1_0 GGUF is already public. Caveat: it is **1-bit binary,
+not ternary**, and its card does not detail the training method. Use this run to prove
+the int4 weight + group-scale path on v73. Then take **Ternary-Bonsai-2-4B** as the
+quality pick once its Gated DeltaNet state path is rewritten for QAIRT; it is true
+trained ternary, fits at ~2.2 GB at int4, and has the best size/quality balance here.
+
 ## MoE-first shortlist
 
 Yoav is right: for this phone a dense model reads its whole file every token, while
@@ -226,6 +290,63 @@ Notes on the newer finds:
   the prompt and the CPU writes the answer**. rtwo uses Snapdragon 8 Gen 2, not
   8 Elite, so expect lower NPU speed on rtwo (estimate). Fits RAM easily.
 
+## Candidates for the phone (2026-12-22 evening)
+
+Second search pass on Hugging Face and papers for models besides Qwen4-35B-A3B.
+Same fit rule: **7.13 GiB RAM total, keep about 6 GB for weights** (34-50 GB/s
+RAM read; flash paging at the measured 470 MB/s). Speeds below are estimates unless
+marked measured. Checked on 2026-12-22: every entry has a public, ungated file.
+Gated models (JiRack Ternary Precision 16B) were skipped.
+
+Ranked shortlist (MoE and ternary-trained first, then strongest small dense):
+
+| # | Model | Params / active | Size at our quant | Good at | Why it fits rtwo | License | Engine | Link |
+|---|---|---|---|---|---|---|---|---|
+| 1 | **Nanbeige4.3-3B Hexagon NPU GGUF** (tiggychan) | 3B dense, 22-layer looped transformer (44 logical) | `HEX-IQ4_NL` **2,684,932,928 B (2.50 GiB)**; `HEX-MXFP4` **2,251,553,600 B (2.10 GiB)** | Bilingual (zh/en) agent work, tool calling, coding, HTML; imatrix calibrated on agent data; long context (base model to 512K) | Fits RAM with room for KV; **runs on the Hexagon HTP NPU** through our `ggml-hexagon` build. Card reports 935 tok/s prefill and 9.2 tok/s decode on Snapdragon 8 Gen 3 (HTP v75). rtwo is v73: backend supports v73 but this file is unproven on v73. | Apache-2.0 | llama.cpp with `ggml-hexagon` (our build) | [HF](https://huggingface.co/tiggychan/Nanbeige4.3-3B-Hexagon-NPU-GGUF) |
+| 2 | **Qwen3.5-4B NPU GGUF** (fraQtl) | 4B dense, hybrid Gated DeltaNet + attention | `Qwen3.5-4B-fraQtl-Q4_0-v2.gguf` **2,583,180,384 B (2.58 GB)**; split file 2,549,797,984 B | Tool calling (official BFCL v4 live 1,729/2,251 vs 1,751 BF16), coding, instruction following, 262K context, vision (add mmproj); HF: 75.6, GSM8K 93.1, IFEval 81.0 | Q4_0 with every op accepted by the HTP backend (0 of 32,165 ops rejected, measured on 8 Elite Gen 5). Fits RAM; text-only file, no vision projector here. Stock `qwen35` architecture, so it runs in our build (NPU path unproven on v73). | Apache-2.0 | llama.cpp Hexagon backend (our build) or CPU | [HF](https://huggingface.co/fraQtl/Qwen3.5-4B-NPU-GGUF) |
+| 3 | **LFM2.5-8B-A1B** (Liquid AI) | **MoE 8.3B / 1.5B active** | Q4_0 **4.84 GB**; Q4_K_M **5.16 GB**; Q5_K_M 6.03 GB | On-device tool calling and agents, instruction following, 128K context, 8 languages; vendor: quality near 3-4B dense at faster speed | MoE fits under 6 GB, reads only active path + resident dense; stock llama.cpp `lfm2moe`; size is like Maple's 4.98 GB so it should mostly sit in page cache. Not ternary-trained. | LFM Open License v1.0 | Stock llama.cpp | [HF](https://huggingface.co/LiquidAI/LFM2.5-8B-A1B-GGUF) |
+| 4 | **Ternary Bonsai 2.5 27B** (PrismML) | 27.36B dense ternary (24.35B LM + 2.54B embed/head + 0.47B vision) | `PTQ1_0` **5.93 GB**; stock `Q2_0` **7.25 GB**; mmproj vision ~0.6 GB | Agentic tool calling (tau3 73.9, BFCL v3 72.6, AppWorld 90.5), agentic coding (SWE-bench Verified 75.6, Terminal-Bench 2.1 60.1), vision, 262K context | **Trained ternary** with near-FP16 agent scores. PTQ1_0 is under 6 GB but dense: reads the full 5.93 GB each token, so expect a few tok/s, not Maple speed. PTQ1_0 needs the PrismML llama.cpp fork (Android arm64 prebuilts exist); Q2_0 runs on stock llama.cpp b11556+ (our build is newer). | Apache-2.0 | PrismML llama.cpp fork (PTQ1_0) or stock llama.cpp (Q2_0) | [HF GGUF](https://huggingface.co/nokkela-ai/Ternary-Bonsai-2.5-27B-GGUF), [PrismML](https://huggingface.co/prism-ml/Ternary-Bonsai-2.5-27B-GGUF) |
+| 5 | **Loyal 6GB** (Loyal AI) | 26.90B dense ternary (TQ1_0 decoder, Q3_K head, Q2_K embed) | `loyal-6gb.gguf` **6,163,839,520 B (6.16 GB)** | Tool calls and instructions (BFCL v4 75.0, tau2 82.4, tau3 84.2, IFEval 91.8), thinking mode, 262K context; first checkpoint, training continues | Ternary dense, one 6.16 GB file; sits at the 6 GB limit, so page cache pressure is a risk (like Maple, which is 4.98 GB). Dense reads full file per token. | Apache-2.0 | llama.cpp at pinned commit **plus repo patch** (`runtime/llama-cpp-explicit-post.patch`, rotated TQ1_0); no Android prebuilt | [HF](https://huggingface.co/LoyalAI/loyal-6gb) |
+| 6 | **MiniCPM5-15B-A2.5B Tarkh v2-S** (known, for rank) | **MoE 15B / 2.5B active**, 160 experts top-16 | `MiniCPM5-15B-A2.5B-Tarkh-v2-S.tarkh` **3,927,350,144 B (3.66 GiB)** | On-device agent MoE, 512K context, native tool calling | Best MoE fit after Maple (see Tarkh entry above). Apache-2.0 model, AGPL-3.0 engine; needs Tarkh, not llama.cpp. | Apache-2.0 model; AGPL-3.0 engine | Tarkh v2.1+ | [HF](https://huggingface.co/RTorney/MiniCPM5-15B-A2.5B-Tarkh-Mobile-v2) |
+| 7 | **Nanbeige4.3-3B Tarkh v2** | 3B dense | `Nanbeige4.3-3B-v2.tarkh` **1,770,403,840 B (1.65 GiB)** | Same Nanbeige 3B model as rank 1; Tarkh hot/cold expert paging (dense here) | Small enough for RAM; license Apache-2.0; engine already studied in `docs/tarkh.md`. | Apache-2.0 model; AGPL-3.0 engine | Tarkh v2.1+ | [HF](https://huggingface.co/RTorney) (see `docs/tarkh.md`) |
+| 8 | **Inkling 2 Mini ternary** (TernaryNet) | **MoE 26B / 3.4B active**, 128 experts top-8, looped, 1M ctx | `T-Inkling2-Mini.gguf` **7.78 GB** | Strong reasoning, coding, long context and tool calls (17-bench average 82.92 vs 84.68 original; GPQA 85.2, IFEval 92.0), 1M context | Apache-2.0, MoE; 7.78 GB is **over 6 GB**,   so it needs paging (mmap) and misses; needs TernaryNet's llama.cpp fork (source only, no prebuilt). Tarkh's Inkling-2-Mini v2 is 6.63 GiB (also over). | Apache-2.0 (+ Thinking Machines AUP) | TernaryNet llama.cpp fork (`inkling` branch) | [HF](https://huggingface.co/TernaryNet/T-Inkling2-Mini-GGUF) |
+| 9 | **VisionPsy2-850M / 490M** (QVAC) | 850M / 490M dense VLM (from Qwen3.5-0.8B) | 850M: **~578 MB** total (464 MB LM + 114 MB mmproj); 490M: **~358 MB** total (244 + 114) | Image Q&A on phone, 131K context, multilingual (850M); vendor: 69.30 avg over 26 multimodal benchmarks, best under 4B | Tiny vision add-on; fits RAM with no pressure. Stock llama.cpp (`qwen35` + `qwen3vl_merger`, b11938+; our build is newer), no patch needed. Research/education licence note on vendor page. | Apache-2.0 | Stock llama.cpp (llama.cpp `libmtmd`) | [850M GGUF](https://huggingface.co/qvac/VisionPsy2-850M-GGUF), [490M GGUF](https://huggingface.co/qvac/VisionPsy2-490M-GGUF) |
+| 10 | **MiniCPM5-2B** (OpenBMB) | 2.6B dense, Llama architecture | Q4_K_M **1.56 GB**; Q8_0 2.68 GB | Tool calling (XML style), code, math, long text, agent tasks, 128K context, Think/No-Think | Small and fast; fits RAM easily; strong 2B-class agent model (vendor 53.9 avg, ahead of LFM2.5-2.6B / Qwen3.5-2B); needs llama.cpp with MiniCPM5 tool-call handler (merged 2026-06; our build is newer). | Apache-2.0 | Stock llama.cpp | [HF GGUF](https://huggingface.co/openbmb/MiniCPM5-2B-GGUF) |
+| 11 | **Geode Ternary Bonsai 2 4B NPU pack** | 4.21B dense ternary (+0.33B vision) | `T2/` pack **1.7 GB** (1.26 GiB weights + 0.34 GiB vision) | Vision + text, 262K context, ternary weights, MTP draft | Newer sibling of the known 2B Geode pack; fits 6 GB phones. NPU reads prompt, CPU writes answer (measured on 8 Elite); rtwo v73 speed unproven. Geode app format, not GGUF. | Apache-2.0 | Geode app only (no llama.cpp) | [HF](https://huggingface.co/Maximilian228/Geode-Ternary-Bonsai-2-4B) |
+| 12 | **Feather-3B-Ternary** (TobiasLogic) | 3B dense ternary (from Nanbeige4.3-3B) | `Feather-3B-Ternary.gguf` **917 MB** | Research compression baseline under 1 GB | Fits RAM easily, but quality is 56.25% vs 73.65% parent (GSM8K 16/64 vs 53/64) and the bundled runner is x86-64-v3 / NVIDIA CUDA only (patched ik_llama.cpp); custom rotations, no ARM build. | Apache-2.0 | Custom x86 runner / patched ik_llama.cpp | [HF](https://huggingface.co/TobiasLogic/Feather-3B-Ternary) |
+
+Notes on the evening finds:
+
+- **Two Hexagon NPU files are new and useful.** Nanbeige4.3-3B (2.50 GiB IQ4_NL /
+  2.10 GiB MXFP4) and fraQtl Qwen3.5-4B (2.58 GB Q4_0) are built for
+  `ggml-hexagon`, the backend our Android build already has. Both use types the
+  HTP kernels accept (IQ4_NL/MXFP4/Q4_0/Q8_0; K-quants fall back to CPU). Both
+  were measured only on Snapdragon 8 Gen 3 (v75) or 8 Elite Gen 5 (v81); rtwo is
+  Hexagon v73, which llama.cpp's Hexagon backend supports (`libggml-htp-v73.so`),
+  but no one has run these two files on v73. Treat as first NPU tests, unproven.
+- **LFM2.5-8B-A1B is the best new MoE that fits under 6 GB.** 8.3B total, 1.5B
+  active, 128K context, stock llama.cpp `lfm2moe`, Q4_K_M 5.16 GB. Not ternary,
+  so it is a speed/agent fit, not a ternary find. LFM2-8B-A1B (older, 4.73 GB
+  Q4_0, same licence) is the fallback.
+- **Ternary Bonsai 2.5 27B beats the other ternaries on agent scores** (tau3
+  73.9, SWE-bench Verified 75.6, AppWorld 90.5) and is trained ternary, but it is
+  dense. 5.93 GB PTQ1_0 reads the whole file each token, so expect a few tok/s on
+  rtwo (unmeasured); 262K context and vision mmproj (~0.6 GB) are extra.
+- **Loyal 6GB** (26.90B ternary, 6.16 GB) is the new trending ternary assistant
+  model. Strong tool numbers, 262K context, Apache-2.0, but dense, at the RAM
+  limit, and requires a patched llama.cpp build from its repo; no Android
+  prebuilt was found.
+- **Nanbeige4.3-3B** is the base of Feather, the tiggychan NPU quants and the
+  Tarkh v2 file. One model, three engines; the NPU IQ4_NL file is the cheapest
+  way to test it on rtwo.
+- **Skipped or rejected:** JiRack Ternary Precision 16B (4.11-4.78 GB TQ1_0/TQ2_0,
+  good tool scores, but **gated**, manual approval); Flint 1.1 GGUF (39.8B / 2.5B
+  active MoE, Q2_K 14.65 GB, too big); TernaryNet T-Qwen4-35B-A3B (10.14 GB core
+  + 21.76 GB engram, custom fork); MiniCPM5-15B-A2.5B stock Q4_K_M 8.49 GiB
+  (over 6 GB; Tarkh v2-S 3.66 GiB is the phone tier); Xylolabs Nanbeige4.3-3B-QC
+  QNN binaries (context fixed at 1,024); BitCPM-CANN 0.5B-8B (Ascend-trained
+  ternary, needs bitnet.cpp); paper-only models with no weights (such as Ternix-9B).
+
 ## Dense ternary landscape (kept from the first report)
 
 All models here are dense, so they read the full file per token. Real names and sizes:
@@ -276,6 +397,16 @@ Dense fit arithmetic (48 GB/s RAM proxy, 32-50B params/s compute band): Bonsai 2
 
 ## Sources
 
+- Int4 NPU (2026-12-25): [QAIRT 2.53 int4 encodings](https://docs.qualcomm.com/bundle/publicresource/topics/80-63442-10/htp_guidelines_int4_weights.html),
+  [QAIRT 2.53 HTP op revision history](https://docs.qualcomm.com/nav/home/htp_opdef_version_history.html?product=924033590759186372&version=2.53.0),
+  [QAIRT 2.53 supported ops](https://docs.qualcomm.com/nav/home/SupportedOps.html?product=924033590759186372),
+  `docs/npu-accel.md` (our W4A16/W8A16 head measurements), `docs/npu-path.md`.
+  New files: [ManniX Qwen4-27B-A3B-Coder-Ternary](https://huggingface.co/ManniX-ITA/Qwen4-27B-A3B-Coder-Ternary-GGUF),
+  [Muse-Glimmer-1.5-30B-Ternary](https://huggingface.co/lavendercomputing/Muse-Glimmer-1.5-30B-Ternary-GGUF),
+  [Ternberry Qwen4-35B-A3B-Ternary](https://huggingface.co/aidevgen/Ternberry-Qwen4-35B-A3B-Ternary-GGUF),
+  [litert Bonsai-2-2B int4](https://huggingface.co/litert-community/Ternary-Bonsai-2-2B),
+  [UDream RCO 1.58-bit](https://huggingface.co/AntonDziuin/UDream-1.0-Base-RCO-1.58bit-GGUF),
+  [Falcon3-7B-1.58bit TQ2_0](https://huggingface.co/mouddane/Falcon3-7B-Instruct-1.58bit-TQ2_0-GGUF).
 - Newer finds: [Tarkh engine](https://github.com/RubenTorney/tarkh),
   [Tarkh Qwen4 v2](https://huggingface.co/RTorney/Qwen4-35B-A3B-Tarkh-Mobile-v2),
   [Tarkh MiniCPM5 v2](https://huggingface.co/RTorney/MiniCPM5-15B-A2.5B-Tarkh-Mobile-v2),
@@ -313,6 +444,18 @@ Dense fit arithmetic (48 GB/s RAM proxy, 32-50B params/s compute band): Bonsai 2
   [PR #29672](https://github.com/ggml-org/llama.cpp/pull/29672),
   [BitNet issue #588](https://github.com/microsoft/BitNet/issues/588),
   [BitNet issue #585](https://github.com/microsoft/BitNet/issues/585).
+- Evening finds (2026-12-22): [Nanbeige4.3-3B Hexagon NPU GGUF](https://huggingface.co/tiggychan/Nanbeige4.3-3B-Hexagon-NPU-GGUF),
+  [fraQtl Qwen3.5-4B NPU GGUF](https://huggingface.co/fraQtl/Qwen3.5-4B-NPU-GGUF),
+  [LFM2.5-8B-A1B GGUF](https://huggingface.co/LiquidAI/LFM2.5-8B-A1B-GGUF),
+  [Ternary Bonsai 2.5 27B GGUF](https://huggingface.co/nokkela-ai/Ternary-Bonsai-2.5-27B-GGUF),
+  [Loyal 6GB](https://huggingface.co/LoyalAI/loyal-6gb),
+  [Inkling 2 Mini ternary](https://huggingface.co/TernaryNet/T-Inkling2-Mini-GGUF),
+  [VisionPsy2-850M GGUF](https://huggingface.co/qvac/VisionPsy2-850M-GGUF),
+  [VisionPsy2-490M GGUF](https://huggingface.co/qvac/VisionPsy2-490M-GGUF),
+  [MiniCPM5-2B GGUF](https://huggingface.co/openbmb/MiniCPM5-2B-GGUF),
+  [Geode Ternary Bonsai 2 4B](https://huggingface.co/Maximilian228/Geode-Ternary-Bonsai-2-4B),
+  [Feather-3B-Ternary](https://huggingface.co/TobiasLogic/Feather-3B-Ternary),
+  [Hexagon backend kernels](https://github.com/ggml-org/llama.cpp/blob/master/docs/backend/snapdragon/developer.md).
 - Phone facts: `docs/qwen-fit.md`, `docs/qwen4-35b-phone.md` section 11.6.
 
 ## Measured on rtwo (2026-12-22): Maple-Preview 20B-A1B, plain llama-cli
