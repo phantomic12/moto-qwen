@@ -285,27 +285,128 @@ overhead. This is about **21% of 7 GB** (7,000,000 kB), so it fits
 comfortably in 7 GB. The phone reported `MemAvailable` about 3.17 GB at the
 end of each run.
 
-### Half-bytes projection (PROJECTION ONLY, NOT MEASURED)
+### Dense payload format: bytes per weight (measured/read out 2026-12-26)
 
-**This is a projection, not a measurement.** Simulated block-level pipeline
-with the measured run-1 per-block read times and measured per-block compute
-work (`wall_ms - starved_ms`), each read time replaced by half of itself
-(3,203,840 B payload/expert -> 1,601,920 B, as ternary weights mapped to the
-NPU native int4 would do). The same model run on the unmodified read times
-reproduces run 1 as 24.68 s vs 24.35 s measured (+0.33 s, +1.3%), and
-reproduces per-run starved time within about 0.33 s, so the model is
-validated against the measured pipeline.
+- **Dense files are expanded int8 W8, not 2-bit codes.** Each 3,203,840 B
+expert payload is 3,145,728 B of weights (gate 512x2048 + up 512x2048 + down
+2048x512 = 3,145,728 weights = 1 byte/weight = **8 bits/weight**) plus 58,112 B
+of scales/metadata (0.148 bits/weight). Total: **8.148 bits/weight**
+(1.0185 bytes/weight). Checked on Fedora blob `l11_b64_fix_blobs/e0.bin`
+(4,194,304 B): bytes 0..3,145,727 are signed int8 values (full int8 byte
+range; first values -101, 60, -60, 113, 64, 0, 0, 1); bytes 3,145,728..3,203,839
+are non-zero scales/metadata; bytes 3,203,840..4,194,303 are zero padding.
+`build_dense_block.py` copies bytes 0..3,203,839 of each blob unchanged into
+the DENSE1 payload. `build_l11_b64_fix.sh` and `build_all40_v2.sh` run
+`qnn-onnx-converter` with `--weights_bitwidth 8 --use_per_row_quantization`
+on float32 dequantized weights. The original IQ1_S/IQ1_M/IQ2_XXS/IQ2_XS codes
+are not passed to the NPU; weights are dequantized to float, then re-quantized
+to int8. No int4 or fp16 weights are stored in the dense file.
+- **CPU GGUF side for the same experts:** 40-block GGUF tensor types are: 24
+blocks IQ1_S gate/up + IQ2_XXS down (1.5625/1.5625/2.0625 b/w = 1.7292 b/w,
+679,936 B/expert); 8 blocks IQ1_M gate/up + IQ2_XXS down (1.75/1.75/2.0625
+= 1.8542 b/w, 729,088 B/expert); 8 blocks IQ2_XXS gate/up + IQ2_XS down
+(2.0625/2.0625/2.3125 = 2.1458 b/w, 843,776 B/expert). Weighted over the
+8,113 distinct-expert uses in this 40-block chunk: **1.8357 bits/weight**
+(0.22946 bytes/weight), total **5,856,092,160 B (5.86 GB)** read from GGUF.
+The dense files are 25,992,753,920 B, **4.44x larger** than the GGUF source
+for the same routing.
+- **Ternary-int4 on the NPU:** native int4 is 4 bits/weight = 0.5 bytes/weight;
+3,145,728 weights give 1,572,864 B packed weights + 12,288 B row scales =
+**1,585,152 B/expert (4.03 bits/weight)**. Against the current dense payload
+3,203,840 B/expert this **saves 50.5% (about half)**: chunk 8,113 x 1,585,152
+= **12,860,338,176 B (12.86 GB)**. Against the original GGUF 1.836 b/w it
+**costs 2.20x more bytes** (12.86 GB vs 5.86 GB): native int4 cannot reach the
+size of the ~2-bit IQ codes. So ternary-int4 saves bytes versus the current
+W8 dense files, but costs bytes versus the CPU GGUF format.
+- **Honest payload floor for the current expert routing:** the 40 blocks use
+8,113 distinct-expert uses. The smallest payload is the unexpanded GGUF codes:
+5,856,092,160 B (5.86 GB, 1.836 b/w), which at 1.211 GB/s is a **4.84 s
+read**. The native-int4 payload is 12,860,338,176 B (12.86 GB) = **10.62 s
+read** at 1.211 GB/s (the current dense payload is 21.46 s at 1.211 GB/s,
+matching the measured serial read 21.47 s). Read alone is not the wall:
+with the measured pipeline compute work (23.90 s) the wall cannot fall below
+that even with the 5.86 GB floor; at most the block-0 wait is removed.
 
-| Item (projection only) | Full payload (measured run 1) | Half payload (projected) |
-|---|---:|---:|
-| Read time total | 13.90 s (measured) | **6.95 s (projected)** |
-| Starved-on-storage total | 0.45 s (measured) | 0.24 s (projected) |
-| Wall total, 40 blocks | 24.35 s (measured) | **24.14 s (projected)** |
+### Half-bytes projection (PROJECTION ONLY, NOT MEASURED) — corrected per-block model
 
-The pipeline is compute-bound at full payload size (compute work is about
-23.9 s of the 24.35 s wall), so halving bytes only removes about **0.21 s**
-of wall; the projected wall is **24.14 s** (projection only, not measured).
-Even this projection remains above CPU MoE 21.81 s (about 1.11x slower).
+**Withdrawn: the earlier half-bytes line (commit `77e9f88`) is withdrawn.**
+It reported 24.14 s without showing the per-block model. The corrected model
+below still projects about 24.1 s, because the measured pipeline is compute-
+bound, not read-bound; the wall cannot follow read time. The model:
+
+For block i: `W_i = wall_i - starved_i` (observed main-thread work per block:
+copy+prep+exec+acc timers sum 23,377.2 ms, plus 521.8 ms small un-timed
+overhead = 23,899.0 ms); `R_i` = measured reader `read_ms` for block i
+(mean 347.5 ms, median 333.8 ms; total 13,901.3 ms = 1.87 GB/s, not the serial
+reader's 560 ms/block). Two slots and one reader:
+
+- `free_i = 0` for i<2, else `finish_{i-2}`
+- `read_start_0 = 0`; for i>0 `read_start_i = max(free_i, read_free_{i-1})`
+- `read_free_i = read_start_i + R_i`
+- `start_0 = read_free_0`; for i>0 `start_i = max(finish_{i-1}, read_free_i)`
+- `starved_0 = start_0`; `starved_i = start_i - finish_{i-1}` for i>0; `finish_i = start_i + W_i`
+
+Validation with full `R`: total 24.68 s vs 24.35 s measured (+0.33 s, +1.4%);
+starved 0.78 s vs 0.45 s measured (the model omits `setup_ms` 1.71 s between
+blocks, which gives the reader extra time and conservatively overstates
+wait). With `R_i' = 0.5 R_i` and the same measured `W_i`: read total **6.95 s**
+(projection), starved **0.24 s**, total wall **24.14 s** (projection only).
+Even using measured `wall_i` and only cutting starved time gives
+24.35 - 0.45 + ~0.24 = **about 24.1 s**. The floor is `sum W_i` = **23.90 s**
+of observed main-thread work; blocks 11-39 have `W_i` 412-873 ms because
+prep (8.94 s) + exec (10.33 s) + copy (2.77 s) + acc (1.33 s) dominate.
+A 12-14 s total is impossible without cutting that compute work.
+
+Per-block model table (run 1, all values in ms; projection columns marked):
+
+| block | R_ms measured | W_ms measured | half R_ms projected | starved_ms projected | wall_ms projected |
+|---:|---:|---:|---:|---:|---:|
+| 0 | 489.0 | 747.6 | 244.5 | 244.5 | 992.1 |
+| 1 | 458.3 | 335.1 | 229.2 | 0.0 | 335.1 |
+| 2 | 378.4 | 346.0 | 189.2 | 0.0 | 346.0 |
+| 3 | 344.7 | 319.1 | 172.3 | 0.0 | 319.1 |
+| 4 | 357.0 | 337.2 | 178.5 | 0.0 | 337.2 |
+| 5 | 317.7 | 318.1 | 158.8 | 0.0 | 318.1 |
+| 6 | 346.3 | 321.9 | 173.2 | 0.0 | 321.9 |
+| 7 | 319.1 | 329.3 | 159.6 | 0.0 | 329.3 |
+| 8 | 393.4 | 327.7 | 196.7 | 0.0 | 327.7 |
+| 9 | 319.1 | 321.4 | 159.6 | 0.0 | 321.4 |
+| 10 | 315.8 | 322.9 | 157.9 | 0.0 | 322.9 |
+| 11 | 297.6 | 673.4 | 148.8 | 0.0 | 673.4 |
+| 12 | 302.7 | 757.5 | 151.3 | 0.0 | 757.5 |
+| 13 | 445.6 | 682.0 | 222.8 | 0.0 | 682.0 |
+| 14 | 407.5 | 780.3 | 203.8 | 0.0 | 780.3 |
+| 15 | 306.2 | 322.2 | 153.1 | 0.0 | 322.2 |
+| 16 | 336.0 | 315.8 | 168.0 | 0.0 | 315.8 |
+| 17 | 340.7 | 309.5 | 170.3 | 0.0 | 309.5 |
+| 18 | 385.6 | 364.9 | 192.8 | 0.0 | 364.9 |
+| 19 | 258.6 | 772.1 | 129.3 | 0.0 | 772.1 |
+| 20 | 329.8 | 859.1 | 164.9 | 0.0 | 859.1 |
+| 21 | 348.0 | 801.6 | 174.0 | 0.0 | 801.6 |
+| 22 | 292.1 | 804.1 | 146.1 | 0.0 | 804.1 |
+| 23 | 319.7 | 804.5 | 159.8 | 0.0 | 804.5 |
+| 24 | 245.7 | 423.8 | 122.8 | 0.0 | 423.8 |
+| 25 | 285.0 | 873.9 | 142.5 | 0.0 | 873.9 |
+| 26 | 353.6 | 574.3 | 176.8 | 0.0 | 574.3 |
+| 27 | 353.4 | 769.5 | 176.7 | 0.0 | 769.5 |
+| 28 | 334.4 | 764.8 | 167.2 | 0.0 | 764.8 |
+| 29 | 319.2 | 767.7 | 159.6 | 0.0 | 767.7 |
+| 30 | 322.7 | 602.4 | 161.3 | 0.0 | 602.4 |
+| 31 | 292.6 | 813.6 | 146.3 | 0.0 | 813.6 |
+| 32 | 426.4 | 779.0 | 213.2 | 0.0 | 779.0 |
+| 33 | 310.2 | 706.8 | 155.1 | 0.0 | 706.8 |
+| 34 | 318.0 | 813.1 | 159.0 | 0.0 | 813.1 |
+| 35 | 391.4 | 851.0 | 195.7 | 0.0 | 851.0 |
+| 36 | 456.3 | 802.9 | 228.2 | 0.0 | 802.9 |
+| 37 | 302.6 | 547.7 | 151.3 | 0.0 | 547.7 |
+| 38 | 333.2 | 733.8 | 166.6 | 0.0 | 733.8 |
+| 39 | 447.7 | 801.4 | 223.8 | 0.0 | 801.4 |
+
+Projected half-bytes wall: **24.14 s** (projection only, not measured), still
+above CPU MoE 21.81 s (1.11x). Read floor at 1.211 GB/s: half dense 10.73 s
+(12.996 GB) or native int4 10.62 s (12.86 GB); original GGUF-code floor
+4.84 s (5.86 GB). None of these change the compute-bound wall without
+cutting the main-thread work.
 
 ## Whole-chunk share with pipelined NPU
 
@@ -322,5 +423,6 @@ Chunk total is about **286 s** after the sdot kernels.
 
 Pipeline overlap recovers 11.63 s of the 14.17 s NPU deficit against the
 measured CPU, but the pipelined NPU is still 2.54 s slower than CPU MoE
-(1.12x). The half-bytes projection (projection only) is 24.14 s = 8.44% of
-the 286 s chunk, still 2.33 s above CPU MoE.
+(1.12x). The corrected half-bytes projection (projection only) is 24.14 s =
+8.44% of the 286 s chunk, still 2.33 s above CPU MoE. The old half-bytes line
+in commit `77e9f88` is withdrawn and replaced by the per-block model above.
