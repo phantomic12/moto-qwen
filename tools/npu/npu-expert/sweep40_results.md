@@ -408,6 +408,100 @@ above CPU MoE 21.81 s (1.11x). Read floor at 1.211 GB/s: half dense 10.73 s
 4.84 s (5.86 GB). None of these change the compute-bound wall without
 cutting the main-thread work.
 
+## Overlap mode: copy, prep and accumulate moved off the main thread (2026-12-26)
+
+**Old main-thread split (pipeline run 1, all 40 blocks, timers from
+`sweep40_pipeline_r1.log`):** copy dense payload into client buffers
+**2,771.9 ms**, input quantization prep **8,943.0 ms**, output accumulate
+**1,327.9 ms**; sum **13,042.8 ms** (13.04 s). Old main-thread block total
+(`wall - starved`) was **23,899.0 ms**, including exec 10,334.4 ms.
+
+**Why the copy stayed:** QNN HTP needs its weights in a memory buffer
+registered with `memRegister` as `QNN_HTP_MEM_WEIGHTS_BUFFER` (rpcmem fd,
+offset 0, size 4,194,304 B); the dense payload buffer is a normal malloc
+buffer with 3,203,840 B expert stride, and the graph input tensor is the
+activation tensor, not weights. Direct zero-copy from the reader buffer is
+not possible with this QNN API without changing the weights-buffer
+registration per expert. So copy is moved to a worker thread with two
+weights buffers/contexts per block (loading the same block context twice).
+
+New mode in `qnn_stream_dense.c`: `runall --pipeline --overlap`. In addition
+to the payload reader thread, each block uses: a copy worker alternating two
+weights buffers (two live contexts per block, four contexts across the two
+block slots), two prep workers with a 4-slot input ring (`OV_NIQ=4`), and one
+accumulate worker with double output buffers. Math, order of accumulation
+and output are unchanged. Logs: `sweep40_overlap_r1.log`,
+`sweep40_overlap_r2.log`; hashes `sweep40_overlap_out_sha256.txt`.
+
+Measured all 40 blocks, idle phone, server stopped (`:8090` restarted after:
+`/healthz` = ok, PID 28290):
+
+| Run | wall_ms | main-thread block_ms (wall-starved) | exec_ms | starved_ms | copy worker_ms | prep worker_ms (2 threads) | acc worker_ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| overlapped r1 | **13,024.1** | **12,451.0** | 10,663.0 | 573.3 | 3,214.9 | 10,681.7 | 1,553.8 |
+| overlapped r2 | 13,140.1 | 12,570.2 | 10,689.2 | 569.9 | 3,280.3 | 11,084.2 | 1,592.4 |
+| old pipeline r1 | 24,349.0 | 23,899.0 | 10,334.4 | 450.0 | 2,771.9 | 8,943.0 (main) | 1,327.9 (main) |
+
+Main-thread waits in r1: copy 41.1 ms, prep 562.7 ms, accumulate 25.5 ms;
+lock/loop overhead 1,158.6 ms. New non-exec main-thread total is **1,787.9 ms
+(1.79 s)** vs **13,042.8 ms (13.04 s)** before (7.3x lower). New main-thread
+block total is **12,451.0 ms** vs 23,899.0 ms before. Peak RSS r1
+`VmHWM` 1,505,600 kB (1.51 GB), r2 1,505,648 kB (four contexts live, two
+payload buffers); fits in 7 GB. Outputs: **40/40 opt block hashes equal the
+old pipeline block hashes** (80 hashes, 0 mismatches), all blocks report
+`bad_tokens=0 worst_diff=0.000000`.
+
+Per-block overlap run 1 (ms; last column is main wait copy/prep/acc):
+
+| block | wall | exec | starved | copy_w | prep_w | acc_w | waits c/p/a |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 651.6 | 247.9 | 386.1 | 67.8 | 179.8 | 30.8 | 0.0/1.8/0.0 |
+| 1 | 499.2 | 282.8 | 187.1 | 83.1 | 245.6 | 33.6 | 0.8/9.8/0.2 |
+| 2 | 314.8 | 279.1 | 0.0 | 81.1 | 234.6 | 31.8 | 0.5/12.2/0.0 |
+| 3 | 328.0 | 273.1 | 0.0 | 91.2 | 309.6 | 44.8 | 1.4/20.9/1.5 |
+| 4 | 308.5 | 272.0 | 0.0 | 81.6 | 238.7 | 39.3 | 0.5/8.5/0.0 |
+| 5 | 304.5 | 269.4 | 0.0 | 80.9 | 245.4 | 37.0 | 0.8/10.8/0.3 |
+| 6 | 337.3 | 280.2 | 0.0 | 89.6 | 320.2 | 38.4 | 1.5/19.3/0.1 |
+| 7 | 330.2 | 281.4 | 0.0 | 82.7 | 279.9 | 37.5 | 0.6/16.7/0.3 |
+| 8 | 315.0 | 278.0 | 0.0 | 80.2 | 228.1 | 34.8 | 0.9/6.6/0.0 |
+| 9 | 309.4 | 267.4 | 0.0 | 85.2 | 259.7 | 45.3 | 0.8/10.7/0.0 |
+| 10 | 303.2 | 260.7 | 0.0 | 74.1 | 266.9 | 41.1 | 0.7/10.1/2.6 |
+| 11 | 296.9 | 257.9 | 0.0 | 81.2 | 274.1 | 40.1 | 1.5/7.2/0.9 |
+| 12 | 300.2 | 249.5 | 0.0 | 80.4 | 296.3 | 47.2 | 1.2/17.7/1.5 |
+| 13 | 273.0 | 247.0 | 0.0 | 75.7 | 218.1 | 41.0 | 0.8/3.9/0.4 |
+| 14 | 299.7 | 272.6 | 0.0 | 83.0 | 218.7 | 40.3 | 0.4/6.2/0.4 |
+| 15 | 316.4 | 262.1 | 0.0 | 82.2 | 313.3 | 41.1 | 1.0/18.6/2.0 |
+| 16 | 322.2 | 270.7 | 0.0 | 77.4 | 267.0 | 34.1 | 0.6/20.5/0.2 |
+| 17 | 293.7 | 265.9 | 0.0 | 80.0 | 245.4 | 34.7 | 1.3/5.0/0.0 |
+| 18 | 308.4 | 264.7 | 0.0 | 83.3 | 265.7 | 38.3 | 0.8/10.6/0.5 |
+| 19 | 292.3 | 244.6 | 0.0 | 71.9 | 285.5 | 43.8 | 0.8/17.0/0.6 |
+| 20 | 300.4 | 262.3 | 0.0 | 64.0 | 266.2 | 30.0 | 0.7/13.8/0.3 |
+| 21 | 296.2 | 254.8 | 0.0 | 82.6 | 277.8 | 38.0 | 0.8/8.4/0.0 |
+| 22 | 291.4 | 247.6 | 0.0 | 81.8 | 252.7 | 37.3 | 1.1/10.7/1.8 |
+| 23 | 312.6 | 268.9 | 0.0 | 94.4 | 237.1 | 37.7 | 1.5/11.5/0.1 |
+| 24 | 285.6 | 237.5 | 0.0 | 62.1 | 279.5 | 36.4 | 1.8/17.5/0.7 |
+| 25 | 294.7 | 255.2 | 0.0 | 64.3 | 287.8 | 37.8 | 2.1/11.3/1.0 |
+| 26 | 295.6 | 259.7 | 0.0 | 69.4 | 274.7 | 34.2 | 0.1/9.5/0.0 |
+| 27 | 319.4 | 270.8 | 0.0 | 83.4 | 249.5 | 36.6 | 1.1/16.9/1.6 |
+| 28 | 303.6 | 264.2 | 0.0 | 78.3 | 219.3 | 35.0 | 0.8/12.5/0.3 |
+| 29 | 301.6 | 257.0 | 0.0 | 74.8 | 299.0 | 41.8 | 0.9/13.8/1.4 |
+| 30 | 327.8 | 284.1 | 0.0 | 84.2 | 297.1 | 37.2 | 0.8/12.3/0.0 |
+| 31 | 311.6 | 260.0 | 0.0 | 81.3 | 300.7 | 42.6 | 1.9/17.0/0.0 |
+| 32 | 307.8 | 263.2 | 0.0 | 77.4 | 232.0 | 34.7 | 1.4/16.3/1.1 |
+| 33 | 328.6 | 274.5 | 0.0 | 72.4 | 222.4 | 41.2 | 1.1/14.6/0.6 |
+| 34 | 325.3 | 268.9 | 0.0 | 77.5 | 300.5 | 38.8 | 1.1/24.8/0.7 |
+| 35 | 342.2 | 280.8 | 0.0 | 90.8 | 301.1 | 38.1 | 0.7/18.9/1.2 |
+| 36 | 333.4 | 275.0 | 0.0 | 86.9 | 320.0 | 36.7 | 1.2/23.1/0.0 |
+| 37 | 312.1 | 257.6 | 0.0 | 77.4 | 313.2 | 38.7 | 1.0/27.3/0.2 |
+| 38 | 303.8 | 272.9 | 0.0 | 78.2 | 209.7 | 36.5 | 1.4/3.8/0.5 |
+| 39 | 426.0 | 321.1 | 0.0 | 121.4 | 348.9 | 69.4 | 2.7/44.6/2.5 |
+
+**Wall floor against exec alone:** overlapped wall **13.02 s** against exec
+alone **10.66 s** measured here (baseline exec 10.33 s): gap 2.36 s vs
+10.66 s (2.69 s vs 10.33 s), from starved 0.57 s, worker waits 0.63 s and
+lock/loop overhead 1.16 s. Compared with CPU MoE 21.81 s, the NPU is now
+**8.79 s faster** (21.81 / 13.02 = **1.68x faster**, wall 0.597x CPU).
+
 ## Whole-chunk share with pipelined NPU
 
 Chunk total is about **286 s** after the sdot kernels.
@@ -416,13 +510,19 @@ Chunk total is about **286 s** after the sdot kernels.
 |---|---:|---:|
 | CPU measured MoE (40 blocks) | 21.81 s | 7.62% |
 | NPU serial MoE wall (40 blocks) | 35.98 s | 12.58% |
-| NPU pipelined MoE wall (40 blocks, run 1) | **24.35 s** | **8.51%** |
+| NPU pipelined MoE wall (40 blocks, run 1) | 24.35 s | 8.51% |
 | NPU pipelined run 2 / run 3 (range) | 25.45 s / 30.59 s | 8.90% / 10.70% |
-| NPU pipelined saving vs serial (35.98 - 24.35) | **11.63 s** | **4.07%** |
-| NPU pipelined vs CPU (24.35 - 21.81) | +2.54 s | +0.89% |
+| NPU overlapped MoE wall (40 blocks, r1) | **13.02 s** | **4.55%** |
+| NPU overlapped run 2 | 13.14 s | 4.59% |
+| NPU overlapped saving vs CPU (21.81 - 13.02) | **8.79 s** | **3.07%** |
+| NPU overlapped saving vs serial (35.98 - 13.02) | **22.96 s** | **8.03%** |
 
 Pipeline overlap recovers 11.63 s of the 14.17 s NPU deficit against the
-measured CPU, but the pipelined NPU is still 2.54 s slower than CPU MoE
-(1.12x). The corrected half-bytes projection (projection only) is 24.14 s =
-8.44% of the 286 s chunk, still 2.33 s above CPU MoE. The old half-bytes line
-in commit `77e9f88` is withdrawn and replaced by the per-block model above.
+measured CPU; moving copy/prep/accumulate off the main thread recovers another
+11.33 s. The overlapped NPU is now **8.79 s faster than CPU MoE** (13.02 s vs
+21.81 s, 1.68x faster) and is 2.36 s above the measured exec-only time
+10.66 s. The corrected half-bytes projection (projection only) is 24.14 s =
+8.44% of the 286 s chunk for the old pipeline; it is not needed for the
+overlapped mode, where storage is no longer the bottleneck. The old
+half-bytes line in commit `77e9f88` is withdrawn and replaced by the
+per-block model above.

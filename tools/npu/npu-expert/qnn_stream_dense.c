@@ -368,6 +368,219 @@ static int exec_prepared(Job *j, BContext *bc, const char *payload, JobRun *jr, 
     return 0;
 }
 
+/* ---------- overlapped block execution (copy, prep, acc on worker threads) ---------- */
+
+#define OV_NIQ 4
+#define OV_NPREP 2
+
+typedef struct {
+    int eidx; int is_first, is_last; int ntok;
+    const uint16_t *toks; const float *wg;
+} OPass;
+
+typedef struct {
+    Job *j; JobRun *jr; BContext *bc[2]; char *payload;
+    const QNN_INTERFACE_VER_TYPE *qnn;
+    size_t Bshape, D;
+    int nexp, npass; OPass *passes;
+    uint16_t *iq[OV_NIQ], *oq[2];
+    double *wsum;
+    float in_scale, out_scale; int32_t in_off, out_off;
+    double copy_ms, prep_ms, acc_ms;
+    double wait_copy, wait_prep, wait_acc;
+    pthread_mutex_t mu; pthread_cond_t cv;
+    int copy_free[2], copy_ready[2];
+    int prep_free[OV_NIQ], prep_ready[OV_NIQ], prep_next;
+    int acc_free[2], acc_ready[2], acc_done;
+} Overlap;
+
+static void *ov_copy_main(void *arg) {
+    Overlap *o = (Overlap *)arg;
+    for (int idx = 0; idx < o->nexp; ++idx) {
+        int s = idx & 1;
+        pthread_mutex_lock(&o->mu);
+        while (!o->copy_free[s]) pthread_cond_wait(&o->cv, &o->mu);
+        o->copy_free[s] = 0;
+        pthread_mutex_unlock(&o->mu);
+        double a = now_ms();
+        memcpy(o->bc[s]->wptr, o->payload + (size_t)idx * (size_t)o->j->P, (size_t)o->j->P);
+        double b = now_ms();
+        pthread_mutex_lock(&o->mu);
+        o->copy_ms += b - a;
+        o->copy_ready[s] = idx + 1;
+        pthread_cond_broadcast(&o->cv);
+        pthread_mutex_unlock(&o->mu);
+    }
+    return NULL;
+}
+
+static void *ov_prep_main(void *arg) {
+    Overlap *o = (Overlap *)arg;
+    JobRun *jr = o->jr;
+    for (;;) {
+        pthread_mutex_lock(&o->mu);
+        while (o->prep_next < o->npass && !o->prep_free[o->prep_next % OV_NIQ])
+            pthread_cond_wait(&o->cv, &o->mu);
+        if (o->prep_next >= o->npass) { pthread_mutex_unlock(&o->mu); break; }
+        int k = o->prep_next++;
+        int s = k % OV_NIQ;
+        o->prep_free[s] = 0;
+        pthread_mutex_unlock(&o->mu);
+        double a = now_ms();
+        memset(o->iq[s], 0, o->Bshape * o->D * 2);
+        OPass *p = &o->passes[k];
+        for (int ss = 0; ss < p->ntok; ++ss) {
+            uint16_t t = p->toks[ss];
+            const float *xt = jr->x + (size_t)t * o->D;
+            for (size_t i = 0; i < o->D; ++i) {
+                long q = lround((double)xt[i] / (double)o->in_scale - (double)o->in_off);
+                if (q < 0) q = 0; if (q > 65535) q = 65535;
+                o->iq[s][ss * o->D + i] = (uint16_t)q;
+            }
+        }
+        double b = now_ms();
+        pthread_mutex_lock(&o->mu);
+        o->prep_ms += b - a;
+        o->prep_ready[s] = k + 1;
+        pthread_cond_broadcast(&o->cv);
+        pthread_mutex_unlock(&o->mu);
+    }
+    return NULL;
+}
+
+static void *ov_acc_main(void *arg) {
+    Overlap *o = (Overlap *)arg;
+    JobRun *jr = o->jr;
+    for (int k = 0; k < o->npass; ++k) {
+        int s = k & 1;
+        pthread_mutex_lock(&o->mu);
+        while (o->acc_ready[s] != k + 1) pthread_cond_wait(&o->cv, &o->mu);
+        pthread_mutex_unlock(&o->mu);
+        double a = now_ms();
+        OPass *p = &o->passes[k];
+        for (int ss = 0; ss < p->ntok; ++ss) {
+            uint16_t t = p->toks[ss];
+            float g = p->wg[ss];
+            o->wsum[t] += g;
+            float *ot = jr->out + (size_t)t * o->D;
+            const uint16_t *yq = o->oq[s] + (size_t)ss * o->D;
+            for (size_t i = 0; i < o->D; ++i) {
+                float y = ((float)yq[i] + (float)o->out_off) * o->out_scale;
+                ot[i] += g * y;
+            }
+        }
+        double b = now_ms();
+        pthread_mutex_lock(&o->mu);
+        o->acc_ms += b - a;
+        o->acc_free[s] = 1;
+        o->acc_ready[s] = 0;
+        pthread_cond_broadcast(&o->cv);
+        pthread_mutex_unlock(&o->mu);
+    }
+    pthread_mutex_lock(&o->mu);
+    o->acc_done = 1;
+    pthread_cond_broadcast(&o->cv);
+    pthread_mutex_unlock(&o->mu);
+    return NULL;
+}
+
+static int exec_overlap_block(Job *j, BContext *bc0, BContext *bc1, char *payload, JobRun *jr,
+                              size_t Bshape, const QNN_INTERFACE_VER_TYPE *qnn,
+                              double *copy_ms, double *prep_ms, double *exec_ms, double *acc_ms,
+                              uint64_t *calls_out) {
+    const size_t B = jr->B, TOPK = jr->TOPK, D = jr->D;
+    Overlap o; memset(&o, 0, sizeof(o));
+    o.j = j; o.jr = jr; o.bc[0] = bc0; o.bc[1] = bc1; o.payload = payload; o.qnn = qnn;
+    o.Bshape = Bshape; o.D = D; o.nexp = j->nexp;
+    o.in_scale = bc0->in_scale; o.in_off = bc0->in_off;
+    o.out_scale = bc0->out_scale; o.out_off = bc0->out_off;
+    for (int z = 0; z < OV_NIQ; ++z) o.iq[z] = malloc(Bshape * D * 2);
+    o.oq[0] = malloc(Bshape * D * 2); o.oq[1] = malloc(Bshape * D * 2);
+    double wsum[1024]; memset(wsum, 0, sizeof(wsum)); o.wsum = wsum;
+    for (int z = 0; z < OV_NIQ; ++z) if (!o.iq[z]) { printf("[error] alloc overlap buffers\n"); return -1; }
+    if (!o.oq[0] || !o.oq[1]) { printf("[error] alloc overlap buffers\n"); return -1; }
+    size_t cap = 0;
+    for (int idx = 0; idx < j->nexp; ++idx) {
+        size_t e = j->order[idx]; uint64_t cnt = jr->eoff[e + 1] - jr->eoff[e];
+        if (!cnt) continue;
+        cap += (size_t)((cnt + Bshape - 1) / Bshape);
+    }
+    o.passes = calloc(cap ? cap : 1, sizeof(OPass));
+    if (!o.passes) { printf("[error] alloc passes\n"); return -1; }
+    for (int idx = 0; idx < j->nexp; ++idx) {
+        size_t e = j->order[idx]; uint64_t cnt = jr->eoff[e + 1] - jr->eoff[e];
+        if (!cnt) continue;
+        uint64_t np = (cnt + Bshape - 1) / Bshape;
+        for (uint64_t p = 0; p < np; ++p) {
+            OPass *ps = &o.passes[o.npass++];
+            ps->eidx = idx; ps->is_first = (p == 0); ps->is_last = (p + 1 == np);
+            uint64_t left = cnt - p * Bshape;
+            ps->ntok = (int)(left < Bshape ? left : Bshape);
+            ps->toks = jr->etok + jr->eoff[e] + p * Bshape;
+            ps->wg = jr->ew + jr->eoff[e] + p * Bshape;
+        }
+    }
+    pthread_mutex_init(&o.mu, NULL); pthread_cond_init(&o.cv, NULL);
+    o.copy_free[0] = o.copy_free[1] = 1;
+    for (int z = 0; z < OV_NIQ; ++z) o.prep_free[z] = 1;
+    o.acc_free[0] = o.acc_free[1] = 1;
+    pthread_t tc, tp[OV_NPREP], ta;
+    pthread_create(&tc, NULL, ov_copy_main, &o);
+    for (int z = 0; z < OV_NPREP; ++z) pthread_create(&tp[z], NULL, ov_prep_main, &o);
+    pthread_create(&ta, NULL, ov_acc_main, &o);
+    double em = 0; uint64_t calls = 0;
+    int err = 0;
+    for (int k = 0; k < o.npass && !err; ++k) {
+        OPass *ps = &o.passes[k];
+        int es = ps->eidx & 1, s = k & 1, ks = k % OV_NIQ;
+        pthread_mutex_lock(&o.mu);
+        if (ps->is_first) { double w0 = now_ms(); while (o.copy_ready[es] != ps->eidx + 1) pthread_cond_wait(&o.cv, &o.mu); o.wait_copy += now_ms() - w0; }
+        { double w0 = now_ms(); while (o.prep_ready[ks] != k + 1) pthread_cond_wait(&o.cv, &o.mu); o.wait_prep += now_ms() - w0; }
+        { double w0 = now_ms(); while (!o.acc_free[s]) pthread_cond_wait(&o.cv, &o.mu); o.wait_acc += now_ms() - w0; }
+        o.acc_free[s] = 0;
+        pthread_mutex_unlock(&o.mu);
+        BContext *bc = o.bc[es];
+        bc->in_t.v2.type = QNN_TENSOR_TYPE_APP_WRITE; bc->in_t.v2.memType = QNN_TENSORMEMTYPE_RAW;
+        bc->in_t.v2.clientBuf.data = o.iq[ks]; bc->in_t.v2.clientBuf.dataSize = (uint32_t)(Bshape * D * 2);
+        bc->out_t.v2.type = QNN_TENSOR_TYPE_APP_READ; bc->out_t.v2.memType = QNN_TENSORMEMTYPE_RAW;
+        bc->out_t.v2.clientBuf.data = o.oq[s]; bc->out_t.v2.clientBuf.dataSize = (uint32_t)(Bshape * D * 2);
+        double a = now_ms();
+        Qnn_ErrorHandle_t rc = qnn->graphExecute(bc->graph, &bc->in_t, 1, &bc->out_t, 1, NULL, NULL);
+        double b = now_ms();
+        if (rc != QNN_SUCCESS) { printf("[error] overlap exec rc=0x%lx blk=%d pass=%d\n", (unsigned long)rc, j->blk, k); err = 1; break; }
+        em += b - a; calls++;
+        pthread_mutex_lock(&o.mu);
+        o.acc_ready[s] = k + 1;
+        o.prep_free[ks] = 1; o.prep_ready[ks] = 0;
+        if (ps->is_last) { o.copy_free[es] = 1; o.copy_ready[es] = 0; }
+        pthread_cond_broadcast(&o.cv);
+        pthread_mutex_unlock(&o.mu);
+    }
+    if (err) { printf("[error] overlap block %d aborted\n", j->blk); return -1; }
+    pthread_mutex_lock(&o.mu);
+    while (!o.acc_done) pthread_cond_wait(&o.cv, &o.mu);
+    pthread_mutex_unlock(&o.mu);
+    pthread_join(tc, NULL); for (int z = 0; z < OV_NPREP; ++z) pthread_join(tp[z], NULL); pthread_join(ta, NULL);
+    pthread_mutex_destroy(&o.mu); pthread_cond_destroy(&o.cv);
+    *copy_ms = o.copy_ms; *prep_ms = o.prep_ms; *acc_ms = o.acc_ms; *exec_ms = em; *calls_out = calls;
+    for (int z = 0; z < OV_NIQ; ++z) free(o.iq[z]);
+    free(o.oq[0]); free(o.oq[1]); free(o.passes);
+    if (err) return -1;
+    int bad = 0; double worst = 0;
+    for (size_t t = 0; t < B; ++t) {
+        double want = 0; for (size_t kk = 0; kk < TOPK; ++kk) want += jr->gw[t * TOPK + kk];
+        double d = fabs(wsum[t] - want);
+        if (d > 1e-6) bad++;
+        if (d > worst) worst = d;
+    }
+    printf("[ovwait] blk=%d wait_copy_ms=%.1f wait_prep_ms=%.1f wait_acc_ms=%.1f\n", j->blk, o.wait_copy, o.wait_prep, o.wait_acc);
+    printf("[wsum] blk=%d bad_tokens=%d worst_diff=%.6f\n", j->blk, bad, worst);
+    FILE *of = fopen(j->out_path, "wb");
+    if (!of || fwrite(jr->out, sizeof(float), B * D, of) != B * D) { perror(j->out_path); return -1; }
+    fclose(of);
+    return 0;
+}
+
 typedef struct {
     Job *jobs; int njobs;
     char *buf[2]; size_t bufsz[2];
@@ -411,10 +624,11 @@ static void *pipe_reader_main(void *arg) {
 }
 
 static int runall_main(int argc, char **argv) {
-    int pipeline = 0;
+    int pipeline = 0, overlap = 0;
     const char *mpath = NULL; size_t Btokens = 0, Bshape = 0;
     for (int ai = 2; ai < argc; ++ai) {
         if (strcmp(argv[ai], "--pipeline") == 0) pipeline = 1;
+        else if (strcmp(argv[ai], "--overlap") == 0) { pipeline = 1; overlap = 1; }
         else if (!mpath) mpath = argv[ai];
         else if (!Btokens) Btokens = (size_t)atoi(argv[ai]);
         else Bshape = (size_t)atoi(argv[ai]);
@@ -519,16 +733,18 @@ static int runall_main(int argc, char **argv) {
     if (!rd.buf[0] || !rd.buf[1]) { printf("[error] alloc payload buffers\n"); return 1; }
     pthread_mutex_init(&rd.mu, NULL); pthread_cond_init(&rd.cv, NULL);
     rd.freeb[0] = rd.freeb[1] = 1;
-    printf("[pipe] blocks=%d payload_buf_bytes=%zu+%zu\n", njobs, maxbuf[0], maxbuf[1]);
-    BContext ctx[2]; memset(ctx, 0, sizeof(ctx));
+    printf("[pipe] blocks=%d payload_buf_bytes=%zu+%zu overlap=%d\n", njobs, maxbuf[0], maxbuf[1], overlap);
+    BContext ctx[2][2]; memset(ctx, 0, sizeof(ctx));
     double s0 = now_ms();
-    if (load_bctx(&ctx[0], &qnn, &qsys, backend, device, ralloc, rtofd, jobs[0].ctx_path, Bshape) != 0) return 1;
+    if (load_bctx(&ctx[0][0], &qnn, &qsys, backend, device, ralloc, rtofd, jobs[0].ctx_path, Bshape) != 0) return 1;
+    if (overlap && load_bctx(&ctx[0][1], &qnn, &qsys, backend, device, ralloc, rtofd, jobs[0].ctx_path, Bshape) != 0) return 1;
     double init_setup = now_ms() - s0;
     pthread_t thr;
     pthread_create(&thr, NULL, pipe_reader_main, &rd);
     if (njobs > 1) {
         s0 = now_ms();
-        if (load_bctx(&ctx[1], &qnn, &qsys, backend, device, ralloc, rtofd, jobs[1].ctx_path, Bshape) != 0) return 1;
+        if (load_bctx(&ctx[1][0], &qnn, &qsys, backend, device, ralloc, rtofd, jobs[1].ctx_path, Bshape) != 0) return 1;
+        if (overlap && load_bctx(&ctx[1][1], &qnn, &qsys, backend, device, ralloc, rtofd, jobs[1].ctx_path, Bshape) != 0) return 1;
         init_setup += now_ms() - s0;
     }
     sum_setup = init_setup;
@@ -547,7 +763,11 @@ static int runall_main(int argc, char **argv) {
         double wait = now_ms() - bs;
         if (ok != 1) { printf("[error] read blk %d failed\n", j->blk); return 1; }
         double copy_ms = 0, prep_ms = 0, exec_ms = 0, acc_ms = 0; uint64_t calls = 0;
-        if (exec_prepared(j, &ctx[slot], rd.buf[slot], &jr, Bshape, &qnn, &copy_ms, &prep_ms, &exec_ms, &acc_ms, &calls) != 0) return 1;
+        if (overlap) {
+            if (exec_overlap_block(j, &ctx[slot][0], &ctx[slot][1], rd.buf[slot], &jr, Bshape, &qnn, &copy_ms, &prep_ms, &exec_ms, &acc_ms, &calls) != 0) return 1;
+        } else {
+            if (exec_prepared(j, &ctx[slot][0], rd.buf[slot], &jr, Bshape, &qnn, &copy_ms, &prep_ms, &exec_ms, &acc_ms, &calls) != 0) return 1;
+        }
         double wall = now_ms() - bs;
         double read_ms = rd.rd_ms[i]; uint64_t bytes = rd.bytes[i];
         printf("[block] blk=%d mode=pipe wall_ms=%.1f read_ms=%.1f exec_ms=%.1f starved_ms=%.1f copy_ms=%.1f prep_ms=%.1f acc_ms=%.1f calls=%llu setup_ms=%.1f bytes=%llu\n",
@@ -558,10 +778,12 @@ static int runall_main(int argc, char **argv) {
         pthread_cond_broadcast(&rd.cv);
         pthread_mutex_unlock(&rd.mu);
         free_jobrun(&jr);
-        free_bctx(&ctx[slot], &qnn, &qsys, rfree);
+        free_bctx(&ctx[slot][0], &qnn, &qsys, rfree);
+        if (overlap) free_bctx(&ctx[slot][1], &qnn, &qsys, rfree);
         if (i + 2 < njobs) {
             s0 = now_ms();
-            if (load_bctx(&ctx[slot], &qnn, &qsys, backend, device, ralloc, rtofd, jobs[i + 2].ctx_path, Bshape) != 0) return 1;
+            if (load_bctx(&ctx[slot][0], &qnn, &qsys, backend, device, ralloc, rtofd, jobs[i + 2].ctx_path, Bshape) != 0) return 1;
+            if (overlap && load_bctx(&ctx[slot][1], &qnn, &qsys, backend, device, ralloc, rtofd, jobs[i + 2].ctx_path, Bshape) != 0) return 1;
             sum_setup += now_ms() - s0;
         }
     }
