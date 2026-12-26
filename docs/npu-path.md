@@ -493,6 +493,43 @@ FastRPC buffers sharing the same 7.13 GiB LPDDR5X as the CPU expert pager. It
 would speed up the dense compute, not add RAM or remove expert reads. See
 `docs/qwen4-35b-phone.md` section 11.7.
 
+## Weight-sharing expert MLP test (2026-12-26)
+
+Measured on the phone with QAIRT 2.53.0.261127. Files and raw logs:
+`tools/npu/npu-expert/` (`REPORT.md`, `results/`).
+
+- **What QAIRT 2.53 supports.** HTP has no weight mem-handle at graph
+execution. `QNN_HTP_CONTEXT_CONFIG_OPTION_WEIGHT_SHARING_ENABLED`
+(`weight_sharing_enabled` at offline prepare) deduplicates identical weight
+blobs across up to 64 graphs in one context; it does not map a file.
+`QNN_HTP_MEM_WEIGHTS_BUFFER` (external weights buffer with
+`DEFER_GRAPH_INIT`) is a client `rpcmem` DMA buffer that QNN fills with all
+graph weights at `contextFinalize`; it is a copy, not an in-place mapping.
+- **Graph.** One Qwen4 routed expert: `x[B,2048] -> gate/up[512] ->
+silu(gate)*up -> down[2048]`, 3,145,728 MACs per token, ternary weights with
+per-row scale (exact in per-row INT4/INT8), INT16 activations, B=256 and
+B=512.
+- **RAM cost.** Per expert the weights cost one copy in NPU memory: context
+binary 1.61 MiB (W4) / 3.11 MiB (W8); external weights buffer 2 MiB (W4) /
+4 MiB (W8). Weight sharing gave the same binary size and speed for one graph
+(nothing to deduplicate). MemAvailable drop was 60-70 MB in every variant,
+dominated by the fixed QNN/HTP runtime (~60 MB), not the weights.
+- **Speed and accuracy (embedded context, median of 20 runs).** B=256: W4
+1.90 ms (423 GMAC/s), W8 1.98 ms (406 GMAC/s); B=512: W4 3.09 ms
+(521 GMAC/s), W8 2.87 ms (561 GMAC/s). CPU NEON float32, same weights and
+de-quantized inputs, 4 threads: 39.2 ms (20.6 GMAC/s) at B=256 and 76.2 ms
+(21.1 GMAC/s) at B=512. NPU is 20-26x faster than the float32 NEON
+reference. Error vs NEON reference: W4 max abs 0.166 (B=256) / 1.950
+(B=512), RMS rel 0.169% / 0.116%, cos 0.9999986 / 0.9999993; W8 max abs
+0.160 / 1.950, RMS rel 0.149% / 0.083%, cos 0.9999989 / 0.9999997. External
+weights buffer was 1.8-3.2x slower at the same accuracy.
+- **Can the memory rule be beaten?** No. Every weight must sit in
+NPU-accessible memory; one expert is cheap (~60 MB total), but 256 experts
+per layer at W4 would need ~400 MiB resident and 40 layers ~16 GB. Weight
+sharing does not reduce distinct expert weights and HTP cannot read the
+mapped GGUF file in place. Not worth building for prefill unless weights can
+be streamed or paged into HTP without holding all experts per layer.
+
 ## Sources (all accessed 2026-12-21)
 
 - QAIRT supported devices / backends (2026-12-01, 2026-11-09):

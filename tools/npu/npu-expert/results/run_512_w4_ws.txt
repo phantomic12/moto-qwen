@@ -1,0 +1,12 @@
+[mem] start                  VmRSS=3152 kB VmHWM=3152 kB MemAvailable=3286200 kB
+[bin] path=ctx/expert_b512_w4_ws.htp.bin size=1687552 bytes (1.609 MiB)
+[io] shape=512 x 2048 in(scale=0.000122072175 off=-32768) out(scale=0.000783428433 off=-33373)
+[mem] after ctx create       VmRSS=14788 kB VmHWM=14788 kB MemAvailable=3220972 kB
+[mem] after free binary      VmRSS=13136 kB VmHWM=14788 kB MemAvailable=3222568 kB
+[mem] after graphRetrieve    VmRSS=13136 kB VmHWM=14788 kB MemAvailable=3222568 kB
+[qnn] graph 'expert_b512_w4' ready
+[exec] first_cold_ms=5.834
+[mem] after first execute    VmRSS=25340 kB VmHWM=25340 kB MemAvailable=3219824 kB
+[exec] B=512 iters=20 mean_ms=3.233 median_ms=3.379 min_ms=2.216 max_ms=4.700 gmac_s=476.623
+[mem] after loop             VmRSS=25340 kB VmHWM=25340 kB MemAvailable=3219908 kB
+[out] first4=-3.715018 1.094450 -1.920967 4.070694

@@ -1,0 +1,15 @@
+[mem] start                  VmRSS=3236 kB VmHWM=3236 kB MemAvailable=3295796 kB
+[bin] path=ctx/expert_b256_w4.htp.bin size=1687552 bytes (1.609 MiB)
+[io] shape=256 x 2048 in(scale=0.000122072175 off=-32768) out(scale=0.000783428433 off=-33373)
+[mem] after ctx create       VmRSS=14664 kB VmHWM=14664 kB MemAvailable=3270604 kB
+[ext] weights_buffer_size=2097152 bytes (2.000 MiB) align=4096
+[ext] memRegister ok fd=22
+[mem] after finalize         VmRSS=14876 kB VmHWM=14876 kB MemAvailable=3233180 kB
+[mem] after free binary      VmRSS=13228 kB VmHWM=14876 kB MemAvailable=3234776 kB
+[mem] after graphRetrieve    VmRSS=13228 kB VmHWM=14876 kB MemAvailable=3234776 kB
+[qnn] graph 'expert_b256_w4' ready
+[exec] first_cold_ms=5.064
+[mem] after first execute    VmRSS=19364 kB VmHWM=19364 kB MemAvailable=3234848 kB
+[exec] B=256 iters=20 mean_ms=3.629 median_ms=3.814 min_ms=2.356 max_ms=4.584 gmac_s=211.133
+[mem] after loop             VmRSS=19364 kB VmHWM=19364 kB MemAvailable=3234872 kB
+[out] first4=-5.458146 11.268051 6.793108 -0.454388
