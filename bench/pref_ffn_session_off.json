@@ -1,0 +1,15 @@
+{
+  "tag": "off",
+  "start_temp_c": 41.2,
+  "peak_temp_c": 80.0,
+  "avg_temp_c": 72.2,
+  "avg_big_mhz": 1877.3,
+  "rows": 8,
+  "tokens": 192,
+  "prefill_s": 141.94,
+  "decode_s": 93.45,
+  "total_s": 238.7,
+  "decode_ms_per_token": 486.7,
+  "min_memavailable_mib": 3077,
+  "wall_s": 248.8
+}

@@ -40,6 +40,7 @@ Package {
             "q4_gpu_gemm_hc_f32",
             "q4_gpu_gemm_ple_f32",
             "q4_gpu_gemm_attn_f32",
+            "q4_gpu_gemm_ffn_f32",
             "q4_matvec_batch_bf16",
             "q4_gpu_decode_f32",
             "q4_gpu_decode_sync",

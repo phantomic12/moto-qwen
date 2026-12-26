@@ -1474,3 +1474,125 @@ vs 240.01 s; prefill **143.90 s** vs 147.35 s (-3.45 s), decode 94.68 s vs
 89.63 s (+5.05 s, unchanged path and warmer phone/clock drift). The chunk
 bench and prefill improve; the session total did not decrease because of
 that decode drift.
+
+## Prefill kernel rates and dense shared FFN fast path (`Q4_PREFILL_FFN_FAST`, shipped default on)
+
+### Per-kernel profile of the default batched prefill path
+
+Added per-kernel counters behind `Q4_CHUNK_PROFILE=1` (`q4_kernel_prof:` lines,
+`qwen4_gpu.c`), reset/printed with the chunk profile. For every QKV,
+attention-oproj and dense shared FFN GEMM they report shape, weight quant
+type, calls, actual weight bytes read, MACs, total wall time, activation
+quantize time, pool time (`q4_pool_ns` around the matvec calls), pool spin
+wait (`q4_pool_spin_ns`), compute time (`total - quant`), GMAC/s and GFLOP/s.
+`bytes_read` is actual weight traffic: the per-token fallback reads the weight
+once per token, while the batched kernels read it once per 128-token block.
+
+One-shot cooled baseline profile (`Q4_THREADS=4`, `Q4_ACCEL=off`,
+`Q4_PREFILL_BATCH=1024`, all four batched flags =1, `Q4_PREFILL_LAST_LOGITS=1`,
+prompt `step29_ppl_text_4k.txt`, B=1024, binary `qwen4_stack_prefmeas`,
+`bench/pref_kernel_baseline.{log,json}`, start temp 41.6 C, avg big clock
+2.324 GHz, chunk total **93,869.798 ms**; QKV section 24,206.557 ms, dense
+shared FFN 11,167.064 ms, attention oproj 9,205.899 ms):
+
+| Kernel | Path | Type | Shape rows x cols | Calls | Weight bytes read | MACs | Wall ms | Quant ms | Pool ms | Spin ms | Compute ms | GMAC/s | GFLOP/s (wall) | GFLOP/s (compute) |
+|---|---:|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| QKV recurrent qkv+gate | batched | Q4_K | 12288x2048 | 30 | 3,397,386,240 | 773,094,113,280 | 20,085.572 | 132.902 | 19,950.378 | 9,195.747 | 19,952.671 | 38.490 | 76.980 | 77.493 |
+| QKV recurrent beta/alpha | batched | Q8_0 | 64x2048 | 30 | 33,423,360 | 4,026,531,840 | 470.709 | 158.522 | 310.889 | 147.484 | 312.187 | 8.554 | 17.108 | 25.796 |
+| QKV full-attn q | batched | Q5_K | 8192x2048 | 10 | 922,746,880 | 171,798,691,840 | 3,161.207 | 44.297 | 3,116.150 | 1,290.608 | 3,116.910 | 54.346 | 108.692 | 110.237 |
+| QKV full-attn k+v | batched | Q5_K | 512x2048 | 20 | 115,343,360 | 21,474,836,480 | 487.925 | 92.023 | 395.246 | 183.620 | 395.902 | 44.013 | 88.025 | 108.486 |
+| Dense shared FFN gate+up | fallback | Q5_K | 512x2048 | 80 | 59,055,800,320 | 85,899,345,920 | 7,259.760 | 405.260 | 6,834.256 | 3,007.530 | 6,854.499 | 11.832 | 23.665 | 25.064 |
+| Dense shared FFN down | fallback | Q5_K | 2048x512 | 40 | 29,527,900,160 | 42,949,672,960 | 3,678.842 | 49.166 | 3,619.558 | 1,626.843 | 3,629.676 | 11.675 | 23.350 | 23.666 |
+| Attn oproj recurrent ssm_out | batched | Q4_K | 2048x4096 | 30 | 1,132,462,080 | 257,698,037,760 | 7,278.568 | 265.283 | 7,009.079 | 3,129.995 | 7,013.285 | 35.405 | 70.810 | 73.489 |
+| Attn oproj full attn_output | batched | Q5_K | 2048x4096 | 10 | 461,373,440 | 85,899,345,920 | 1,833.830 | 87.858 | 1,744.512 | 710.548 | 1,745.972 | 46.842 | 93.683 | 98.397 |
+
+Compared with the HC fast kernel at **85.5 GFLOP/s** (aggregate across four
+threads) and the **32-90 GFLOP/s per-core ceiling** (each measured kernel is
+only 4.3-27.2 GFLOP/s per core at four threads): the QKV and attention-oproj
+kernels run at 70.8-108.7 GFLOP/s wall (17.7-27.2 GFLOP/s/core), near or above
+the HC rate, while the dense shared FFN runs at **23.4-23.7 GFLOP/s** wall
+(**5.9 GFLOP/s/core**) and takes **10,938.602 ms** of kernel wall (11,167.064
+ms section). That is the single biggest compute-bound slow time. It was also
+not using the batched kernels at all: under `Q4_ACCEL=off`
+`q4_gpu_gemm_async` falls through to `q4_gpu_gemm_f32`, whose CPU fallback is
+the per-token `gpu_cpu_fallback` path (weight read once per token, sequential
+activation quantization, 1024 small pool launches per GEMM).
+
+### Q5_K fast kernel and routing
+
+`Q4_PREFILL_FFN_FAST` (default on; `=0` restores the old path) routes the
+three shared-FFN GEMMs (`ffn_gate_shexp`, `ffn_up_shexp` 512x2048 Q5_K and
+`ffn_down_shexp` 2048x512 Q5_K) through `q4_gpu_gemm_ffn_f32` into
+`gpu_batched_gemm_f32_ex(..., mode 2)`. The new
+`q4_qkv_batch_q5k_fast_row` (`qwen4_simd.c`) decodes each Q5_K block's scales
+and all 16 nibble/high-bit weight vectors straight into NEON registers with no
+`wlo`/`whi` decoded-weight stack arrays; four-token tiles hold the low/high
+integer dot accumulators in registers, reduce with `vaddvq_s32`, and update the
+per-token double sums with `vfmaq_f64` (double products of float operands are
+exact in 53 bits). Activation q8_K quantization runs per token through the row
+pool (`gpu_hc_quant_token_row`), and the block arithmetic order matches the
+per-token Q5_K kernel, so output is bit-identical. The per-kernel profile
+instrumentation remains under `Q4_CHUNK_PROFILE=1` only.
+
+One-shot fast profile (`bench/pref_kernel_ffn_on_test.{log,json}`, start temp
+41.2 C, avg big clock 2.419 GHz): dense shared FFN section **11,167.064 ->
+3,153.817 ms**; gate+up **7,259.760 -> 2,051.273 ms** (83.752 GFLOP/s wall,
+88.631 compute, quant 112.911 ms, spin 888.099 ms, bytes read 461,373,440);
+down **3,678.842 -> 996.093 ms** (86.236 GFLOP/s wall, 87.818 compute, quant
+17.942 ms, spin 452.958 ms, bytes 230,686,720); chunk total **93,869.798 ->
+85,612.826 ms**. The other kernels were unchanged within run-to-run clock
+noise (QKV 70.7-109.6 GFLOP/s, oproj 71.9-95.0 GFLOP/s).
+
+### Rotated 3-run chunk bench (`Q4_THREADS=4`, server stopped)
+
+Same serving-chunk protocol: B=1024 LAST mode, prompt `step29_ppl_text_4k.txt`,
+`Q4_CHUNK_PROFILE=1`, all batch flags =1, flag off vs `Q4_PREFILL_FFN_FAST=1`
+on `qwen4_stack_ffntest` (sha256 `f34a6d9c4e549e9277a22d39f19624c3445bffd944d1c95e669480bd873dfdcc`).
+Rotated order off,on,on,off,on,off; start temp cooled to ~44-47 C before each
+run, peak 78.8-88.8 C, average big-core clock (CPU3-7) recorded throughout.
+Logs `bench/pref_kernel_ffn_r*.log`, summary `bench/pref_ffn_rotate.csv/.json`.
+
+| Run | Arm | Start/peak temp C | Avg big clock MHz | Dense FFN section ms | Gate+up compute GFLOP/s | Down compute GFLOP/s | Chunk total ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| r1 | off | 44.4 / 88.8 | 2038.3 | 11,605.101 | 23.879 | 22.596 | 97,153.407 |
+| r2 | on | 47.2 / 88.8 | 1895.3 | 3,482.271 | 79.486 | 81.437 | 93,200.328 |
+| r3 | on | 47.2 / 78.8 | 1777.7 | 3,676.479 | 75.885 | 76.033 | 98,976.301 |
+| r4 | off | 46.0 / 80.0 | 1787.2 | 13,239.196 | 21.120 | 19.296 | 108,991.360 |
+| r5 | on | 46.8 / 80.8 | 1772.9 | 3,622.079 | 76.377 | 78.521 | 99,438.841 |
+| r6 | off | 46.8 / 81.2 | 1787.1 | 13,152.763 | 21.100 | 19.796 | 108,612.583 |
+| **Median** | **off** | 46.0 / 80.0 | **1787.2** | **13,152.763** | **21.120** | **19.796** | **108,612.583** |
+| **Median** | **on** | 47.2 / 80.8 | **1777.7** | **3,622.079** | **76.377** | **78.521** | **98,976.301** |
+
+Dense FFN section median **13,152.763 -> 3,622.079 ms (-9,530.684 ms,
+3.631x)**; chunk total median **108,612.583 -> 98,976.301 ms (-9,636.282 ms,
+-8.9%, 1.097x)**. Dense FFN kernel compute rates median: gate+up **21.120 ->
+76.377 GFLOP/s** (wall 19.977 -> 72.104), down **19.796 -> 78.521 GFLOP/s**
+(wall 19.546 -> 77.000). Median avg big core clock was 1.787 GHz off vs 1.778
+GHz on, so the comparison is at matched clock; the far larger gains in the
+cooler one-shot run show the kernel follows clock and is not thermal-limited.
+
+### Gates, session and deployment
+
+- Gates on `qwen4_stack_ffntest` matched bit for bit between flag off and on:
+  B=31 `sum_nll=148.5033031716549`; B=255 `sum_nll=708.2320104637785`; full
+  1,024 tokens `sum_nll=2276.7647116676585 nll_per_token=2.2234030387379478
+  ppl=9.23871714356183` (`bench/ffn_gate_full_off.log`,
+  `bench/ffn_gate_full_on.log`); serve prefill logits sha256
+  `f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c`
+  (993,280 B) for both off and on.
+- Final default-on build `bench/build_maxseq.sh 16384 16k_cache`,
+  `/data/local/tmp/qwen4_stack_16k_cache`, 923,136 B, sha256
+  `02fa449af3a231d2e90e4c58b30368c125c94a28d26729e45f9e52085b968df0`;
+  `:8090` restarted with fresh KV `/data/local/tmp/qwen4chat/kv_ffn_fresh`,
+  `/healthz` = `ok`, server left running (pid 17880/17887).
+- Cooled 8-turn session protocol (fresh KV, 24 tok/turn, server stopped for the
+  off comparison, temp/clock sampled): off (old path, test binary flag off,
+  start 41.2 C, peak 80.0 C, avg big clock 1877.3 MHz) prefill **141.94 s**,
+  decode **93.45 s** (486.7 ms/token), total **238.70 s**, min MemAvailable
+  3,077 MiB (`bench/agent_128k_batched_t4_ffn_off.*`). Fresh default-on session
+  (start 41.2 C, peak 81.2 C, avg big clock 1905.3 MHz) prefill **131.85 s**,
+  decode **94.64 s** (492.9 ms/token), total **229.99 s**, min MemAvailable
+  2,996 MiB (`bench/agent_128k_batched_t4_ffn_fresh.*`). Total **-8.71 s
+  (-3.65%, 1.038x)**, prefill **-10.09 s (-7.1%)**; decode path is unchanged
+  and the +1.19 s is run-to-run noise. Prefix reuse held on turns 2-8 and
+  replies stayed the same tool calls.
