@@ -816,3 +816,21 @@ Projection (not measured for other layers): dense payload 615,137,280 x 40 =
 projection is ~14-18 s (median layer wall 0.427 s x 40 = 17.1 s) vs CPU 48.8 s,
 about **2.7-3.5x faster** (earlier padded 40-layer projection was 21.8 s).
 Layer file and output were removed; blobs and contexts stay.
+
+### 11. 40-layer plan: phase A routing stats (partial, 2026-12-26)
+
+Ran the engine once on the 1,024-token chunk with Q4_MOE_ROUTE_STATS=1
+(no engine change). It printed stats for all 40 blocks (distinct experts per
+block 171-234; pairs=8,192; toks_per_hit 35.0-47.8). One file per block was
+written under `/data/local/tmp/qnn-expert/data/routes/route_XX.txt` with the
+stats line; raw log saved in `results/routes1024_all40.txt` (source log on
+Fedora `logs/route_all_1024.log`, PPL 9.2525 on the 1024-token prompt).
+
+Phase A is only partial: route stats give the distinct expert count per block,
+not per-expert counts, so exact B64 passes per block cannot be computed from
+this log; and the x/ids/w routing dumps for blocks other than 11 need one
+engine run per block with Q4_MOE_DUMP_LAYER (about 40 x one chunk run, too long
+for this turn; no engine change allowed). Phase B (192 B64 contexts+blobs per
+block) and phase C (streamed chunk) were not started because of that. No block
+was started. Disk free unchanged (419G of 465G); only /data/local/tmp/qnn-expert
+files were added (40 small route files).
