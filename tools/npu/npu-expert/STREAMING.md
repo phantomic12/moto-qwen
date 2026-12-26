@@ -913,3 +913,38 @@ a rebuild. The 40-block activation envelope job (`envelope40.py`, fixed and
 running on the host with per-block progress lines in
 `envelope40_progress.txt`) was started in this turn; its result is not in
 this section yet.
+
+
+### 11d. Fixed block 11 B64 rebuild and dense layer run (2026-12-26)
+
+Rebuilt the 192-expert layer-11 B64 W8 set with fixed `dequant_iq2xxs`
+into a new phone directory `/data/local/tmp/qnn-expert/data/l11_w8_b64_fix`
+and `ctx/l11_w8_b64_fix` (resumable script `build_l11_b64_fix.sh`, 6 workers,
+192/192 blobs, 0 failed workers). The old `l11_w8_b64` set stays on the phone
+for comparison only; it is stale.
+
+Activation ranges regenerated with fixed weights over the 192 experts and
+1,024 routed rows (`measure_l11_b64_fix.py`, `enc_l11_b64_fix.json`):
+x [-6.33451, 2.30632], gate [-3.73691, 7.76048], up [-7.98958, 4.56302],
+sig [0.02327, 0.99957], silu [-0.27846, 7.75717], h [-61.97653, 19.36001],
+y [-12.81683, 12.91247]. The y range is much wider than the old
+[-0.1517, 0.1589] because the old down weights came from the buggy de-quant.
+
+Dense file built from the fixed blobs (`build_dense_fix.py`): 615,141,376 B
+(4,096 B DENSE1 header + 192 x 3,203,840 B), pushed to
+`/data/local/tmp/qnn-expert/data/l11_fix_dense.bin`. Ran `qnn_stream_dense`
+on 1,024 tokens, B64, 3 runs:
+- accuracy vs fixed CPU float32 NEON (`ref_l11_real1024.f32` regenerated
+  with fixed weights): max_abs 0.0202912, mean_abs 0.000243071, rel_L2
+  0.00954557, worst token 0, 1 token > 0.01, max_ref 6.5418, max_out 6.5517.
+  This replaces the stale 0.019025 number.
+- wall 1,038.5 / 829.4 / 987.4 ms; read 615,137,280 B in 970.2 / 761.9 /
+  810.2 ms = 0.634 / 0.807 / 0.759 GB/s; copy 46.3-52.8 ms, prep 49.0-115.9
+  ms, accumulate 18.4-22.7 ms, execute 215.0-238.7 ms (0.827-0.918 ms/call),
+  peak RSS 233 MB. Read rate is lower than the old 1.836 GB/s; the host was
+  running the envelope measurement and reference generation at the same time.
+
+Still stale: the 152 B16 W8 blobs; the old 192 B64 blobs/contexts and old
+dense layer file (kept on phone only for comparison); the old e45 B32
+context. The 40-block envelope job (`envelope40.py`) is still running; see
+`envelope40_progress.txt`. No 40-block build or phase C was started.
