@@ -96,6 +96,9 @@ extern void q4_matvec_batch_q5k_q8(const uint8_t *w, size_t wlen, uint64_t abs_o
 extern void q4_matvec_batch_q8_0_q8(const uint8_t *w, size_t wlen, uint64_t abs_off,
                              uint64_t rows, uint64_t cols, const int8_t *q8_all,
                              const float *qd_all, uint64_t nt, float *y);
+extern void q4_matvec_batch_bf16(const uint8_t *w, size_t wlen, uint64_t abs_off,
+                             uint64_t rows, uint64_t cols, const uint16_t *x_all,
+                             uint64_t nt, float *y);
 extern void q4_matvec_bf16(const uint8_t *w, size_t wlen, uint64_t abs_off,
                            uint64_t rows, uint64_t cols,
                            const uint16_t *x, size_t xlen,
@@ -1037,10 +1040,11 @@ static int q4_prefill_batched_qkv_enabled(void) {
     return mode;
 }
 
-static uint64_t q4_prefill_batched_qkv_block(void) {
+static uint64_t q4_prefill_batched_block(void) {
     static uint64_t block = 0;
     if (block == 0) {
-        const char *e = getenv("Q4_PREFILL_BATCHED_QKV_BLOCK");
+        const char *e = getenv("Q4_PREFILL_BATCHED_BLOCK");
+        if (!e || !*e) e = getenv("Q4_PREFILL_BATCHED_QKV_BLOCK");
         long v = (e && *e) ? strtol(e, NULL, 10) : 128;
         if (v < 1) v = 1;
         if (v > 256) v = 256;
@@ -1049,17 +1053,19 @@ static uint64_t q4_prefill_batched_qkv_block(void) {
     return block;
 }
 
-static int gpu_qkv_batch_cpu(uint32_t type, const uint8_t *w, size_t wlen,
-                             uint64_t abs_off, uint64_t rows, uint64_t cols,
-                             const float *x, uint64_t B, float *y) {
+static int gpu_batched_cpu(uint32_t type, const uint8_t *w, size_t wlen,
+                           uint64_t abs_off, uint64_t rows, uint64_t cols,
+                           const float *x, uint64_t B, float *y) {
     uint64_t blocks = gpu_blocks(type, cols);
-    uint64_t blk = q4_prefill_batched_qkv_block();
-    int8_t *aq = (int8_t *)malloc((size_t)blk * (size_t)cols);
-    float *qd = (float *)malloc((size_t)blk * (size_t)blocks * sizeof(float));
+    uint64_t blk = q4_prefill_batched_block();
+    int8_t *aq = type == T_BF16 ? NULL : (int8_t *)malloc((size_t)blk * (size_t)cols);
+    float *qd = type == T_BF16 ? NULL : (float *)malloc((size_t)blk * (size_t)blocks * sizeof(float));
     int16_t *bs = (type == T_Q4_K || type == T_Q5_K)
                 ? (int16_t *)malloc((size_t)blk * (size_t)blocks * 16u * sizeof(int16_t)) : NULL;
-    if (!aq || !qd || ((type == T_Q4_K || type == T_Q5_K) && !bs)) {
-        free(aq); free(qd); free(bs);
+    uint16_t *x16 = type == T_BF16 ? (uint16_t *)malloc((size_t)blk * (size_t)cols * sizeof(uint16_t)) : NULL;
+    if ((type != T_BF16 && (!aq || !qd)) || ((type == T_Q4_K || type == T_Q5_K) && !bs) ||
+        (type == T_BF16 && !x16)) {
+        free(aq); free(qd); free(bs); free(x16);
         return -1;
     }
     for (uint64_t t0 = 0; t0 < B; t0 += blk) {
@@ -1067,7 +1073,9 @@ static int gpu_qkv_batch_cpu(uint32_t type, const uint8_t *w, size_t wlen,
         if (nt > blk) nt = blk;
         for (uint64_t t = 0; t < nt; ++t) {
             const float *xt = x + (t0 + t) * cols;
-            if (type == T_Q8_0)
+            if (type == T_BF16)
+                gpu_quant_bf16(xt, cols, x16 + t * cols);
+            else if (type == T_Q8_0)
                 gpu_quant_q80(xt, cols, aq + t * cols, qd + t * blocks);
             else
                 gpu_quant_q8k(xt, cols, aq + t * cols, qd + t * blocks, bs + t * blocks * 16u);
@@ -1077,11 +1085,44 @@ static int gpu_qkv_batch_cpu(uint32_t type, const uint8_t *w, size_t wlen,
             q4_matvec_batch_q4k_q8(w, wlen, abs_off, rows, cols, aq, qd, bs, nt, yt);
         else if (type == T_Q5_K)
             q4_matvec_batch_q5k_q8(w, wlen, abs_off, rows, cols, aq, qd, bs, nt, yt);
-        else
+        else if (type == T_Q8_0)
             q4_matvec_batch_q8_0_q8(w, wlen, abs_off, rows, cols, aq, qd, nt, yt);
+        else
+            q4_matvec_batch_bf16(w, wlen, abs_off, rows, cols, x16, nt, yt);
     }
-    free(aq); free(qd); free(bs);
+    free(aq); free(qd); free(bs); free(x16);
     return 0;
+}
+
+static void gpu_batched_gemm_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
+                                 uint64_t rows, uint64_t cols, uint32_t type,
+                                 const float *x, size_t xlen, uint64_t B,
+                                 float *y, size_t ylen) {
+    if (B == 0 || rows == 0 || cols == 0 || ylen < rows * B || xlen < cols * B) return;
+    if (type != T_Q4_K && type != T_Q5_K && type != T_Q8_0 && type != T_BF16) {
+        q4_gpu_gemm_f32(w, wlen, abs_off, rows, cols, type, x, xlen, B, y, ylen);
+        return;
+    }
+    uint32_t bit = type == T_Q4_K ? 1u : type == T_Q5_K ? 2u : type == T_Q8_0 ? 4u : 8u;
+    if (gpu_env_is("Q4_ACCEL", "gpu") && !g_gpu.disabled && gpu_supported(type) &&
+        !(g_gpu.skip_mask & bit)) {
+        q4_gpu_gemm_f32(w, wlen, abs_off, rows, cols, type, x, xlen, B, y, ylen);
+        return;
+    }
+    g_gemm_total++;
+    g_gemm_cpu++;
+    double t0 = gpu_now_ns();
+    int rc = gpu_batched_cpu(type, w, wlen, abs_off, rows, cols, x, B, y);
+    g_gpu.cpu_ns += gpu_now_ns() - t0;
+    if (rc != 0) {
+        if (gpu_cpu_fallback(type, w, wlen, abs_off, rows, cols, x, B, y) != 0)
+            for (size_t i = 0; i < ylen; ++i) y[i] = 0.0f;
+    }
+}
+
+static int q4_prefill_batched_env_on(const char *name) {
+    const char *e = getenv(name);
+    return (e && e[0] == '1') ? 1 : 0;
 }
 
 void q4_gpu_gemm_qkv_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
@@ -1092,26 +1133,56 @@ void q4_gpu_gemm_qkv_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
         q4_gpu_gemm_f32(w, wlen, abs_off, rows, cols, type, x, xlen, B, y, ylen);
         return;
     }
-    if (B == 0 || rows == 0 || cols == 0 || ylen < rows * B || xlen < cols * B) return;
-    uint32_t bit = type == T_Q4_K ? 1u : type == T_Q5_K ? 2u : type == T_Q8_0 ? 4u : 8u;
-    if (gpu_env_is("Q4_ACCEL", "gpu") && !g_gpu.disabled && gpu_supported(type) &&
-        !(g_gpu.skip_mask & bit)) {
+    gpu_batched_gemm_f32(w, wlen, abs_off, rows, cols, type, x, xlen, B, y, ylen);
+}
+
+static int q4_prefill_batched_hc_enabled(void) {
+    static int mode = -1;
+    if (mode < 0) mode = q4_prefill_batched_env_on("Q4_PREFILL_BATCHED_HC");
+    return mode;
+}
+static int q4_prefill_batched_ple_enabled(void) {
+    static int mode = -1;
+    if (mode < 0) mode = q4_prefill_batched_env_on("Q4_PREFILL_BATCHED_PLE");
+    return mode;
+}
+static int q4_prefill_batched_attn_enabled(void) {
+    static int mode = -1;
+    if (mode < 0) mode = q4_prefill_batched_env_on("Q4_PREFILL_BATCHED_ATTN");
+    return mode;
+}
+
+void q4_gpu_gemm_hc_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
+                        uint64_t rows, uint64_t cols, uint32_t type,
+                        const float *x, size_t xlen, uint64_t B,
+                        float *y, size_t ylen) {
+    if (!q4_prefill_batched_hc_enabled()) {
         q4_gpu_gemm_f32(w, wlen, abs_off, rows, cols, type, x, xlen, B, y, ylen);
         return;
     }
-    if (type != T_Q4_K && type != T_Q5_K && type != T_Q8_0) {
+    gpu_batched_gemm_f32(w, wlen, abs_off, rows, cols, type, x, xlen, B, y, ylen);
+}
+
+void q4_gpu_gemm_ple_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
+                         uint64_t rows, uint64_t cols, uint32_t type,
+                         const float *x, size_t xlen, uint64_t B,
+                         float *y, size_t ylen) {
+    if (!q4_prefill_batched_ple_enabled()) {
         q4_gpu_gemm_f32(w, wlen, abs_off, rows, cols, type, x, xlen, B, y, ylen);
         return;
     }
-    g_gemm_total++;
-    g_gemm_cpu++;
-    double t0 = gpu_now_ns();
-    int rc = gpu_qkv_batch_cpu(type, w, wlen, abs_off, rows, cols, x, B, y);
-    g_gpu.cpu_ns += gpu_now_ns() - t0;
-    if (rc != 0) {
-        if (gpu_cpu_fallback(type, w, wlen, abs_off, rows, cols, x, B, y) != 0)
-            for (size_t i = 0; i < ylen; ++i) y[i] = 0.0f;
+    gpu_batched_gemm_f32(w, wlen, abs_off, rows, cols, type, x, xlen, B, y, ylen);
+}
+
+void q4_gpu_gemm_attn_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
+                          uint64_t rows, uint64_t cols, uint32_t type,
+                          const float *x, size_t xlen, uint64_t B,
+                          float *y, size_t ylen) {
+    if (!q4_prefill_batched_attn_enabled()) {
+        q4_gpu_gemm_f32(w, wlen, abs_off, rows, cols, type, x, xlen, B, y, ylen);
+        return;
     }
+    gpu_batched_gemm_f32(w, wlen, abs_off, rows, cols, type, x, xlen, B, y, ylen);
 }
 
 /* ---- Async decode dispatch ------------------------------------------------

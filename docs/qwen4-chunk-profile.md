@@ -2,9 +2,12 @@
 
 Date: 2026-12-26. One 1,024-token prefill chunk on the phone, section timers
 behind `Q4_CHUNK_PROFILE=1` (off by default). Updated with the three-run
-baseline and the token-batched QKV projection experiment
-(`Q4_PREFILL_BATCHED_QKV=1`, default off). The earlier single-run profile from
-commit `2fa1216` is kept below for reference.
+baseline, the token-batched QKV projection experiment
+(`Q4_PREFILL_BATCHED_QKV=1`, default off), and the follow-up token-batched HC,
+PLE and attention-output sections plus last-token-only logits
+(`Q4_PREFILL_BATCHED_HC`, `Q4_PREFILL_BATCHED_PLE`,
+`Q4_PREFILL_BATCHED_ATTN`, `Q4_PREFILL_LAST_LOGITS`, all default off). The
+earlier single-run profile from commit `2fa1216` is kept below for reference.
 
 ## Measurement setup
 
@@ -168,6 +171,145 @@ off vs on was byte-identical (`cmp` exit 0, 993,280 B, sha256
 `aee0cb122f26fd8acd78819def4cc7ea8a561a6b31bab3c5c6c197190b11d156`). Because
 outputs stayed identical, the f32 reference fallback comparison was not
 needed.
+
+## Token-batched HC, PLE and attention output (follow-up flags, default off)
+
+### Binaries, phone state and measurement protocol
+
+- Binary: Fedora build `bench/build_maxseq.sh 65536 allbatch` from this tree,
+  `/data/local/tmp/q4_allbatch`, **895,200 B**, sha256
+  `d21b27ea2cc1ac749f6e7980d5c7be4ff8b39b9209f26f763fe201abc6aa6d12`.
+- Phone idle, `:8090` chat server stopped at start and restarted after the
+  runs (`LLAMA_CTX=16384 sh start.sh`, `/healthz` returned `ok`). Same prompt
+  `step29_ppl_text_4k.txt`, arg 1024, mode `PPL`, env
+  `Q4_THREADS=8 Q4_ACCEL=off Q4_PREFILL_BATCH=1024 Q4_PROFILE=0 Q4_PPL=1
+  Q4_KV=q8_0 Q4_CHUNK_PROFILE=1`, block size default 128 for every batch flag.
+- **Thermal note:** the phone reaches 84-93 C CPU and ~1.6-1.8 GHz under
+  sustained prefill. The first flag-off run in an earlier sequential attempt
+  measured 234 s, while later runs under load drifted to ~270 s. The final
+  three-run sets were therefore measured in three **interleaved cycles with
+  rotated order** (`off,hc,ple,attn,last`, then `hc,ple,attn,last,off`, then
+  `ple,attn,last,off,hc`). Each flag's median is from its three interleaved
+  runs; off1 was the cooler transient run, off2/off3 and the flag runs are the
+  steady ~270 s state. Unaffected sections in each comparison agree closely
+  (QKV ~78.2 s, FFN ~28.0 s, MoE ~24.1 s, lm_head ~35.2 s), so the section
+deltas below are not thermal drift.
+- **Flag scope:**
+  - `Q4_PREFILL_BATCHED_HC=1`: `hc_*_down_inject` (Q8_0, 260 x 8192) and
+    `hc_*_up` (Q4_K, 8192 x 256), two mixes per layer over 40 layers.
+  - `Q4_PREFILL_BATCHED_PLE=1`: BF16 `ple_key` (8192 x 2048) and
+    `ple_value` (2048 x 2048) projections. New SIMD kernel
+    `q4_matvec_batch_bf16` keeps the same NEON f64 accumulation order as
+    `q4_dot_bf16_row`, so outputs stay byte-identical. The remaining ~6.7 s
+    of PLE (n-gram lookup, RMS norms, conv, gates) is elementwise/norm work,
+    not a per-token weight matmul, and is left unchanged.
+  - `Q4_PREFILL_BATCHED_ATTN=1`: only the attention output projections
+    (`ssm_out` in 30 recurrent layers and `attn_output` in 10 full layers,
+    Q4_K 2048 x 4096). Section timers first split attention into QKV
+    (batched previously), scores/softmax (`attn_recr_core_ms` ~3.07 s +
+    `attn_full_scores_ms` ~1.46 s, already token-batched by
+    `q4_prefill_recr_layer` and `Q4_FULL_BATCH=4` chunked KV), KV write
+    (~45 ms), and output projection (~31.2 s, still per-token before this
+    flag). Scores/softmax and KV are unchanged.
+  - `Q4_PREFILL_LAST_LOGITS=1`: skips the all-token PPL head block so prefill
+    computes only the last-token `logits` (the serving path). Full-logits
+    runs keep Q4_PPL=1; last-token-only runs have no 1024-token PPL gate.
+- **Implementation:** shared batch driver and `Q4_PREFILL_BATCHED_BLOCK`
+  (falls back to `Q4_PREFILL_BATCHED_QKV_BLOCK`, default 128, cap 256) in
+  `qwen4_gpu.c`; wrappers `q4_gpu_gemm_hc_f32`, `q4_gpu_gemm_ple_f32`,
+  `q4_gpu_gemm_attn_f32`. Existing Q4_K/Q5_K/Q8_0 batch kernels are reused;
+  the only new kernel is the BF16 batch kernel in `qwen4_simd.c`.
+
+### Answer to the lm_head question
+
+During a prefill chunk with `Q4_PPL=1`, the code computes logits for **all
+1,024 tokens** (the PPL block: per-token head HC mix + head GEMM in groups of
+8 + softmax/log-probability), and also computes the final single-token head
+into `logits`. With `Q4_PPL` off (the serving server), prefill computes only
+the **last token's logits** (one single-token head call, ~93 ms). The section
+timer `lm_head_sampling` is the full-logits number (~35.2 s here, ~28-31 s in
+cooler runs) because all profile runs use `Q4_PPL=1`.
+
+- Full logits: `lm_head_sampling` median **35,244.770 ms**; inside it
+  `ppl_head_matmul_ms` 32,502.371, `ppl_softmax_ms` 1,806.246,
+  `ppl_head_prep_ms` 838.965, `lm_head_final_ms` 93.046.
+- Last-token only (`Q4_PREFILL_LAST_LOGITS=1`): `lm_head_sampling` median
+  **96.235 ms** (`lm_head_final_ms` 96.235; the three PPL head timers are 0).
+  Saves 35,148.535 ms of the section, **366x faster**; measured chunk total
+  drops 270,817.121 -> 235,128.556 ms (1.152x).
+- PPL gate accounting: the full-logits gate (`count=1024
+  sum_nll=2276.7647116676585`) was produced by the off, HC, PLE, ATTN and
+  combined-all runs (all Q4_PPL=1, last-token flag off). The LAST runs and the
+  combined-all+LAST run used last-token-only logits and produced no 1024-token
+  PPL gate by design.
+
+### Median section table for all variants (ms, median of 3 runs; combined = 1 run)
+
+| section | off | HC | PLE | ATTN | LAST | all batch flags | all + LAST |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| attention: QKV projection | 78,215.828 | 77,966.670 | 78,344.026 | 78,466.274 | 78,441.380 | 25,419.425 | 25,379.866 |
+| attention: scores and softmax | 4,548.201 | 4,534.552 | 4,489.525 | 4,549.464 | 4,532.388 | 4,528.806 | 4,489.606 |
+| attention: output projection | 31,207.639 | 31,243.894 | 31,097.751 | 10,919.001 | 31,119.851 | 10,968.121 | 10,973.245 |
+| attention: KV write | 45.483 | 46.176 | 45.678 | 45.954 | 46.408 | 45.775 | 46.590 |
+| dense FFN (shared expert) | 28,159.171 | 28,236.926 | 27,883.353 | 28,029.109 | 28,034.736 | 27,847.397 | 27,989.284 |
+| routed expert MoE | 24,238.456 | 23,979.006 | 24,138.335 | 23,893.077 | 24,111.636 | 24,110.915 | 24,325.836 |
+| MoE router, quant, grouping | 3,244.549 | 3,223.967 | 3,345.566 | 3,178.565 | 3,270.506 | 3,192.056 | 3,230.628 |
+| norm and elementwise ops | 65,398.828 | 46,156.747 | 65,016.584 | 65,795.508 | 65,242.835 | 48,743.022 | 49,053.317 |
+| lm_head and sampling | 35,244.770 | 35,232.633 | 35,189.563 | 35,257.660 | 96.235 | 35,253.514 | 93.822 |
+| remainder | 210.946 | 207.977 | 211.356 | 212.359 | 211.092 | 218.087 | 219.983 |
+| **measured chunk total** | **270,817.121** | **251,277.611** | **270,043.722** | **250,329.989** | **235,128.556** | **180,327.119** | **145,802.177** |
+| peak VmHWM KiB (max in set) | 3,203,272 | 3,196,860 | 3,198,292 | 3,205,232 | 3,208,736 | 3,173,604 | 3,176,752 |
+
+Raw per-run chunk totals (ms): off 234,019.776 / 271,432.762 / 270,817.121;
+HC 225,652.378 / 251,448.828 / 251,277.611; PLE 269,703.642 / 270,133.274 /
+270,043.722; ATTN 250,329.989 / 250,285.341 / 250,690.353; LAST 235,128.556 /
+234,802.282 / 235,472.814; all 180,327.119; all+LAST 145,802.177. Wall times
+were 237-275 s for full-PPL runs, 238-239 s for LAST, 184 s for all, 149 s
+for all+LAST. Peak VmRSS samples max 3,194,920 KiB; overall peak VmHWM
+**3,208,736 KiB = 3,133.5 MiB = 3.06 GiB**, about 4.07 GiB below the phone's
+7.13 GiB total.
+
+### Detail timers (ms, median)
+
+| detail | off | HC | PLE | ATTN | LAST | all | all + LAST |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| hc_lowrank_proj_ms | 50,983.079 | 31,845.775 | 50,959.952 | 51,490.094 | 50,973.240 | 34,489.451 | 34,951.774 |
+| hc_mix_ms | 53,700.080 | 34,746.035 | 53,660.639 | 54,232.023 | 53,670.959 | 37,467.434 | 37,954.305 |
+| hc_norm_ms | 1,461.303 | 1,443.161 | 1,471.539 | 1,482.340 | 1,465.153 | 1,525.775 | 1,515.052 |
+| ple_ms | 10,657.777 | 10,439.231 | 10,350.194 | 10,662.888 | 10,557.670 | 10,345.787 | 10,211.548 |
+| ple_proj_ms | 3,178.333 | 3,146.719 | 2,848.116 | 3,138.633 | 3,101.803 | 2,855.861 | 2,866.111 |
+| attn_recr_core_ms | 3,071.478 | 3,051.498 | 3,006.617 | 3,058.185 | 3,038.579 | 3,006.996 | 2,977.387 |
+| attn_full_scores_ms | 1,462.305 | 1,483.054 | 1,485.283 | 1,491.279 | 1,498.310 | 1,521.811 | 1,512.218 |
+| lm_head_final_ms | 93.046 | 96.652 | 97.586 | 94.934 | 96.235 | 94.256 | 93.822 |
+| ppl_head_prep_ms | 838.965 | 848.800 | 854.971 | 854.926 | 0.000 | 857.555 | 0.000 |
+| ppl_head_matmul_ms | 32,502.371 | 32,450.073 | 32,417.549 | 32,484.283 | 0.000 | 32,504.735 | 0.000 |
+| ppl_softmax_ms | 1,806.246 | 1,813.468 | 1,831.915 | 1,821.654 | 0.000 | 1,796.968 | 0.000 |
+
+### Before and after summary (median, each flag alone)
+
+| change | section before | section after | section change | chunk before | chunk after | chunk change |
+|---|---:|---:|---:|---:|---:|---:|
+| HC low-rank (`Q4_PREFILL_BATCHED_HC`) | `hc_lowrank_proj_ms` 50,983.079 | 31,845.775 | -19,137.304 ms, **1.601x**; `norm_elementwise` 65,398.828 -> 46,156.747 (1.417x) | 270,817.121 | 251,277.611 | -19,539.510 ms, **1.078x** |
+| PLE (`Q4_PREFILL_BATCHED_PLE`) | `ple_proj_ms` 3,178.333 | 2,848.116 | -330.217 ms, **1.116x**; `ple_ms` 10,657.777 -> 10,350.194 (1.030x) | 270,817.121 | 270,043.722 | -773.399 ms, **1.003x** |
+| attention output (`Q4_PREFILL_BATCHED_ATTN`) | output projection 31,207.639 | 10,919.001 | -20,288.638 ms, **2.859x** | 270,817.121 | 250,329.989 | -20,487.132 ms, **1.082x** |
+| last-token logits (`Q4_PREFILL_LAST_LOGITS`) | `lm_head_sampling` 35,244.770 | 96.235 | -35,148.535 ms, **366x** | 270,817.121 | 235,128.556 | -35,688.565 ms, **1.152x** |
+| all batch flags (QKV+HC+PLE+ATTN, full PPL gate) | QKV 78,215.828; output 31,207.639; HC lowrank 50,983.079 | QKV 25,419.425; output 10,968.121; HC lowrank 34,489.451 | QKV 3.077x, output 2.845x, HC lowrank 1.478x, PLE proj 1.113x | 270,817.121 | 180,327.119 | -90,490.002 ms, **1.502x** |
+| all flags + LAST (last-token-only, no 1024 gate) | chunk 270,817.121 | 145,802.177 | -125,014.944 ms, **1.858x** | 270,817.121 | 145,802.177 | -125,014.944 ms, **1.858x** |
+
+**Output identity:**
+- Full 1,024-token PPL gate: `ppl_result: count=1024
+  sum_nll=2276.7647116676585 nll_per_token=2.2234030387379478
+  ppl=9.23871714356183` is identical in all three off runs, all three HC
+  runs, all three PLE runs, all three ATTN runs, and the combined-all run.
+- LAST and all+LAST have no 1024-token PPL gate by design; they use the
+  last-token logits only.
+- Small gates: B=31 `count=31 sum_nll=148.5033031716549` and B=255
+  `count=255 sum_nll=708.2320104637785` matched off vs HC vs PLE vs ATTN vs
+  all flags.
+- Serve logits sha256 for the fixed prompt `What is 2+2?` (993,280 B) was
+  `f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c`, identical
+  for flag off, HC, PLE, ATTN, all batch flags, and LAST (`cmp`-equivalent
+  sha256 match across all six dumps).
 
 ## Earlier single-run profile (212.774 s, commit 2fa1216)
 
