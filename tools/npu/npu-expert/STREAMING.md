@@ -834,3 +834,46 @@ for this turn; no engine change allowed). Phase B (192 B64 contexts+blobs per
 block) and phase C (streamed chunk) were not started because of that. No block
 was started. Disk free unchanged (419G of 465G); only /data/local/tmp/qnn-expert
 files were added (40 small route files).
+
+## 11b. Q4_MOE_DUMP_ALL gate and 40-block routing dumps (2026-12-26)
+
+Engine dump path Q4_MOE_DUMP_ALL=<dir> (commit 8db695a) was built as ARM
+qwen4_stack_dump16k. Gate with flag off, Q4_KV=q8_0, phone: 256 tokens
+sum_nll=709.0785176177413 (matches 709.078517617741); 1,024 tokens
+sum_nll=2276.7647116676585 (matches 2276.76471166766). Exact match.
+
+One 1,024-token dump run produced 120 files blk00..blk39 (.x/.ids/.w) in
+/data/local/tmp/qnn-expert/data/routes/dump40, copied to
+tools/npu/npu-expert/dump40/ (337,510,400 bytes; git-ignored). All 40
+blocks present, complete.
+
+| block | experts | B64 passes | >64 | block | experts | B64 passes | >64 |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 226 | 255 | 26 | 20 | 189 | 270 | 39 |
+| 1 | 229 | 287 | 40 | 21 | 201 | 260 | 43 |
+| 2 | 234 | 287 | 40 | 22 | 200 | 255 | 41 |
+| 3 | 206 | 278 | 31 | 23 | 212 | 273 | 40 |
+| 4 | 217 | 279 | 40 | 24 | 164 | 242 | 34 |
+| 5 | 207 | 274 | 40 | 25 | 186 | 259 | 36 |
+| 6 | 208 | 281 | 23 | 26 | 204 | 266 | 39 |
+| 7 | 212 | 288 | 29 | 27 | 195 | 273 | 32 |
+| 8 | 218 | 282 | 35 | 28 | 198 | 271 | 43 |
+| 9 | 205 | 271 | 42 | 29 | 195 | 264 | 43 |
+| 10 | 197 | 269 | 46 | 30 | 212 | 289 | 49 |
+| 11 | 192 | 259 | 43 | 31 | 182 | 266 | 33 |
+| 12 | 189 | 254 | 38 | 32 | 189 | 268 | 27 |
+| 13 | 200 | 254 | 37 | 33 | 197 | 281 | 38 |
+| 14 | 238 | 276 | 37 | 34 | 199 | 278 | 35 |
+| 15 | 189 | 269 | 33 | 35 | 211 | 284 | 49 |
+| 16 | 203 | 276 | 36 | 36 | 202 | 282 | 35 |
+| 17 | 203 | 268 | 38 | 37 | 194 | 267 | 39 |
+| 18 | 224 | 271 | 36 | 38 | 203 | 271 | 42 |
+| 19 | 165 | 246 | 30 | 39 | 218 | 288 | 50 |
+
+Distinct experts 164-238 per block; B64 passes 242-289 per block. Block 11
+from dump: 192 experts, 259 passes. The shared activation envelope over
+all 40 blocks was not computed this short turn: blocks 24-39 need IQ1_M /
+IQ2_XS dequantization (excluded) and blocks 0-23 need a long dequant pass.
+Block 11 ranges stand: x [-6.3345, 2.3063], gate [-3.7369, 7.7605],
+up [-7.9896, 4.5630], sig [0.0233, 0.9996], silu [-0.2785, 7.7572],
+h [-61.9765, 19.36], y [-0.1517, 0.1589].
