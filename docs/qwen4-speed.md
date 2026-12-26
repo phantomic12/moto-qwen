@@ -1693,3 +1693,115 @@ Per-type median GMAC/s (from `prefill_moe_types` in the rotated logs):
   (-0.7%)**, prefill **-0.48 s (-0.4%)**, decode **-0.95 s** (unchanged path,
   run noise). The session includes only a small share of prefill work in
   routed MoE; the controlled chunk bench shows the section gain directly.
+## QKV projection fast path (`Q4_PREFILL_QKV_FAST`, shipped default on)
+
+After the routed MoE work, the QKV projection section was the largest part of
+the 1,024-token prefill chunk. Its old batched path (`hc_fast=0`) used the
+baseline Q4_K/Q5_K/Q8_0 kernels and serial per-token activation quantize. The
+Q4_K recurrent qkv+gate matmul alone was 83.6% of the section and ran at
+66.0 GFLOP/s.
+
+### Per-shape profile before changes
+
+Profile at `Q4_PREFILL_BATCHED_QKV=1`, B=1024, `Q4_THREADS=4`, start 47.2 C,
+average big clock 1788.5 MHz (`bench/pref_kernel_qkv_r1_off.log`). A token
+block is the 128-token `Q4_PREFILL_BATCHED_BLOCK` pass (8 per call); all times
+are ms over the chunk.
+
+| Shape | Quant | Weight bytes | Token blocks | MACs | GFLOP/s | Share | Total | Quant | Pool | Main compute | Spin | Other |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| recurrent qkv+gate 12288x2048 | Q4_K | 3,397,386,240 | 240 | 773,094,113,280 | 65.965 | 83.61% | 23,439.690 | 159.153 | 23,278.044 | 23,280.537 | 11,284.624 | 2.493 |
+| beta/alpha 64x2048 | Q8_0 | 33,423,360 | 240 | 4,026,531,840 | 14.932 | 1.92% | 539.326 | 189.213 | 348.559 | 350.113 | 166.143 | 1.554 |
+| full-attn q 8192x2048 | Q5_K | 922,746,880 | 80 | 171,798,691,840 | 98.238 | 12.48% | 3,497.615 | 53.515 | 3,443.205 | 3,444.100 | 1,408.753 | 0.895 |
+| full-attn k+v 512x2048 | Q5_K | 115,343,360 | 160 | 21,474,836,480 | 77.352 | 1.98% | 555.250 | 104.035 | 450.498 | 451.215 | 203.431 | 0.717 |
+| **Section total** | | | | | | **100%** | **28,033.139** | | | | | |
+
+Pool time is the row-pool wait (main compute plus barrier spin); other is
+total - quant - pool (about 1-2 ms profile overhead per shape). Activation
+quantize alone was 506 ms of the section, and the Q4_K matmul was the only
+large deficit.
+
+### Changes
+
+- Added `q4_qkv_batch_q4k_fast_row` / `q4_matvec_batch_q4k_q8_qkv_fast` in
+  `blood/src/qwen4_simd.c` for multi-block Q4_K (`cols` multiple of 256). It
+  decodes the Q4_K nibbles straight into NEON registers (no decoded-weight
+  stack copy), keeps the 16 weight vectors across a 4-token tile with a
+  non-unrolled inner loop to avoid vector register spills, and preserves the
+  exact per-block float lane/m-group rounding of the old kernel with vector
+  `vfmaq_f64`. Block 0 uses an exact single-precision multiply.
+- Extended `gpu_batched_cpu` with `hc_fast=3`: activation quantize goes through
+  the row pool (`gpu_hc_quant_token_row`), Q4_K uses the new multi-block
+  kernel, and Q5_K/Q8_0 reuse the existing fast kernels. HC (`hc_fast=1`) and
+  dense FFN (`hc_fast=2`) routing is unchanged.
+- `q4_gpu_gemm_qkv_f32` now routes to `hc_fast=3` by default. Set
+  `Q4_PREFILL_QKV_FAST=0` to restore the old baseline QKV path. Decode, read
+  path, expert cache and MoE kernels are untouched.
+
+### Gates
+
+Fast path matched the old path bit-for-bit:
+- B=31 `sum_nll=148.5033031716549`
+- B=255 `sum_nll=708.2320104637785`
+- B=1024 `sum_nll=2276.7647116676585`
+- serve prefill logits for `What is 2+2?` (993,280 B) sha256
+  `f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c`
+
+The final default-on binary was also re-checked on B=31, B=255 and the serve
+logits sha256.
+
+### Rotated 3-run chunk bench (`Q4_THREADS=4`, server stopped)
+
+Protocol: B=1024 PPL chunk, prompt `step29_ppl_text_4k.txt`,
+`Q4_CHUNK_PROFILE=1`, all batch flags =1, `Q4_PROFILE=1`, test binary
+`qwen4_stack_qkvtest` (fast path flag on/off before the default change).
+Rotated order off,on,on,off,on,off; start temp cooled to ~46-48 C before each
+run; average big-core clock (CPU3-7) recorded throughout. Logs
+`bench/pref_kernel_qkv_r*.log`, summary `bench/pref_qkv_rotate.json`.
+
+| Run | Arm | Start/peak temp C | Avg big clock MHz | QKV section ms | Chunk total ms |
+|---|---|---:|---:|---:|---:|
+| r1 | off | 47.2 / 80.8 | 1788.5 | 28,033.139 | 95,490.454 |
+| r2 | on | 46.4 / 80.8 | 1792.1 | 24,352.950 | 92,103.262 |
+| r3 | on | 46.0 / 79.6 | 1746.1 | 24,506.299 | 92,955.461 |
+| r4 | off | 48.4 / 80.0 | 1781.8 | 28,141.148 | 96,198.777 |
+| r5 | on | 47.6 / 80.4 | 1768.8 | 24,518.754 | 92,425.947 |
+| r6 | off | 46.4 / 83.6 | 1795.5 | 27,911.001 | 96,159.072 |
+| **Median** | **off** | 47.2 / 80.8 | **1788.5** | **28,033.139** | **96,159.072** |
+| **Median** | **on** | 46.4 / 80.4 | **1768.8** | **24,506.299** | **92,425.947** |
+
+QKV section median **28,033.139 -> 24,506.299 ms (-3,526.840 ms, -12.6%)**;
+chunk total median **96,159.072 -> 92,425.947 ms (-3,733.125 ms, -3.9%)**.
+The on arm median clock was 20 MHz lower, so the gain is not from clock.
+
+Per-shape median rates (off -> on; from `pref_qkv` kernels in the rotated logs):
+
+| Shape | Quant | Off ms | On ms | Off GFLOP/s | On GFLOP/s | Off quant/pool/calc ms | On quant/pool/calc ms |
+|---|---|---:|---:|---:|---:|---|---|
+| recurrent qkv+gate 12288x2048 | Q4_K | 23,439.690 | 19,832.202 | 65.965 | 77.964 | 159.2 / 23,278.0 / 23,280.5 | 56.0 / 19,773.7 / 19,776.2 |
+| beta/alpha 64x2048 | Q8_0 | 542.579 | 295.333 | 14.842 | 27.268 | 189.2 / 351.7 / 353.1 | 63.9 / 228.9 / 230.7 |
+| full-attn q 8192x2048 | Q5_K | 3,541.694 | 3,782.942 | 97.015 | 90.828 | 53.1 / 3,488.4 / 3,489.2 | 18.2 / 3,763.9 / 3,764.7 |
+| full-attn k+v 512x2048 | Q5_K | 582.744 | 541.211 | 73.703 | 79.358 | 104.9 / 477.1 / 477.9 | 32.8 / 507.8 / 508.6 |
+
+The Q4_K shape gained **+18.2%** in total GFLOP/s and the Q8_0 shape **+83.7%**,
+helped by row-pool activation quantize (159 -> 56 ms and 189 -> 64 ms). The
+existing Q5_K fast kernel was slightly slower than the baseline kernel on the
+large full-attn q shape (3,489 -> 3,765 ms compute), though its quantize
+saving and the small k+v shape still leave the section strongly ahead; that
+shape is a follow-up candidate if another ~0.2 s is wanted.
+
+### Deployment and fresh 8-turn session
+
+- Rebuilt default-on `qwen4_stack_16k_cache` (1,060,544 B), sha256
+  `e2ab5e1555acbd539b135636321eab43074f9dda91147ba6538fa0a7d4aad292`.
+  Deployed to `/data/local/tmp/qwen4_stack_16k_cache`.
+- Restarted `:8090` with fresh KV `/data/local/tmp/qwen4chat/kv_qkv_fresh`,
+  `LLAMA_CTX=16384 Q4_KV=q8_0 Q4_ACCEL=off Q4_THREADS=4 Q4_PREFILL_BATCH=1024`
+  and no QKV flag (default on). `/healthz` = `ok`; server left running.
+- Fresh default-on 8-turn session (`bench/agent_128k_batched_t4_qkv_fresh.*`,
+  `bench/pref_qkv_session_fresh.json`, `bench/qkv_fresh_server.log`) start 41.2 C,
+  peak 80.4 C, avg big clock 1856.7 MHz: prefill **127.10 s**, decode **93.01 s**
+  (484.4 ms/token), total **223.45 s**, min MemAvailable 3,082 MiB. Against the
+  prior default-on MoE fresh run 228.37 s / prefill 131.37 s / decode 93.69 s
+  that is total **-4.92 s (-2.2%)**, prefill **-4.27 s (-3.2%)**, decode
+  **-0.68 s** (unchanged path, run noise).
