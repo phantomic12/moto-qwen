@@ -1,0 +1,50 @@
+moe_route: layer=0 B=1024 pairs=8192 distinct=226 toks_per_hit=36.248
+moe_route: layer=1 B=1024 pairs=8192 distinct=228 toks_per_hit=35.930
+moe_route: layer=2 B=1024 pairs=8192 distinct=234 toks_per_hit=35.009
+moe_route: layer=3 B=1024 pairs=8192 distinct=200 toks_per_hit=40.960
+moe_route: layer=4 B=1024 pairs=8192 distinct=218 toks_per_hit=37.578
+moe_route: layer=5 B=1024 pairs=8192 distinct=208 toks_per_hit=39.385
+moe_route: layer=6 B=1024 pairs=8192 distinct=208 toks_per_hit=39.385
+moe_route: layer=7 B=1024 pairs=8192 distinct=211 toks_per_hit=38.825
+moe_route: layer=8 B=1024 pairs=8192 distinct=215 toks_per_hit=38.102
+moe_route: layer=9 B=1024 pairs=8192 distinct=206 toks_per_hit=39.767
+moe_route: layer=10 B=1024 pairs=8192 distinct=195 toks_per_hit=42.010
+moe_route: layer=11 B=1024 pairs=8192 distinct=192 toks_per_hit=42.667
+moe_dump: layer=11 B=1024 prefix=/home/yoav/npu-work/npu-expert/moe_l11_1024
+moe_route: layer=12 B=1024 pairs=8192 distinct=188 toks_per_hit=43.574
+moe_route: layer=13 B=1024 pairs=8192 distinct=201 toks_per_hit=40.756
+moe_route: layer=14 B=1024 pairs=8192 distinct=238 toks_per_hit=34.420
+moe_route: layer=15 B=1024 pairs=8192 distinct=192 toks_per_hit=42.667
+moe_route: layer=16 B=1024 pairs=8192 distinct=207 toks_per_hit=39.575
+moe_route: layer=17 B=1024 pairs=8192 distinct=201 toks_per_hit=40.756
+moe_route: layer=18 B=1024 pairs=8192 distinct=226 toks_per_hit=36.248
+moe_route: layer=19 B=1024 pairs=8192 distinct=170 toks_per_hit=48.188
+moe_route: layer=20 B=1024 pairs=8192 distinct=192 toks_per_hit=42.667
+moe_route: layer=21 B=1024 pairs=8192 distinct=206 toks_per_hit=39.767
+moe_route: layer=22 B=1024 pairs=8192 distinct=200 toks_per_hit=40.960
+moe_route: layer=23 B=1024 pairs=8192 distinct=209 toks_per_hit=39.196
+moe_route: layer=24 B=1024 pairs=8192 distinct=161 toks_per_hit=50.882
+moe_route: layer=25 B=1024 pairs=8192 distinct=187 toks_per_hit=43.807
+moe_route: layer=26 B=1024 pairs=8192 distinct=203 toks_per_hit=40.355
+moe_route: layer=27 B=1024 pairs=8192 distinct=191 toks_per_hit=42.890
+moe_route: layer=28 B=1024 pairs=8192 distinct=196 toks_per_hit=41.796
+moe_route: layer=29 B=1024 pairs=8192 distinct=204 toks_per_hit=40.157
+moe_route: layer=30 B=1024 pairs=8192 distinct=206 toks_per_hit=39.767
+moe_route: layer=31 B=1024 pairs=8192 distinct=182 toks_per_hit=45.011
+moe_route: layer=32 B=1024 pairs=8192 distinct=187 toks_per_hit=43.807
+moe_route: layer=33 B=1024 pairs=8192 distinct=190 toks_per_hit=43.116
+moe_route: layer=34 B=1024 pairs=8192 distinct=192 toks_per_hit=42.667
+moe_route: layer=35 B=1024 pairs=8192 distinct=209 toks_per_hit=39.196
+moe_route: layer=36 B=1024 pairs=8192 distinct=205 toks_per_hit=39.961
+moe_route: layer=37 B=1024 pairs=8192 distinct=192 toks_per_hit=42.667
+moe_route: layer=38 B=1024 pairs=8192 distinct=205 toks_per_hit=39.961
+moe_route: layer=39 B=1024 pairs=8192 distinct=215 toks_per_hit=38.102
+ppl_result: count=1024 sum_nll=2278.28734490142 nll_per_token=2.224889985255293 ppl=9.252464840355097
+prefill_phase: start=0 B=1024 tot_ms=168002.219 emb_ms=13 ple_ms=1624 hc_ms=22098 attn_recr_ms=61736 attn_full_ms=16188 ffn_ms=37490 head_ms=28832
+prefill_moe_profile: new=1024 experts=8096 bytes=5841289216 bytes_per_tok=5704384.0 (5.704 MB) moe_ms=31874.7 floor_ms_at_7.9GBps=739.4 floor_ms_per_tok=0.722
+prefill_moe_detail: route_quant_ms=1493.0 group_ms=33.1 gather_ms=17.0 hquant_ms=1065.7 gateup_ms=20068.6 down_ms=9194.2 gate_spin_ms=1075.2 down_spin_ms=1277.4 flags=8096/8096
+prefill_moe_types: IQ1S gate_ms=13643.7 gmac=412.3 gmac_s=30.22 | IQ1M gate_ms=2916.7 gmac=137.4 gmac_s=47.12 | IQ2XXS gate_ms=3508.6 gmac=137.4 gmac_s=39.17 down_ms=7869.1 gmac=274.9 gmac_s=34.93 | IQ2XS down_ms=1325.3 gmac=68.7 gmac_s=51.85 | tot_ms=29263.5 tot_gmac=1030.8 tot_gmac_s=35.22
+prefill_detail: hc_gpu_ms=0 hc_gpu_mb=0 hc_norm_ms=559 hc_gate_ms=1016 hc_comb_ms=273 recr_gpu_ms=0 recr_gpu_mb=0 recr_layer_ms=8037 recr_pool_ms=60918 recr_spin_ms=6491 recr_barriers=61500 full_gpu_ms=0 full_gpu_mb=0 full_attn_ms=4686 kv_mb=4055
+prefill_chunk: mode=batch start=0 B=1024 ms=168008 gemm_total=540 gemm_gpu=0 gemm_cpu=540
+prefill_profile: mode=batch start=0 np=1024 new=1024 pbat=1024 batches=1 ms=168008 us_per_new=164070 gemm_total=540 gemm_gpu=0 gemm_cpu=540 pipe_async=0 pipe_sync=0 blocking_readbacks=0 cache_entries=0 cache_mb=0 cache_hits=0 cache_misses=0 cache_evictions=0
+ppl_done count=1024

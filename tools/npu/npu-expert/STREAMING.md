@@ -300,8 +300,132 @@ instruction. Next question for Yoav: is there a way to keep the per-layer 862
 MiB blob set in RAM across repeated prefill chunks, or to stream blobs over
 UFS faster than 0.5 GB/s?
 
+## 6. Single-shape streaming with real UFS bandwidth (2026-12-26, third test)
+
+Question: the 6 MiB multi-shape blob killed the read side. Go back to one
+2 MiB shape per expert, measure real sequential UFS read, recompute, and run
+one full layer for a 256-token batch.
+
+### 1. Real sequential read bandwidth (`readbench.c`, `run_bw.sh`, `results/bw_out.txt`)
+
+`readbench` reads with an 8 MiB buffer, calls `posix_fadvise(DONTNEED)` before
+each pass so every pass is cold (no root needed), and reports 1e9 B/s. Files
+were written under `/data/local/tmp/qnn-expert/data` and removed after the test.
+
+| File | pass 1 | pass 2 | pass 3 | GB/s |
+|---|---:|---:|---:|---:|
+| 256 MiB | 178.8 ms (1.501) | 170.2 ms (1.577) | 171.5 ms (1.565) | **1.50-1.58** |
+| 862 MiB | 513.8 ms (1.759) | 509.0 ms (1.776) | 425.1 ms (2.126) | **1.76-2.13** |
+| 16 GiB | 10969.7 ms (1.566) | 11430.5 ms (1.503) | 10962.4 ms (1.567) | **1.50-1.57** |
+
+The earlier 0.2-0.9 GB/s number was open/seek/cache noise on small files. Real
+sequential read is **about 1.55 GB/s** (use 1.5-1.7 GB/s below).
+
+### 2. Single-shape design with real routing
+
+Shape fits the average tokens per expert: B=16 for 256, B=32 for 512, B=64 for
+1,024. One shape per expert, overflow experts run another pass of the same
+graph. Blob = 2 MiB per expert (16-bit prepared weights, measured for B=16).
+
+Real routing from new layer-11 dumps (`moe_l11_256.ids` from a 256-token engine
+run, `moe_l11_1024.ids` from a 1,024-token run, `dump_l11_*.log`):
+
+| Batch | Pairs | Distinct | Avg tok/expert | Min | Max | Shape | Passes | Passes/expert | Overflow experts |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 256 | 2,048 | 152 | 13.47 | 1 | 99 | B16 | 233 | 1.533 | 40 |
+| 1,024 | 8,192 | 192 | 42.67 | 1 | 287 | B64 | 260 | 1.354 | 43 |
+
+Per-chunk estimate (`break_even_single.py`) with the per-layer averages
+143.66 (256) and 202.40 (1,024), pass factor from layer 11, 2 MiB blob copy
+0.227 ms (9.25 GB/s), ext execute 0.89 ms (B16) / 1.10 ms (B64), read 1.55 GB/s,
+CPU NEON 313 / 1,221 ms per layer, chunks 12.52 / 48.8 s (engine 13.9 / 54.5 s):
+
+| Chunk | Blob per layer | Blob per chunk | Read (1.55 GB/s) | Exec | Copy+prep+acc | Total | vs CPU |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 256 | 287 MiB | 11.22 GiB (12.05 GB) | 7.77 s | 7.84 s | 2.21 s | **17.83 s** | 1.42x slower |
+| 512 | 346 MiB | 13.51 GiB (14.51 GB) | 9.36 s | 9.43 s | 2.67 s | **21.46 s** | 1.14x faster |
+| 1,024 | 405 MiB | 15.81 GiB (16.98 GB) | 10.95 s | 12.06 s | 3.23 s | **26.24 s** | 1.86x faster (engine 2.08x) |
+
+Reading full 512 MiB per-layer files (one file per layer, 256 experts in order)
+takes 13.85 s per chunk at 1.55 GB/s. Without overlap: 23.91 / 25.96 / 29.14 s
+(1.91x slower / 1.06x slower / 1.67x faster than CPU). With a two-layer double
+buffer overlapping read and compute: 13.85 / 13.85 / 15.29 s (1.11x slower at
+256, 1.76x / 3.19x faster at 512 / 1,024).
+
+### 3. Packing and double buffer
+
+- Packing is easy: each layer is one file of 256 blobs x 2 MiB = 512 MiB
+  (`layer_00.bin` .. `layer_39.bin`, 20 GiB total on disk). Each layer is then
+  one sequential stream read. Cost: a full file reads 512 MiB per layer while
+  only 287-405 MiB (143-202 experts) are needed, so 107-225 MiB/layer extra.
+- Two full layer buffers = 2 x 512 MiB = **1.0 GiB** (the 1.7 GiB figure was two
+  multi-shape layers of 862 MiB). Even the touched working set is only 574 MiB
+  at 256. Both fit the ~3.0-3.1 GiB MemAvailable (phone total RAM 7.1 GiB).
+
+### 4. One full layer on the NPU, 256-token batch (layer 11, real data)
+
+Built because the single-shape path beats the CPU on the 1,024-token chunk.
+Tool: `qnn_layer.c` (`qnn_layer genblob`, `qnn_layer run`). Input: real
+`moe_l11_256.x` (256x2048), `.ids` (256x8), `.w` (256x8); all 152 used
+experts, B=16, 233 passes (40 overflow experts), each expert blob read with
+`pread` from `layer_blobs.bin` (512 MiB file, 256 x 2 MiB copies of the one
+ternary expert blob; page cache dropped before each run), copied into the HTP
+weights buffer, graph executed, gate-weighted output scattered back.
+RAM: VmRSS peak 20.7 MB, MemAvailable 3.04-3.13 GiB. One-time setup
+(create + finalize 36-41 ms) excluded from wall; blob read, copy, quantize,
+execute and accumulate are inside wall.
+
+Median of 3 runs (`results/npu_layer_l11_recal_r1..3.txt`, `genblob_b16_recal.txt`):
+
+| Part | ms | Share |
+|---|---:|---:|
+| blob read from disk (304.0 MiB, 152 x 2 MiB) | 397 (378-401) | 62% |
+| copy blob into weights buffer | 30 | 5% |
+| quantize and pack batches | 22 (21-31) | 3% |
+| execute 233 calls (0.76-0.82 ms/call) | 181 (177-190) | 28% |
+| scatter/accumulate | 7 | 1% |
+| **wall per layer** | **643 (618-652)** | 100% |
+
+CPU NEON paged reference for the same 256-token layer: 313 ms (6.44 GMAC at
+20.6 GMAC/s). So one layer takes 643 ms on NPU vs 313 ms CPU, **2.05x slower**;
+40 layers would be 25.7 s vs 12.52 s. The measured read rate in the layer tool
+is only 0.79-0.84 GB/s (not 1.55) because it does 2 MiB preads from a 512 MiB
+file one expert at a time; a sequential per-layer stream with double buffering
+would remove that cost (13.9 s per 256 chunk estimate, still 1.11x slower than
+CPU).
+
+Accuracy against the CPU NEON reference (`layer_ref.c`, same weights, same
+quantized-dequantized inputs, real routing; `compare_layer.py`):
+**max_abs = 0.146740, mean_abs = 0.001136, rel_L2 = 0.026124**, max|ref| = 2.0023,
+rms_ref = 0.2967. 245 of 256 tokens have max_abs <= 0.002; 11 tokens reach
+0.002-0.147 with the NPU expert output 0.85-0.98x of the reference (e.g. token
+248: slope 0.8489, all dims). Those tokens have larger hidden activation peaks
+(up to 5.6 vs 3.0 typical). Rebuilding the graph with 128 calibration rows
+(`remake_b16_calib.sh`) gave the same error (0.146740), so it is fixed-range
+16-bit activation quantization on outlier rows, not calibration or the
+gather/scatter logic (gate-weight sums match exactly, `[wsum] bad_tokens=0`).
+Note: all 256 experts use the same synthetic ternary weights (one prepared
+blob copied 256 times), so the reference is y*sum(gate) and a real per-expert
+check was not possible with this data.
+
+### Verdict (third test)
+
+Single-shape streaming wins on a 1,024-token chunk (26.2 s without overlap,
+15.3 s with a 1.0 GiB double buffer vs 48.8 s CPU) and on 512 with overlap
+(13.9 vs 24.4 s), but **loses on a 256-token chunk** (17.8 s without overlap,
+13.9 s with sequential double buffering vs 12.52 s CPU) and the measured
+256-token layer prototype is 643 ms vs 313 ms CPU (2.05x slower). Per-expert
+2 MiB blobs are 20.0 GiB total and fit the 422G free storage; double buffering
+fits RAM. Main gap: 2 MiB pread per expert drops read to 0.8 GB/s, and the
+real pass factor (1.53x at B16) raises compute above the 152-expert estimate.
+
 ## Files
 
+- `readbench.c`, `run_bw.sh`, `build_readbench.sh` - cold sequential read test
+- `qnn_layer.c`, `build_layer.sh`, `layer_ref.c`, `compare_layer.py` - full layer
+  streaming tool and CPU NEON reference
+- `dump_l11_256.sh`, `dump_l11_1024.sh`, `remake_b16_calib.sh` - real routing dumps
+- `break_even_single.py` - single-shape chunk estimates
 - `qnn_expert_stream.c`, `build_stream.sh` - load/finalize/refill/swap tool
 - `qnn_multi_main.c`, `build_multi.sh` - multi-graph evaluator / ext-buffer query
 - `make_small_contexts.sh`, `make_small_inputs.py`, `compare_small.py`,

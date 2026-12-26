@@ -650,6 +650,47 @@ to single-shape output.
   No layer prototype was built. Raw logs and scripts: `tools/npu/npu-expert/`,
   section 5 of `STREAMING.md`.
 
+### Single-shape streaming, real UFS read, full layer test (2026-12-26, third test)
+
+Real cold sequential read on the phone (`readbench.c`, 8 MiB buffer,
+`posix_fadvise(DONTNEED)` before each pass, files since removed): **256 MiB
+1.50-1.58 GB/s, 862 MiB 1.76-2.13 GB/s, 16 GiB 1.50-1.57 GB/s** -> about
+**1.55 GB/s**. The earlier 0.2-0.9 GB/s was open/cache noise on small files.
+
+Single-shape design (one 2 MiB blob per expert, shape B16 for 256 / B32 for 512
+/ B64 for 1,024, overflow experts run another pass; pass factor from new real
+layer-11 dumps: 1.533 at 256, 1.354 at 1,024):
+
+| Chunk | Blob/layer | Blob/chunk | Read 1.55 GB/s | Exec | Copy+prep+acc | Total | vs CPU |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| 256 | 287 MiB | 11.22 GiB | 7.77 s | 7.84 s | 2.21 s | **17.83 s** | 1.42x slower (CPU 12.52 s) |
+| 512 | 346 MiB | 13.51 GiB | 9.36 s | 9.43 s | 2.67 s | **21.46 s** | 1.14x faster (CPU 24.4 s) |
+| 1,024 | 405 MiB | 15.81 GiB | 10.95 s | 12.06 s | 3.23 s | **26.24 s** | 1.86x faster (CPU 48.8 s) |
+
+With full 512 MiB per-layer blob files (one sequential stream per layer,
+20 GiB total) and a double buffer: **2 full layers = 1.0 GiB** (fits the
+3.0-3.1 GiB free RAM). Double-buffered overlap gives 13.85 / 13.85 / 15.29 s
+per chunk: 1.11x slower at 256, 1.76x / 3.19x faster at 512 / 1,024.
+
+Full-layer prototype, 256-token batch, layer 11 real routing (`qnn_layer.c`,
+152 experts, 233 B16 passes, 304 MiB blobs read from disk per run, RAM VmRSS
+20.7 MB): median **643 ms/layer** (read 397 ms 62%, exec 181 ms 28%, copy 30 ms,
+quantize 22 ms, accumulate 7 ms) vs **313 ms CPU NEON** -> **2.05x slower**;
+40 layers would be 25.7 s vs 12.52 s. The read in the layer tool is only
+0.8 GB/s because it preads 2 MiB per expert instead of one sequential stream.
+
+Accuracy of the layer output vs CPU NEON reference (same weights, same
+quantized inputs, real routing): **max_abs 0.146740, mean_abs 0.001136,
+rel_L2 0.026124** (max|ref| 2.00, rms 0.297). 245/256 tokens have max_abs <=
+0.002; 11 tokens with large hidden peaks (up to 5.6 vs 3.0) read 0.85-0.98x of
+the reference from 16-bit activation range clipping; broader calibration gave
+the same error. All experts share one synthetic ternary weight set in this
+test (one blob copied 256 times).
+
+Verdict: single-shape streaming still loses on a 256-token chunk and wins
+1.9-3.2x on a 1,024-token chunk. Details in section 6 of
+`tools/npu/npu-expert/STREAMING.md`.
+
 ## Sources (all accessed 2026-12-21)
 
 - QAIRT supported devices / backends (2026-12-01, 2026-11-09):
