@@ -1650,3 +1650,239 @@ void q4_prefill_hc_combine(uint64_t B, float *hc, size_t hc_len,
     q4_hc_run(q4_prefill_hc_combine_row, &c, B);
     g_pref_hc_comb_ns += q4kv_now_ns() - thc0;
 }
+
+/* ---------- Persistent KV cache (Step 42) ----------
+ * File layout (little-endian):
+ *   128-byte header: magic "QW4KVC01", version, model_hash, cfg_hash,
+ *   n_tokens, maxseq, nslots, nv, states_len, conv_len, ple_len, kv_bytes,
+ *   header_size=128, reserved[2].
+ *   ids[n_tokens] u64, raw packed KV for slots (K/V, kvh, pos 0..n_tokens-1),
+ *   logits[nv] f32, states[states_len] f32, conv[conv_len] f32, ple[ple_len] f32.
+ */
+#define Q4KV_CACHE_MAGIC "QW4KVC01"
+#define Q4KV_CACHE_VERSION 1ULL
+#define Q4KV_CACHE_HDR 128ULL
+
+static void q4kv_put_u64(uint8_t *p, uint64_t v) {
+    for (int i = 0; i < 8; i++) p[i] = (uint8_t)((v >> (8 * i)) & 0xffu);
+}
+static uint64_t q4kv_get_u64(const uint8_t *p) {
+    uint64_t v = 0;
+    for (int i = 0; i < 8; i++) v |= ((uint64_t)p[i]) << (8 * i);
+    return v;
+}
+static uint64_t q4kv_fnv64_update(uint64_t h, const void *data, size_t n) {
+    const uint8_t *p = (const uint8_t *)data;
+    for (size_t i = 0; i < n; i++) {
+        h ^= (uint64_t)p[i];
+        h *= 1099511628211ULL;
+    }
+    return h;
+}
+
+uint64_t q4_model_hash(const uint8_t *b1, size_t l1, const uint8_t *b2, size_t l2) {
+    uint64_t h = 14695981039346656037ULL;
+    size_t n1 = l1 < (1u << 20) ? l1 : (1u << 20);
+    size_t n2 = l2 < (1u << 20) ? l2 : (1u << 20);
+    uint64_t sizes[2];
+    sizes[0] = (uint64_t)l1;
+    sizes[1] = (uint64_t)l2;
+    h = q4kv_fnv64_update(h, sizes, sizeof(sizes));
+    if (b1) h = q4kv_fnv64_update(h, b1, n1);
+    if (b2) h = q4kv_fnv64_update(h, b2, n2);
+    return h;
+}
+
+static uint64_t q4kv_cfg_hash(void) {
+    uint64_t h = 14695981039346656037ULL;
+    const char *e = getenv("Q4_KV");
+    if (!e) e = "";
+    h = q4kv_fnv64_update(h, e, strlen(e) + 1u);
+    uint64_t vals[6];
+    vals[0] = g_maxseq;
+    vals[1] = g_kv_nslots;
+    for (uint64_t s = 0; s < Q4KV_MAX_SLOTS; s++) {
+        vals[2] = (uint64_t)g_kfmt[s];
+        vals[3] = (uint64_t)g_vfmt[s];
+        vals[4] = (uint64_t)g_kbytes[s];
+        vals[5] = (uint64_t)g_vbytes[s];
+        h = q4kv_fnv64_update(h, vals, sizeof(vals));
+    }
+    return h;
+}
+
+static uint64_t q4kv_kv_payload_bytes(uint64_t n_tokens) {
+    uint64_t total = 0;
+    for (uint64_t slot = 0; slot < g_kv_nslots; slot++) {
+        total += n_tokens * 2ULL * (uint64_t)g_kbytes[slot];
+        total += n_tokens * 2ULL * (uint64_t)g_vbytes[slot];
+    }
+    return total;
+}
+
+uint64_t q4_kv_state_save(uint64_t n_tokens, uint64_t model_hash,
+                          const uint64_t *ids, size_t ids_len,
+                          const float *logits, size_t logits_len,
+                          const float *states, size_t states_len,
+                          const float *conv, size_t conv_len,
+                          const float *ple, size_t ple_len) {
+    const char *path = getenv("Q4_KV_SAVE");
+    if (!path || !*path) return 0ULL;
+    if (g_kv_nslots == 0ULL || !g_kq[0] || !g_vq[0]) {
+        fprintf(stderr, "kv_save: ERROR no packed KV cache allocated\n");
+        return 0ULL;
+    }
+    if (n_tokens == 0ULL || n_tokens > g_maxseq || ids_len < n_tokens) {
+        fprintf(stderr, "kv_save: ERROR bad n_tokens=%llu maxseq=%llu ids_len=%zu\n",
+                (unsigned long long)n_tokens, (unsigned long long)g_maxseq, ids_len);
+        return 0ULL;
+    }
+    uint64_t kv_bytes = q4kv_kv_payload_bytes(n_tokens);
+    uint64_t cfg_hash = q4kv_cfg_hash();
+    char tmp[1024];
+    if (strlen(path) > sizeof(tmp) - 8) {
+        fprintf(stderr, "kv_save: ERROR path too long\n");
+        return 0ULL;
+    }
+    snprintf(tmp, sizeof(tmp), "%s.tmp", path);
+    FILE *f = fopen(tmp, "wb");
+    if (!f) {
+        fprintf(stderr, "kv_save: ERROR cannot open %s\n", tmp);
+        return 0ULL;
+    }
+    uint8_t hdr[Q4KV_CACHE_HDR];
+    memset(hdr, 0, sizeof(hdr));
+    memcpy(hdr, Q4KV_CACHE_MAGIC, 8);
+    q4kv_put_u64(hdr + 8, Q4KV_CACHE_VERSION);
+    q4kv_put_u64(hdr + 16, model_hash);
+    q4kv_put_u64(hdr + 24, cfg_hash);
+    q4kv_put_u64(hdr + 32, n_tokens);
+    q4kv_put_u64(hdr + 40, g_maxseq);
+    q4kv_put_u64(hdr + 48, g_kv_nslots);
+    q4kv_put_u64(hdr + 56, (uint64_t)logits_len);
+    q4kv_put_u64(hdr + 64, (uint64_t)states_len);
+    q4kv_put_u64(hdr + 72, (uint64_t)conv_len);
+    q4kv_put_u64(hdr + 80, (uint64_t)ple_len);
+    q4kv_put_u64(hdr + 88, kv_bytes);
+    q4kv_put_u64(hdr + 96, Q4KV_CACHE_HDR);
+    int ok = (fwrite(hdr, 1, sizeof(hdr), f) == sizeof(hdr));
+    if (ok) ok = (fwrite(ids, sizeof(uint64_t), (size_t)n_tokens, f) == (size_t)n_tokens);
+    for (uint64_t slot = 0; ok && slot < g_kv_nslots; slot++) {
+        for (int is_v = 0; is_v < 2 && ok; is_v++) {
+            uint8_t *base = is_v ? g_vq[slot] : g_kq[slot];
+            size_t vb = is_v ? g_vbytes[slot] : g_kbytes[slot];
+            for (uint64_t kvh = 0; ok && kvh < 2ULL; kvh++) {
+                for (uint64_t pos = 0; ok && pos < n_tokens; pos++) {
+                    const uint8_t *src = base + ((size_t)kvh * (size_t)g_maxseq + (size_t)pos) * vb;
+                    ok = (fwrite(src, 1, vb, f) == vb);
+                }
+            }
+        }
+    }
+    if (ok && logits_len > 0) ok = (fwrite(logits, sizeof(float), logits_len, f) == logits_len);
+    if (ok && states_len > 0) ok = (fwrite(states, sizeof(float), states_len, f) == states_len);
+    if (ok && conv_len > 0) ok = (fwrite(conv, sizeof(float), conv_len, f) == conv_len);
+    if (ok && ple_len > 0) ok = (fwrite(ple, sizeof(float), ple_len, f) == ple_len);
+    if (ok) ok = (fflush(f) == 0);
+    if (fclose(f) != 0) ok = 0;
+    if (!ok) {
+        fprintf(stderr, "kv_save: ERROR write failed %s\n", tmp);
+        remove(tmp);
+        return 0ULL;
+    }
+    if (rename(tmp, path) != 0) {
+        fprintf(stderr, "kv_save: ERROR rename %s -> %s\n", tmp, path);
+        remove(tmp);
+        return 0ULL;
+    }
+    uint64_t total = Q4KV_CACHE_HDR + n_tokens * 8ULL + kv_bytes
+                   + (uint64_t)logits_len * 4ULL + ((uint64_t)states_len + (uint64_t)conv_len + (uint64_t)ple_len) * 4ULL;
+    fprintf(stderr, "kv_save: ok path=%s tokens=%llu bytes=%llu model_hash=%016llx cfg_hash=%016llx\n",
+            path, (unsigned long long)n_tokens, (unsigned long long)total,
+            (unsigned long long)model_hash, (unsigned long long)cfg_hash);
+    return 1ULL;
+}
+
+uint64_t q4_kv_state_load(uint64_t model_hash,
+                          uint64_t *ids, size_t ids_len,
+                          float *logits, size_t logits_len,
+                          float *states, size_t states_len,
+                          float *conv, size_t conv_len,
+                          float *ple, size_t ple_len) {
+    const char *path = getenv("Q4_KV_LOAD");
+    if (!path || !*path) return 0ULL;
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        fprintf(stderr, "kv_load: REFUSED path=%s reason=cannot_open\n", path);
+        return 0ULL;
+    }
+    uint8_t hdr[Q4KV_CACHE_HDR];
+    if (fread(hdr, 1, sizeof(hdr), f) != sizeof(hdr) || memcmp(hdr, Q4KV_CACHE_MAGIC, 8) != 0) {
+        fprintf(stderr, "kv_load: REFUSED path=%s reason=bad_header\n", path);
+        fclose(f); return 0ULL;
+    }
+    uint64_t ver = q4kv_get_u64(hdr + 8);
+    uint64_t f_model = q4kv_get_u64(hdr + 16);
+    uint64_t f_cfg = q4kv_get_u64(hdr + 24);
+    uint64_t n_tokens = q4kv_get_u64(hdr + 32);
+    uint64_t f_maxseq = q4kv_get_u64(hdr + 40);
+    uint64_t f_nslots = q4kv_get_u64(hdr + 48);
+    uint64_t f_nv = q4kv_get_u64(hdr + 56);
+    uint64_t f_states = q4kv_get_u64(hdr + 64);
+    uint64_t f_conv = q4kv_get_u64(hdr + 72);
+    uint64_t f_ple = q4kv_get_u64(hdr + 80);
+    uint64_t f_kv_bytes = q4kv_get_u64(hdr + 88);
+    uint64_t f_hdr = q4kv_get_u64(hdr + 96);
+    uint64_t cfg_hash = q4kv_cfg_hash();
+    if (ver != Q4KV_CACHE_VERSION || f_hdr != Q4KV_CACHE_HDR) {
+        fprintf(stderr, "kv_load: REFUSED path=%s reason=version_or_header version=%llu\n", path, (unsigned long long)ver);
+        fclose(f); return 0ULL;
+    }
+    if (f_model != model_hash) {
+        fprintf(stderr, "kv_load: REFUSED path=%s reason=model_mismatch file=%016llx current=%016llx\n",
+                path, (unsigned long long)f_model, (unsigned long long)model_hash);
+        fclose(f); return 0ULL;
+    }
+    if (f_cfg != cfg_hash) {
+        fprintf(stderr, "kv_load: REFUSED path=%s reason=kv_settings_mismatch file=%016llx current=%016llx\n",
+                path, (unsigned long long)f_cfg, (unsigned long long)cfg_hash);
+        fclose(f); return 0ULL;
+    }
+    if (n_tokens == 0ULL || n_tokens > g_maxseq || f_maxseq != g_maxseq || f_nslots != g_kv_nslots
+        || f_nv != (uint64_t)logits_len || f_states != (uint64_t)states_len
+        || f_conv != (uint64_t)conv_len || f_ple != (uint64_t)ple_len
+        || ids_len < n_tokens || f_kv_bytes != q4kv_kv_payload_bytes(n_tokens)) {
+        fprintf(stderr, "kv_load: REFUSED path=%s reason=shape_mismatch tokens=%llu maxseq=%llu/%llu nslots=%llu/%llu nv=%llu/%zu state=%llu/%zu conv=%llu/%zu ple=%llu/%zu kv_bytes=%llu\n",
+                path, (unsigned long long)n_tokens, (unsigned long long)f_maxseq, (unsigned long long)g_maxseq,
+                (unsigned long long)f_nslots, (unsigned long long)g_kv_nslots, (unsigned long long)f_nv, logits_len,
+                (unsigned long long)f_states, states_len, (unsigned long long)f_conv, conv_len,
+                (unsigned long long)f_ple, ple_len, (unsigned long long)f_kv_bytes);
+        fclose(f); return 0ULL;
+    }
+    int ok = (fread(ids, sizeof(uint64_t), (size_t)n_tokens, f) == (size_t)n_tokens);
+    for (uint64_t slot = 0; ok && slot < g_kv_nslots; slot++) {
+        for (int is_v = 0; is_v < 2 && ok; is_v++) {
+            uint8_t *base = is_v ? g_vq[slot] : g_kq[slot];
+            size_t vb = is_v ? g_vbytes[slot] : g_kbytes[slot];
+            if (!base) { ok = 0; break; }
+            for (uint64_t kvh = 0; ok && kvh < 2ULL; kvh++) {
+                for (uint64_t pos = 0; ok && pos < n_tokens; pos++) {
+                    uint8_t *dst = base + ((size_t)kvh * (size_t)g_maxseq + (size_t)pos) * vb;
+                    ok = (fread(dst, 1, vb, f) == vb);
+                }
+            }
+        }
+    }
+    if (ok && logits_len > 0) ok = (fread(logits, sizeof(float), logits_len, f) == logits_len);
+    if (ok && states_len > 0) ok = (fread(states, sizeof(float), states_len, f) == states_len);
+    if (ok && conv_len > 0) ok = (fread(conv, sizeof(float), conv_len, f) == conv_len);
+    if (ok && ple_len > 0) ok = (fread(ple, sizeof(float), ple_len, f) == ple_len);
+    fclose(f);
+    if (!ok) {
+        fprintf(stderr, "kv_load: REFUSED path=%s reason=short_read\n", path);
+        return 0ULL;
+    }
+    fprintf(stderr, "kv_load: ok path=%s tokens=%llu model_hash=%016llx cfg_hash=%016llx\n",
+            path, (unsigned long long)n_tokens, (unsigned long long)model_hash, (unsigned long long)cfg_hash);
+    return n_tokens;
+}

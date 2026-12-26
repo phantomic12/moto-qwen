@@ -1,0 +1,4 @@
+bench/s42/prompt_32k.json: 1 file pushed, 0 skipped. 104.7 MB/s (84557 bytes in 0.001s)
+not running (no pidfile)
+started pid=18526 listen=0.0.0.0:8090 blood=/data/local/tmp/q4_64k_s40cache ctx=65536 kv=turbo4 log=/data/local/tmp/qwen4chat/qwen4-chat.log
+cache_build_start 1798253508
