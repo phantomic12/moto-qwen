@@ -1,3 +1,6 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 // Qwen4 matvec kernels in C with build-time SIMD path selection.
 // Build with -DQ4_SIMD_AVX2 for x86 AVX2; aarch64/NEON is selected automatically
 // and takes priority over the shared Q4_SIMD_AVX2 package flag.
@@ -11,10 +14,13 @@
 #include <pthread.h>
 #include <math.h>
 #include <stdio.h>
+#include <errno.h>
 #if defined(__linux__)
 #include <linux/futex.h>
 #include <sys/syscall.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <sched.h>
 #endif
 
 #if defined(Q4_FORCE_SCALAR)
@@ -434,6 +440,341 @@ static uint64_t q4_op_rb(int op, uint64_t cols) {
     }
 }
 
+/* ---- Decode expert explicit read layer ----------------------------------
+ * Flags (default off):
+ *   Q4_EXPERT_COALESCE=1       explicit pread of layer experts, merging
+ *                              adjacent selected expert spans in file order
+ *   Q4_EXPERT_PREFETCH=1       explicit pread on a small persistent reader
+ *                              thread; down spans load while gate/up computes
+ *   Q4_EXPERT_READ_PROFILE=1   explicit synchronous single-span reads used to
+ *                              measure load wait vs compute (no coalesce).
+ * The GGUF layout keeps each selected expert block contiguous; gate/up tensors
+ * are adjacent, down is a separate tensor region.  Adjacent selected IDs can
+ * be merged into one larger pread; non-adjacent IDs cannot without reading
+ * unselected bytes. */
+#define Q4_EIO_MAX_ITEMS 24
+#define Q4_EIO_MAX_REQS 24
+#define Q4_EIO_READERS 4
+typedef struct {
+    uint64_t off, len, buf_off;
+    int kind; /* 0=gate 1=up 2=down */
+    int idx;
+} Q4EioItem;
+typedef struct {
+    uint64_t off, len, buf_off;
+    int kind;
+} Q4EioReq;
+typedef struct {
+    int inited, fd;
+    int coalesce, prefetch, profile;
+    int enabled;
+    int pool_started;
+    uint8_t *buf;
+    size_t buf_cap;
+    Q4EioItem items[Q4_EIO_MAX_ITEMS];
+    Q4EioReq reqs[Q4_EIO_MAX_REQS];
+    int nreq, n_non_down, n_down;
+    int done_non_down, done_down, job_active, next_req, workers_active;
+    uint64_t orig_gate[8], orig_up[8], orig_down[8];
+    uint64_t map_gate[8], map_up[8], map_down[8];
+    int have_map; /* 0 none, 1 gate/up ready, 2 down consumed */
+    int async_mode;
+    pthread_t workers[Q4_EIO_READERS];
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    uint64_t bytes_total, reqs_total, layers_total;
+    uint64_t sync_read_ns, async_read_ns, block_ns, compute_ns;
+} Q4EioState;
+static Q4EioState g_eio;
+
+static int q4_eio_pread_full(int fd, uint8_t *dst, size_t len, uint64_t off) {
+#if defined(__linux__)
+    size_t got = 0;
+    while (got < len) {
+        ssize_t n = pread(fd, dst + got, len - got, (off_t)(off + got));
+        if (n < 0) {
+            if (errno == EINTR) continue;
+            return -1;
+        }
+        if (n == 0) return -1;
+        got += (size_t)n;
+    }
+    return 0;
+#else
+    (void)fd; (void)dst; (void)len; (void)off;
+    return -1;
+#endif
+}
+
+/* Persistent small queue: Q4_EIO_READERS worker threads pull the next span in
+ * order.  Gate/up spans are first, so the compute thread starts as soon as
+ * those complete while down spans are still in flight. */
+static void *q4_eio_worker_main(void *arg) {
+    Q4EioState *s = (Q4EioState *)arg;
+#if defined(__linux__)
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    for (int c = 3; c < 8; ++c) CPU_SET(c, &set);
+    syscall(SYS_sched_setaffinity, 0, sizeof(set), &set);
+#endif
+    for (;;) {
+        pthread_mutex_lock(&s->mu);
+        while (!s->job_active) pthread_cond_wait(&s->cv, &s->mu);
+        for (;;) {
+            if (s->next_req >= s->nreq) {
+                s->workers_active -= 1;
+                if (s->workers_active <= 0) s->job_active = 0;
+                pthread_cond_broadcast(&s->cv);
+                break;
+            }
+            int i = s->next_req++;
+            Q4EioReq r = s->reqs[i];
+            pthread_mutex_unlock(&s->mu);
+            uint64_t t0 = q4_now_ns();
+            int rc = q4_eio_pread_full(s->fd, s->buf + r.buf_off, (size_t)r.len, r.off);
+            uint64_t t1 = q4_now_ns();
+            pthread_mutex_lock(&s->mu);
+            s->async_read_ns += t1 - t0;
+            if (rc == 0) {
+                s->bytes_total += r.len;
+                s->reqs_total += 1u;
+            }
+            if (r.kind == 2) s->done_down += 1; else s->done_non_down += 1;
+            pthread_cond_broadcast(&s->cv);
+        }
+        pthread_mutex_unlock(&s->mu);
+    }
+    return NULL;
+}
+
+static void q4_eio_init(void) {
+    if (g_eio.inited) return;
+    g_eio.inited = 1;
+    g_eio.fd = -1;
+    const char *e;
+    e = getenv("Q4_EXPERT_COALESCE");
+    g_eio.coalesce = (e && e[0] == '1') ? 1 : 0;
+    e = getenv("Q4_EXPERT_PREFETCH");
+    g_eio.prefetch = (e && e[0] == '1') ? 1 : 0;
+    e = getenv("Q4_EXPERT_READ_PROFILE");
+    g_eio.profile = (e && e[0] == '1') ? 1 : 0;
+    g_eio.enabled = g_eio.coalesce || g_eio.prefetch || g_eio.profile;
+    pthread_mutex_init(&g_eio.mu, NULL);
+    pthread_cond_init(&g_eio.cv, NULL);
+}
+
+void q4_expert_io_open(const uint8_t *path, size_t pathlen) {
+    q4_eio_init();
+    if (g_eio.fd >= 0 || !path || pathlen == 0u) return;
+#if defined(__linux__)
+    char *p = (char *)malloc(pathlen + 1u);
+    if (!p) return;
+    memcpy(p, path, pathlen);
+    p[pathlen] = '\0';
+    g_eio.fd = open(p, O_RDONLY);
+    free(p);
+#else
+    (void)path; (void)pathlen;
+#endif
+    if (g_eio.fd >= 0 && (g_eio.prefetch || g_eio.coalesce)) {
+        int made = 0;
+        for (int i = 0; i < Q4_EIO_READERS; ++i) {
+            if (pthread_create(&g_eio.workers[i], NULL, q4_eio_worker_main, &g_eio) == 0) {
+                pthread_detach(g_eio.workers[i]);
+                made++;
+            } else break;
+        }
+        g_eio.pool_started = (made == Q4_EIO_READERS) ? 1 : 0;
+    }
+}
+
+static int q4_eio_cmp_item(const void *a, const void *b) {
+    const Q4EioItem *x = (const Q4EioItem *)a;
+    const Q4EioItem *y = (const Q4EioItem *)b;
+    if (x->off < y->off) return -1;
+    if (x->off > y->off) return 1;
+    return 0;
+}
+
+static void q4_eio_wait_gateup(void) {
+    if (!g_eio.async_mode) return;
+    pthread_mutex_lock(&g_eio.mu);
+    while (g_eio.done_non_down < g_eio.n_non_down) {
+        uint64_t t0 = q4_now_ns();
+        pthread_cond_wait(&g_eio.cv, &g_eio.mu);
+        g_eio.block_ns += q4_now_ns() - t0;
+    }
+    pthread_mutex_unlock(&g_eio.mu);
+}
+
+static void q4_eio_wait_down(void) {
+    if (!g_eio.async_mode) return;
+    pthread_mutex_lock(&g_eio.mu);
+    while (g_eio.done_down < g_eio.n_down || g_eio.job_active) {
+        uint64_t t0 = q4_now_ns();
+        pthread_cond_wait(&g_eio.cv, &g_eio.mu);
+        g_eio.block_ns += q4_now_ns() - t0;
+    }
+    pthread_mutex_unlock(&g_eio.mu);
+}
+
+static void q4_eio_wait_all(void) {
+    pthread_mutex_lock(&g_eio.mu);
+    while (g_eio.job_active || g_eio.done_non_down < g_eio.n_non_down || g_eio.done_down < g_eio.n_down) {
+        uint64_t t0 = q4_now_ns();
+        pthread_cond_wait(&g_eio.cv, &g_eio.mu);
+        g_eio.block_ns += q4_now_ns() - t0;
+    }
+    pthread_mutex_unlock(&g_eio.mu);
+}
+
+void q4_expert_io_read_layer(const uint8_t *w, size_t wlen,
+                             const uint64_t *gate_offs, size_t gate_len,
+                             const uint64_t *up_offs, size_t up_len,
+                             const uint64_t *down_offs, size_t down_len,
+                             uint64_t gate_stride, uint64_t down_stride) {
+    (void)w; (void)wlen;
+    q4_eio_init();
+    if (!g_eio.enabled || g_eio.fd < 0) return;
+    if (gate_len < 8u || up_len < 8u || down_len < 8u) return;
+    if (g_eio.have_map != 0) {
+        if (g_eio.job_active) q4_eio_wait_all();
+        g_eio.have_map = 0;
+        g_eio.async_mode = 0;
+    }
+    for (int k = 0; k < 8; ++k) {
+        g_eio.orig_gate[k] = gate_offs[k];
+        g_eio.orig_up[k] = up_offs[k];
+        g_eio.orig_down[k] = down_offs[k];
+    }
+    int n = 0;
+    for (int k = 0; k < 8; ++k) {
+        g_eio.items[n].off = gate_offs[k]; g_eio.items[n].len = gate_stride; g_eio.items[n].kind = 0; g_eio.items[n].idx = k; n++;
+    }
+    for (int k = 0; k < 8; ++k) {
+        g_eio.items[n].off = up_offs[k]; g_eio.items[n].len = gate_stride; g_eio.items[n].kind = 1; g_eio.items[n].idx = k; n++;
+    }
+    for (int k = 0; k < 8; ++k) {
+        g_eio.items[n].off = down_offs[k]; g_eio.items[n].len = down_stride; g_eio.items[n].kind = 2; g_eio.items[n].idx = k; n++;
+    }
+    if (g_eio.coalesce) qsort(g_eio.items, (size_t)n, sizeof(Q4EioItem), q4_eio_cmp_item);
+    uint64_t cursor = 0u;
+    for (int i = 0; i < n; ++i) {
+        g_eio.items[i].buf_off = cursor;
+        cursor += g_eio.items[i].len;
+    }
+    if (cursor > g_eio.buf_cap) {
+        uint8_t *nb = (uint8_t *)realloc(g_eio.buf, (size_t)cursor);
+        if (!nb) return;
+        g_eio.buf = nb;
+        g_eio.buf_cap = (size_t)cursor;
+    }
+    int nr = 0;
+    g_eio.n_non_down = 0;
+    g_eio.n_down = 0;
+    for (int i = 0; i < n; ++i) {
+        Q4EioItem *it = &g_eio.items[i];
+        if (g_eio.coalesce && nr > 0) {
+            Q4EioReq *pr = &g_eio.reqs[nr - 1];
+            if (pr->off + pr->len == it->off && pr->buf_off + pr->len == it->buf_off) {
+                pr->len += it->len;
+                if (pr->kind != it->kind) pr->kind = 0;
+                continue;
+            }
+        }
+        Q4EioReq *r = &g_eio.reqs[nr++];
+        r->off = it->off; r->len = it->len; r->buf_off = it->buf_off; r->kind = it->kind;
+    }
+    for (int i = 0; i < nr; ++i) {
+        if (g_eio.reqs[i].kind == 2) g_eio.n_down++; else g_eio.n_non_down++;
+    }
+    g_eio.nreq = nr;
+    for (int i = 0; i < n; ++i) {
+        Q4EioItem *it = &g_eio.items[i];
+        if (it->kind == 0) g_eio.map_gate[it->idx] = it->buf_off;
+        else if (it->kind == 1) g_eio.map_up[it->idx] = it->buf_off;
+        else g_eio.map_down[it->idx] = it->buf_off;
+    }
+    g_eio.have_map = 1;
+    g_eio.layers_total += 1u;
+    if (g_eio.pool_started && (g_eio.prefetch || g_eio.coalesce)) {
+        g_eio.async_mode = g_eio.prefetch ? 1 : 0;
+        pthread_mutex_lock(&g_eio.mu);
+        g_eio.done_non_down = 0;
+        g_eio.done_down = 0;
+        g_eio.next_req = 0;
+        g_eio.workers_active = Q4_EIO_READERS;
+        g_eio.job_active = 1;
+        pthread_cond_broadcast(&g_eio.cv);
+        pthread_mutex_unlock(&g_eio.mu);
+        if (!g_eio.prefetch) {
+            q4_eio_wait_all();
+        }
+    } else {
+        g_eio.async_mode = 0;
+        for (int i = 0; i < nr; ++i) {
+            Q4EioReq *r = &g_eio.reqs[i];
+            uint64_t t0 = q4_now_ns();
+            int rc = q4_eio_pread_full(g_eio.fd, g_eio.buf + r->buf_off, (size_t)r->len, r->off);
+            uint64_t t1 = q4_now_ns();
+            g_eio.sync_read_ns += t1 - t0;
+            if (rc == 0) {
+                g_eio.bytes_total += r->len;
+                g_eio.reqs_total += 1u;
+            }
+        }
+    }
+}
+
+static int q4_eio_remap_gateup(const uint64_t *gate_offs, const uint64_t *up_offs,
+                               uint64_t *g2, uint64_t *u2) {
+    if (!g_eio.enabled || g_eio.have_map != 1 || !g_eio.buf || g_eio.fd < 0) return 0;
+    for (int k = 0; k < 8; ++k) {
+        if (gate_offs[k] != g_eio.orig_gate[k] || up_offs[k] != g_eio.orig_up[k]) return 0;
+    }
+    q4_eio_wait_gateup();
+    for (int k = 0; k < 8; ++k) {
+        g2[k] = g_eio.map_gate[k];
+        u2[k] = g_eio.map_up[k];
+    }
+    g_eio.have_map = 2;
+    return 1;
+}
+
+static int q4_eio_remap_down(const uint64_t *down_offs, uint64_t *d2) {
+    if (!g_eio.enabled || g_eio.have_map != 2 || !g_eio.buf || g_eio.fd < 0) return 0;
+    for (int k = 0; k < 8; ++k) {
+        if (down_offs[k] != g_eio.orig_down[k]) return 0;
+    }
+    q4_eio_wait_down();
+    for (int k = 0; k < 8; ++k) d2[k] = g_eio.map_down[k];
+    return 1;
+}
+
+static void q4_eio_stats_reset(void) {
+    g_eio.bytes_total = 0u;
+    g_eio.reqs_total = 0u;
+    g_eio.layers_total = 0u;
+    g_eio.sync_read_ns = 0u;
+    g_eio.async_read_ns = 0u;
+    g_eio.block_ns = 0u;
+    g_eio.compute_ns = 0u;
+}
+
+void q4_eio_stats_print(uint64_t tokens) {
+    if (!g_eio.enabled) return;
+    double tk = tokens ? (double)tokens : 1.0;
+    double wait_ms = ((double)g_eio.sync_read_ns + (double)g_eio.block_ns) / 1e6 / tk;
+    double compute_ms = (double)g_eio.compute_ns / 1e6 / tk;
+    double io_ms = ((double)g_eio.sync_read_ns + (double)g_eio.async_read_ns) / 1e6 / tk;
+    fprintf(stderr, "decode_expert_io tokens=%llu layers_per_token=%.1f bytes_per_token=%.0f reads_per_token=%.2f io_ms_per_token=%.3f wait_ms_per_token=%.3f compute_ms_per_token=%.3f wall_ms_per_token=%.3f flags=coalesce:%d,prefetch:%d,profile:%d\n",
+            (unsigned long long)tokens, (double)g_eio.layers_total / tk,
+            (double)g_eio.bytes_total / tk, (double)g_eio.reqs_total / tk,
+            io_ms, wait_ms, compute_ms, wait_ms + compute_ms,
+            g_eio.coalesce, g_eio.prefetch, g_eio.profile);
+    fflush(stderr);
+}
+
 static void q4_expert_gate_up_batch(int op, const uint8_t *w, size_t wlen,
                                     const uint64_t *gate_offs, size_t gate_len,
                                     const uint64_t *up_offs, size_t up_len,
@@ -443,6 +784,15 @@ static void q4_expert_gate_up_batch(int op, const uint8_t *w, size_t wlen,
     Q4BatchCtx b;
     memset(&b, 0, sizeof b);
     if (gate_len < 8u || up_len < 8u) return;
+    uint64_t g2[8], u2[8];
+    const uint64_t *go = gate_offs, *uo = up_offs;
+    const uint8_t *use_w = w;
+    size_t use_wlen = wlen;
+    int eio_used = q4_eio_remap_gateup(gate_offs, up_offs, g2, u2);
+    if (eio_used) {
+        go = g2; uo = u2; use_w = g_eio.buf; use_wlen = g_eio.buf_cap;
+    }
+    uint64_t tc0 = q4_now_ns();
     uint64_t rb = q4_op_rb(op, cols);
     b.n = 16;
     b.rows_per = rows;
@@ -453,16 +803,17 @@ static void q4_expert_gate_up_batch(int op, const uint8_t *w, size_t wlen,
     }
     for (int k = 0; k < 8; ++k) {
         Q4Ctx *cg = &b.c[k];
-        cg->op = op; cg->w = w; cg->abs_off = gate_offs[k]; cg->rows = rows; cg->cols = cols;
+        cg->op = op; cg->w = use_w; cg->abs_off = go[k]; cg->rows = rows; cg->cols = cols;
         cg->rb = rb; cg->q8 = q8; cg->qd = qd; cg->bs = bs; cg->q8sum = sums; cg->y = g + (uint64_t)k * rows;
-        q4_expert_adjust(cg, wlen, op);
+        q4_expert_adjust(cg, use_wlen, op);
         Q4Ctx *cu = &b.c[8 + k];
-        cu->op = op; cu->w = w; cu->abs_off = up_offs[k]; cu->rows = rows; cu->cols = cols;
+        cu->op = op; cu->w = use_w; cu->abs_off = uo[k]; cu->rows = rows; cu->cols = cols;
         cu->rb = rb; cu->q8 = q8; cu->qd = qd; cu->bs = bs; cu->q8sum = sums; cu->y = u + (uint64_t)k * rows;
-        q4_expert_adjust(cu, wlen, op);
+        q4_expert_adjust(cu, use_wlen, op);
     }
     q4_parallel_rows(q4_batch_row, &b, (uint64_t)b.n * rows);
     free(sums);
+    if (eio_used) g_eio.compute_ns += q4_now_ns() - tc0;
 }
 
 static void q4_expert_down_batch(int op, const uint8_t *w, size_t wlen,
@@ -472,6 +823,15 @@ static void q4_expert_down_batch(int op, const uint8_t *w, size_t wlen,
     Q4BatchCtx b;
     memset(&b, 0, sizeof b);
     if (offs_len < 8u) return;
+    uint64_t d2[8];
+    const uint64_t *doffs = down_offs;
+    const uint8_t *use_w = w;
+    size_t use_wlen = wlen;
+    int eio_used = q4_eio_remap_down(down_offs, d2);
+    if (eio_used) {
+        doffs = d2; use_w = g_eio.buf; use_wlen = g_eio.buf_cap;
+    }
+    uint64_t tc0 = q4_now_ns();
     uint64_t rb = q4_op_rb(op, cols);
     uint64_t blocks = cols / 256u;
     b.n = 8;
@@ -484,17 +844,22 @@ static void q4_expert_down_batch(int op, const uint8_t *w, size_t wlen,
     }
     for (int k = 0; k < 8; ++k) {
         Q4Ctx *c = &b.c[k];
-        c->op = op; c->w = w; c->abs_off = down_offs[k]; c->rows = rows; c->cols = cols;
+        c->op = op; c->w = use_w; c->abs_off = doffs[k]; c->rows = rows; c->cols = cols;
         c->rb = rb;
         c->q8 = q8_all + (uint64_t)k * cols;
         c->qd = qd_all + (uint64_t)k * blocks;
         c->bs = bs_all + (uint64_t)k * blocks * 16u;
         c->q8sum = sums_all ? sums_all + (uint64_t)k * (cols / 256u) * 8u * 12u : NULL;
         c->y = down + (uint64_t)k * rows;
-        q4_expert_adjust(c, wlen, op);
+        q4_expert_adjust(c, use_wlen, op);
     }
     q4_parallel_rows(q4_batch_row, &b, (uint64_t)b.n * rows);
     free(sums_all);
+    if (eio_used) {
+        g_eio.compute_ns += q4_now_ns() - tc0;
+        g_eio.have_map = 0;
+        g_eio.async_mode = 0;
+    }
 }
 
 Q4_TARGET static inline uint16_t q4_ld16(const uint8_t *p) {
@@ -1467,9 +1832,12 @@ uint64_t q4_pool_calls(void) { return g_q4_matvec_calls; }
 extern uint64_t q4_kv_prof_bytes(void);
 extern void q4_kv_prof_reset_bytes(void);
 static uint64_t g_q4_prof_ns[Q4_PROF_SLOTS];
+void q4_eio_stats_reset(void);
+void q4_eio_stats_print(uint64_t tokens);
 void q4_prof_reset(void) {
     memset(g_q4_prof_ns, 0, sizeof g_q4_prof_ns);
     q4_kv_prof_reset_bytes();
+    q4_eio_stats_reset();
 }
 void q4_prof_add(uint64_t slot, uint64_t ns) {
     if (slot < Q4_PROF_SLOTS) g_q4_prof_ns[slot] += ns;
@@ -1523,6 +1891,7 @@ void q4_chunk_prof_print(uint64_t total_ns, uint64_t B) {
     fflush(stderr);
 }
 void q4_prof_report(uint64_t tokens) {
+    q4_eio_stats_print(tokens);
     const char *e = getenv("Q4_PROFILE");
     if (!e || !*e || *e == '0') return;
     static const char *names[Q4_PROF_SLOTS] = {

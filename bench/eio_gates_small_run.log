@@ -1,0 +1,8 @@
+off_31 rc=0 wall=11.8s chunks=[('31', '148.5033031716549')]
+coalesce_31 rc=0 wall=11.8s chunks=[('31', '148.5033031716549')]
+prefetch_31 rc=0 wall=11.9s chunks=[('31', '148.5033031716549')]
+both_31 rc=0 wall=11.8s chunks=[('31', '148.5033031716549')]
+off_255 rc=0 wall=42.4s chunks=[('255', '708.2320104637785')]
+coalesce_255 rc=0 wall=42.9s chunks=[('255', '708.2320104637785')]
+prefetch_255 rc=0 wall=44.0s chunks=[('255', '708.2320104637785')]
+both_255 rc=0 wall=49.1s chunks=[('255', '708.2320104637785')]

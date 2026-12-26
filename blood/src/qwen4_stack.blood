@@ -28,6 +28,8 @@ shareable extern service Q4Simd {
     fn q4_gpu_experts_iq1m_iq2xxs(w: [u8], gate_offs: [u64], up_offs: [u64], down_offs: [u64], gate_base: u64, gate_bytes: u64, up_base: u64, up_bytes: u64, down_base: u64, down_bytes: u64, q8: [i8], qd: [f32], bs: [i16], rows: u64, cols: u64, d_rows: u64, d_cols: u64, mut down: [f32]) = "q4_gpu_experts_iq1m_iq2xxs";
     fn q4_gpu_experts_iq2xxs_iq2xxs(w: [u8], gate_offs: [u64], up_offs: [u64], down_offs: [u64], gate_base: u64, gate_bytes: u64, up_base: u64, up_bytes: u64, down_base: u64, down_bytes: u64, q8: [i8], qd: [f32], bs: [i16], rows: u64, cols: u64, d_rows: u64, d_cols: u64, mut down: [f32]) = "q4_gpu_experts_iq2xxs_iq2xxs";
     fn q4_gpu_experts_iq2xxs_iq2xs(w: [u8], gate_offs: [u64], up_offs: [u64], down_offs: [u64], gate_base: u64, gate_bytes: u64, up_base: u64, up_bytes: u64, down_base: u64, down_bytes: u64, q8: [i8], qd: [f32], bs: [i16], rows: u64, cols: u64, d_rows: u64, d_cols: u64, mut down: [f32]) = "q4_gpu_experts_iq2xxs_iq2xs";
+    fn q4_expert_io_open(path: [u8]) = "q4_expert_io_open";
+    fn q4_expert_io_read_layer(w: [u8], gate_offs: [u64], up_offs: [u64], down_offs: [u64], gate_stride: u64, down_stride: u64) = "q4_expert_io_read_layer";
     fn q4_expert_cache_report() = "q4_expert_cache_report";
     fn q4_prof_reset() = "q4_prof_reset";
     fn q4_prof_add(slot: u64, ns: u64) = "q4_prof_add";
@@ -894,6 +896,8 @@ fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<
     let w_gate_exps: u64 = tensor_mt(m, all, "blk.$il.ffn_gate_exps.weight").0
     let w_up_exps: u64 = tensor_mt(m, all, "blk.$il.ffn_up_exps.weight").0
     let w_down_exps: u64 = tensor_mt(m, all, "blk.$il.ffn_down_exps.weight").0
+    let gstride: u64 = if il < 24u64 { 204800u64 } else if il < 32u64 { 229376u64 } else { 270336u64 }
+    let dstride: u64 = if il < 32u64 { 270336u64 } else { 303104u64 }
     let w_expert_up_bytes: u64 = if il < 24u64 { 52428800u64 } else if il < 32u64 { 58720256u64 } else { 69206016u64 }
     let w_expert_down_bytes: u64 = if il < 32u64 { 69206016u64 } else { 77594624u64 }
     let moe_out: [f32; 2048] = [0.0f32; 2048]
@@ -925,6 +929,35 @@ fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<
         } else {
             down_offs[k] = w_down_exps + e * 303104u64
         }
+    }
+    Q4Simd.q4_expert_io_read_layer(all, gate_offs, up_offs, down_offs, gstride, dstride)
+    let t_sh0: u64 = std.perf.now_ns()
+    let sg: [f32; 512] = [0.0f32; 512]
+    let su: [f32; 512] = [0.0f32; 512]
+    mv_q8k(m, all, "blk.$il.ffn_gate_shexp.weight", 512u64, 2048u64, q8_r, qd_r, bs_r, mut sg)
+    mv_q8k(m, all, "blk.$il.ffn_up_shexp.weight", 512u64, 2048u64, q8_r, qd_r, bs_r, mut su)
+    let shid: [f32; 512] = [0.0f32; 512]
+    for i in 0..512u64 { shid[i] = bl.qwen4kern.silu(sg[i]) * su[i] }
+    if do_dump {
+        dump_f32("$sdir/l${il}_ffn_gate.bin", sg, 512u64)
+        dump_f32("$sdir/l${il}_ffn_up.bin", su, 512u64)
+        dump_f32("$sdir/l${il}_ffn_swiglu.bin", shid, 512u64)
+    }
+    let qd_sh: [f32; 2] = [0.0f32; 2]
+    let q8_sh: [i8; 512] = [0i8; 512]
+    let bshs: [i16; 32] = [0i16; 32]
+    bl.qwen4kern.quant_q8_k(shid, 0u64, 512u64, mut qd_sh, mut q8_sh, mut bshs)
+    let ffn_shexp: [f32; 2048] = [0.0f32; 2048]
+    mv_q8k(m, all, "blk.$il.ffn_down_shexp.weight", 2048u64, 512u64, q8_sh, qd_sh, bshs, mut ffn_shexp)
+    let t_sh1: u64 = std.perf.now_ns()
+    ffn_mv_ns = t_sh1 - t_sh0
+    Q4Simd.q4_prof_add(9u64, ffn_mv_ns)
+    let w_sginp: u64 = tensor_mt(m, all, "blk.$il.ffn_gate_inp_shexp.weight").0
+    let sgate: f32 = bl.qwen4kern.dot_row_f32(all, w_sginp, 2048u64, xv, 0u64)
+    let ssig: f32 = bl.qwen4kern.sigmoid(sgate)
+    let shexp_gated: [f32; 2048] = [0.0f32; 2048]
+    for i in 0..2048u64 {
+        shexp_gated[i] = ffn_shexp[i] * ssig
     }
     let t_gu0: u64 = std.perf.now_ns()
     if gpu_experts_on() {
@@ -993,33 +1026,7 @@ fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<
         dump_f32("$sdir/l${il}_moe_weighted.bin", moe_weighted_all, 16384u64)
         dump_f32("$sdir/l${il}_moe_out.bin", moe_out, 2048u64)
     }
-    let t_sh0: u64 = std.perf.now_ns()
-    let sg: [f32; 512] = [0.0f32; 512]
-    let su: [f32; 512] = [0.0f32; 512]
-    mv_q8k(m, all, "blk.$il.ffn_gate_shexp.weight", 512u64, 2048u64, q8_r, qd_r, bs_r, mut sg)
-    mv_q8k(m, all, "blk.$il.ffn_up_shexp.weight", 512u64, 2048u64, q8_r, qd_r, bs_r, mut su)
-    let shid: [f32; 512] = [0.0f32; 512]
-    for i in 0..512u64 { shid[i] = bl.qwen4kern.silu(sg[i]) * su[i] }
-    if do_dump {
-        dump_f32("$sdir/l${il}_ffn_gate.bin", sg, 512u64)
-        dump_f32("$sdir/l${il}_ffn_up.bin", su, 512u64)
-        dump_f32("$sdir/l${il}_ffn_swiglu.bin", shid, 512u64)
-    }
-    let qd_sh: [f32; 2] = [0.0f32; 2]
-    let q8_sh: [i8; 512] = [0i8; 512]
-    let bshs: [i16; 32] = [0i16; 32]
-    bl.qwen4kern.quant_q8_k(shid, 0u64, 512u64, mut qd_sh, mut q8_sh, mut bshs)
-    let ffn_shexp: [f32; 2048] = [0.0f32; 2048]
-    mv_q8k(m, all, "blk.$il.ffn_down_shexp.weight", 2048u64, 512u64, q8_sh, qd_sh, bshs, mut ffn_shexp)
-    let t_sh1: u64 = std.perf.now_ns()
-    ffn_mv_ns = t_sh1 - t_sh0
-    Q4Simd.q4_prof_add(9u64, ffn_mv_ns)
-    let w_sginp: u64 = tensor_mt(m, all, "blk.$il.ffn_gate_inp_shexp.weight").0
-    let sgate: f32 = bl.qwen4kern.dot_row_f32(all, w_sginp, 2048u64, xv, 0u64)
-    let ssig: f32 = bl.qwen4kern.sigmoid(sgate)
-    let shexp_gated: [f32; 2048] = [0.0f32; 2048]
     for i in 0..2048u64 {
-        shexp_gated[i] = ffn_shexp[i] * ssig
         ffn_out[i] = moe_out[i] + shexp_gated[i]
     }
     let t_ffn1: u64 = std.perf.now_ns()
@@ -2585,6 +2592,9 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         .None => { std.sys.Stdio.eprintln("qwen4_stack: token_embd.weight not found"); return 1u8 },
     }
     let row_bytes: u64 = bl.model.row_bytes(bl.model.tensor_type(m, ti), bl.model.tensor_cols(m, ti))
+    let pbytes: Vec<u8> = Vec.with_capacity<u8>(args[0].len)
+    for i in 0..args[0].len { pbytes.push(args[0].byte(i)) }
+    Q4Simd.q4_expert_io_open(pbytes.view_of())
     let t: bl.qwen4read.Tok = bl.qwen4read.build_tok(all, m)
     let prompt: str = if mode == "LONG" { LONG_PROMPT } else { SHORT_PROMPT }
     let ids64: Vec<u64> = if mode == "SERVE" {

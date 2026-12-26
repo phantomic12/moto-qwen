@@ -191,3 +191,118 @@ cache test showed 1 GiB less free RAM raised expert time from 278 to
    time drops with no new OOM/eviction pressure.
 4. Gate: all replies and gates bit-identical; cache must not change
    arithmetic or output.
+
+## 5. Decode expert read path and the coalesce/prefetch experiment (2026-12-26)
+
+### How experts are read today (default, flags off)
+
+- The main weights are a read-only mmap of shard1: `std.sys.Fs.mmap_ro_os` in
+  `blood/src/qwen4_stack.blood:2552` (shard2 at `:2564` is only the PLE table).
+  Decode expert math uses direct pointer loads `w + abs_off`; there is no
+  `pread`/`read` syscall, no `posix_fadvise`, no explicit `readahead`, and no
+  explicit I/O thread for experts.
+- In `run_ffn` (`qwen4_stack.blood:844`) the router selects top-8 expert ids
+  (`:865-880`), builds 24 file offsets (`:899-921`), then calls
+  `q4_expert_gate_up_iq1s/iq1m/iq2xxs_q8` (`:976-984`) and
+  `q4_expert_down_iq2xxs/iq2xs_q8` (`:1006-1010`). Those C batch functions
+  (`qwen4_simd.c:778` gate/up, `:819` down) distribute rows over the persistent
+  row pool (`q4_parallel_rows`, `:216`, 4 threads at `Q4_THREADS=4`).
+- Calls are therefore lazy mmap page faults taken inside the 4 compute threads,
+  interleaved with math. Per layer there are **24 scattered spans**: 8 gate +
+  8 up + 8 down, each **204.8 KiB** (layers 0-23 gate/up), **229.4 KiB**
+  (24-31 gate/up), **270.3 KiB** (32-39 gate/up) or **270.3/303.1 KiB**
+  (down 0-31/32-39); 960 spans and 231,211,008 B per token. The old
+  `Q4_EXPERT_CACHE` is default off (`cap=0`) and copies from mmap, not file I/O.
+- Layout: gate and up tensors of a layer are adjacent in the file (layer 0:
+  gate 359,859,296, up 412,288,096, gap = 52,428,800 = 256 x 204,800), but
+  the down tensor is in a separate file region (layer 0 down at 4,923,262,048).
+  A selected expert block is contiguous; non-selected experts sit between most
+  selected blocks. Sorting selected ids can only merge **adjacent ids**.
+
+### Measured read layer: storage wait vs math
+
+Instrumentation in `qwen4_simd.c` (`Q4_EXPERT_READ_PROFILE=1`) forces explicit
+synchronous single-span `pread` into one staging buffer, times each read and
+each expert batch, and prints per-token totals from `q4_eio_stats_print`. On an
+8-token `Q4_THREADS=4` decode measurement the explicit reads and compute summed
+to **274.4 ms/token** (wait **151.7 ms**, compute **122.6 ms**), within 0.5% of
+the default mmap expert time **272.9 ms/token** in the same run pair. Against the
+recorded **466.8 ms/token** session decode that is **about 152 ms/token (32.5%)
+storage wait**, **about 122 ms/token (26.3%) expert math**, and the remaining
+**about 193 ms/token (41%)** in dense/attention/sampling work outside the
+expert matvecs.
+
+### Coalesce flag (`Q4_EXPERT_COALESCE=1`, default off)
+
+`q4_expert_io_read_layer` builds the 24 spans, sorts by file offset, merges only
+spans that are exactly contiguous, and reads them with 4 reader threads into a
+~6.75 MiB buffer; gate/up/down offsets are remapped to that buffer.
+
+From the 40-layer routing dump (40,960 layer-token samples): **only 5.26%** of
+layer bytes fall in merged requests; reads/layer-token drop from 24 to
+**23.359** on average (**-2.67%**), average request size rises from 235.2 to
+241.65 KiB, and the largest read in a layer averages 324.9 KiB (median 264 KiB,
+max 1,056 KiB; at most 19.9% of a layer's bytes). **80.35%** of layer-tokens
+have no merge at all. A whole layer (5.44-6.75 MB) cannot be one read without
+reading the 50-77 MB of unselected experts between selected blocks.
+
+### Prefetch flag (`Q4_EXPERT_PREFETCH=1`, default off)
+
+A layer's routing is known only after that layer's router matvec; layer k+1's
+router input depends on layer k's FFN output and layer k+1 attention/HC, so
+layer k+1's exact selected experts do not exist yet while layer k computes.
+Dump40 confirms prediction is weak: previous-token same-layer top-8 overlap is
+**40.98%** (10.6-61.1% per layer), and consecutive layers in the same token
+overlap only **3.04%**. Prefetching guessed next-layer experts would therefore
+add more read bytes than it saves.
+
+The implemented prefetch therefore overlaps the earliest reads that are known:
+a 4-thread queue (depth 4) enqueues all 24 spans as soon as layer k routes;
+Blood computes the shared expert first (moved before expert matvecs in
+`run_ffn`), gate/up waits only for its 16 spans while down spans continue
+loading, then gate/up math overlaps the down read; down waits before down math.
+No exact layer k+1 prefetch is possible without speculative routing.
+
+### Real 8-turn sessions, `Q4_THREADS=4`, fresh KV per run, cooled protocol
+
+Command per arm: `LLAMA_CTX=16384 Q4_KV=q8_0 Q4_ACCEL=off Q4_THREADS=4
+Q4_PREFILL_BATCH=1024`, fresh `Q4_KV_DIR`, `bench/agent_http.py --turns 8
+--max-tokens 24`; phone cooled before each arm (start CPU temp 36.0-41.6 C).
+Logs/CSVs: `bench/agent_128k_batched_t4_eio_*.{csv,json,log}` and
+`bench/eio_*_server.log`.
+
+| arm | start C | prefill s | decode s | total s | decode ms/tok | tok/s | total vs 242.09 s | decode vs 89.63 s | wait ms/tok (mean/median) | compute ms/tok (mean/median) | expert wall ms/tok (mean/median) | reads/tok |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| off (mmap) | 36.0 | 121.96 | 79.86 | 204.13 | 415.9 | 2.404 | -37.96 s | -9.77 s | ~151.7* | ~122.6* | ~272.9* | 960 |
+| coalesce | 39.2 | 126.62 | 111.68 | 241.15 | 581.7 | 1.719 | -0.94 s | +22.05 s | 163.2 / 143.8 | 121.7 / 105.7 | 284.9 / 244.8 | 933-934 |
+| prefetch | 41.6 | 136.96 | 86.58 | 226.45 | 450.9 | 2.218 | -15.64 s | -3.05 s | 78.0 / 78.3 | 97.2 / 96.2 | 175.2 / 174.5 | 960 |
+| both | 41.6 | 136.36 | 79.22 | 218.61 | 412.6 | 2.424 | -23.48 s | -10.41 s | 63.2 / 58.9 | 86.5 / 83.9 | 149.7 / 142.2 | 933-934 |
+
+`*` default mmap arm has no `decode_expert_io` line; the wait/compute numbers are
+the separate profile-mode measurement above. `expert wall = wait + compute` in
+the instrumented arms; `io_ms` in the raw logs is summed per-span worker time
+(parallel workers can exceed wall) and is not a bandwidth figure. Session
+thermal drift is visible: prefill rose from 121.96 s (36 C start) to 136-137 s
+(41.6 C start), so absolute totals are noisy across arms. Within the same
+protocol, coalesce and prefetch alone are slower than off; both is essentially
+tied on decode (79.22 vs 79.86 s, -0.64 s) and worse on session total because
+of the hotter start/prefill, not proven as a speedup. The flags therefore stay
+**default off**.
+
+### Gates and logits
+
+- B=31 PASS all arms: `count=31 sum_nll=148.5033031716549` (off, coalesce,
+  prefetch, both).
+- B=255 PASS all arms: `count=255 sum_nll=708.2320104637785` (off, coalesce,
+  prefetch, both).
+- Full 1,024-token PPL PASS off and both: `count=1024
+  sum_nll=2276.7647116676585 nll_per_token=2.2234030387379478
+  ppl=9.23871714356183`.
+- Decode 8-token logits sha256 identical for off, coalesce, prefetch, both:
+  `59c0bdb36046c1ae1ca7f10780cf1040cc7701852087a76fb17c532c4e28d1d3`.
+- Serve prefill logits sha256 for `What is 2+2?` (993,280 B):
+  `f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c`,
+  identical for off and both (`bench/eio_serve_logits.log`).
+- The off session row above was taken before the arithmetic-identical
+  shared-expert-before-experts reorder used by prefetch; the reorder does not
+  change any gated output or logits.
