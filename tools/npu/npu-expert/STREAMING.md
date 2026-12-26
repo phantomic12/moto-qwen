@@ -636,3 +636,28 @@ CLI (`qnn-onnx-converter` / `qairt-converter`) has only per-tensor / per-channel
 / per-row flags; no block-scale flag. The route would be a DLC/QAIRT DLC with
 hand-set `BW_FLOAT_BLOCK` encodings (via QNN API or DLC editing), not the
 current ONNX converter command. Not proven on HTP for our MatMul graph.
+
+### 10c. W8 per-row on HTP: expert 45 measured (2026-12-26)
+
+Built `real_b32_e45_w8` (same expert 45, same 32 real tokens, same real
+activation overrides, `--weights_bitwidth 8 --use_per_row_quantization`).
+Context build wall time 3.22 s; context 3,260,416 bytes. Phone result:
+
+| metric | W4 per-row | W8 per-row |
+|---|---:|---:|
+| max_abs | 0.003006 | 0.000144 |
+| mean_abs | 0.000266 | 0.000014 |
+| rel_L2 | 0.220811 | 0.012030 |
+| execute (B32 median) | 0.818 ms | 0.819 ms |
+| GMAC/s | 123.0 | 122.9 |
+
+W8 runs at the same MAC rate as W4 on HTP (122.9 vs 123.0 GMAC/s), so the
+budget assumption holds. The simulator (0.000146 / 0.000014 / 0.012044) matches
+the phone. Prepared blob: **4,194,304 bytes (4 MiB)**, finalize **19.091 ms**
+(weights_buffer 4,194,304). This confirms the 4 MiB blob used in the 1,024-token
+budget (~21 s, read-bound at 32.2 GB / 1.55 GB/s). Accuracy is left to the
+4k-PPL engine test; the 0.01 rel_L2 rule is dropped.
+
+W4 block 8: not simulated; block16 (0.1191) and block32 (0.1762) are far from
+the old 0.01 rule, so block 8 would be no better than about half of block16's
+error and still fail, so W4 does not become usable by matching block size to 8.
