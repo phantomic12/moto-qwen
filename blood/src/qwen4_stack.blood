@@ -85,6 +85,10 @@ shareable extern service Q4Simd {
     fn q4_gpu_prof_bytes() -> u64 = "q4_gpu_prof_bytes";
     fn q4_kv_prof_bytes() -> u64 = "q4_kv_prof_bytes";
     fn q4_moe_pref_stats_print() = "q4_moe_pref_stats_print";
+    fn q4_chunk_prof_reset() = "q4_chunk_prof_reset";
+    fn q4_chunk_prof_add(slot: u64, ns: u64) = "q4_chunk_prof_add";
+    fn q4_chunk_prof_enabled() -> u64 = "q4_chunk_prof_enabled";
+    fn q4_chunk_prof_print(total_ns: u64, B: u64) = "q4_chunk_prof_print";
     fn q4_prefill_ppl_score(B: u64, x: [f32], w: [u8], abs_off: u64, rows: u64, cols: u64, ty: u32, targets: [u32]) -> f64 = "q4_prefill_ppl_score";
     fn q4_gpu_cache_entries() -> u64 = "q4_gpu_cache_entries";
     fn q4_gpu_cache_bytes() -> u64 = "q4_gpu_cache_bytes";
@@ -1051,7 +1055,7 @@ fn max_diff_file(path: str, a: [f32], n: u64) -> f32 needs { std.sys.Fs } {
     mx
 }
 
-fn prefill_hc_mix(m: bl.model.Model, all: [u8], il: u64, is_ffn: bool, hc_batch: [f32], B: u64, mut mixed_batch: Vec<f32>, mut inject_batch: Vec<f32>) needs { Q4Simd } {
+fn prefill_hc_mix(m: bl.model.Model, all: [u8], il: u64, is_ffn: bool, hc_batch: [f32], B: u64, mut mixed_batch: Vec<f32>, mut inject_batch: Vec<f32>, cp: bool) needs { Q4Simd } {
     let stag: str = if is_ffn { "ffn" } else { "attn" }
     let wname: str = if is_ffn { "blk.$il.hc_ffn_norm.weight" } else { "blk.$il.hc_attn_norm.weight" }
     let dname: str = if is_ffn { "blk.$il.hc_ffn_down_inject.weight" } else { "blk.$il.hc_attn_down_inject.weight" }
@@ -1059,11 +1063,15 @@ fn prefill_hc_mix(m: bl.model.Model, all: [u8], il: u64, is_ffn: bool, hc_batch:
     let (wn, _twn) = tensor_mt(m, all, wname)
     let norm_batch: Vec<f32> = Vec.filled<f32>(B * 8192u64, 0.0f32)
     let hcnorm_batch: Vec<f32> = Vec.filled<f32>(B * 8192u64, 0.0f32)
+    let tcn0: u64 = if cp { std.perf.now_ns() } else { 0u64 }
     Q4Simd.q4_prefill_hc_norm(B, hc_batch, all, wn, mut norm_batch, mut hcnorm_batch)
+    if cp { Q4Simd.q4_chunk_prof_add(18u64, std.perf.now_ns() - tcn0) }
     let (doff, dty) = tensor_mt(m, all, dname)
     let hnb: [f32] = hcnorm_batch.view_of()
     let lo_all: Vec<f32> = Vec.filled<f32>(B * 260u64, 0.0f32)
+    let tcp0: u64 = if cp { std.perf.now_ns() } else { 0u64 }
     Q4Simd.q4_gpu_gemm_f32(all, doff, 260u64, 8192u64, dty, hnb, B, mut lo_all)
+    if cp { Q4Simd.q4_chunk_prof_add(19u64, std.perf.now_ns() - tcp0) }
     let lo: [f32] = lo_all.view_of()
     let lo_batch: Vec<f32> = Vec.with_capacity<f32>(B * 256u64)
     for i in 0..B * 256u64 { lo_batch.push(0.0f32) }
@@ -1071,12 +1079,14 @@ fn prefill_hc_mix(m: bl.model.Model, all: [u8], il: u64, is_ffn: bool, hc_batch:
     let (uoff, uty) = tensor_mt(m, all, uname)
     let lob: [f32] = lo_batch.view_of()
     let gate_all: Vec<f32> = Vec.filled<f32>(B * 8192u64, 0.0f32)
+    let tcp1: u64 = if cp { std.perf.now_ns() } else { 0u64 }
     Q4Simd.q4_gpu_gemm_f32(all, uoff, 8192u64, 256u64, uty, lob, B, mut gate_all)
+    if cp { Q4Simd.q4_chunk_prof_add(19u64, std.perf.now_ns() - tcp1) }
     let ga: [f32] = gate_all.view_of()
     Q4Simd.q4_prefill_hc_gate(B, hnb, ga, mut mixed_batch)
 }
 
-fn prefill_ple_batch(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ids: [u64], start: u64, B: u64, mut ple_hist: Vec<f32>, mut hc_batch: Vec<f32>) needs { Q4Simd } {
+fn prefill_ple_batch(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ids: [u64], start: u64, B: u64, mut ple_hist: Vec<f32>, mut hc_batch: Vec<f32>, cp: bool) needs { Q4Simd } {
     let eos: u64 = 248044u64
     let ple_ml0: u64 = 23703573157769u64
     let ple_ml1: u64 = 20109073645365u64
@@ -1102,9 +1112,11 @@ fn prefill_ple_batch(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, id
     let w_ple_val: u64 = tensor_mt(m, all, "blk.1.ple_value.weight").0
     let ple_key_all: Vec<f32> = Vec.filled<f32>(B * 8192u64, 0.0f32)
     let ple_val_all: Vec<f32> = Vec.filled<f32>(B * 2048u64, 0.0f32)
+    let tpp0: u64 = if cp { std.perf.now_ns() } else { 0u64 }
     Q4Simd.q4_gpu_gemm_async(all, w_ple_key, 8192u64, 2048u64, bl.model.T_BF16, embv, B, mut ple_key_all)
     Q4Simd.q4_gpu_gemm_async(all, w_ple_val, 2048u64, 2048u64, bl.model.T_BF16, embv, B, mut ple_val_all)
     Q4Simd.q4_gpu_pipe_sync()
+    if cp { Q4Simd.q4_chunk_prof_add(20u64, std.perf.now_ns() - tpp0) }
     let pka: [f32] = ple_key_all.view_of()
     let pva: [f32] = ple_val_all.view_of()
     let w_nk: u64 = tensor_mt(m, all, "blk.1.ple_norm_key.weight").0
@@ -1168,16 +1180,18 @@ fn prefill_ple_batch(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, id
     }
 }
 
-fn prefill_attn_recr(m: bl.model.Model, all: [u8], il: u64, slot: u64, hc_batch: [f32], B: u64, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut lin_batch: Vec<f32>) needs { Q4Simd } {
+fn prefill_attn_recr(m: bl.model.Model, all: [u8], il: u64, slot: u64, hc_batch: [f32], B: u64, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut lin_batch: Vec<f32>, cp: bool) needs { Q4Simd } {
     let w_qkvz: str = "blk.$il.attn_qkv_gate.weight"
     let w_ba: str = "blk.$il.ssm_beta_alpha.weight"
     let (qoff, qty) = tensor_mt(m, all, w_qkvz)
+    let tq0: u64 = if cp { std.perf.now_ns() } else { 0u64 }
     let qkvz_all: Vec<f32> = Vec.filled<f32>(B * 12288u64, 0.0f32)
     Q4Simd.q4_gpu_gemm_async(all, qoff, 12288u64, 2048u64, qty, hc_batch, B, mut qkvz_all)
     let (boff, bty) = tensor_mt(m, all, w_ba)
     let ba_all: Vec<f32> = Vec.filled<f32>(B * 64u64, 0.0f32)
     Q4Simd.q4_gpu_gemm_async(all, boff, 64u64, 2048u64, bty, hc_batch, B, mut ba_all)
     Q4Simd.q4_gpu_pipe_sync()
+    if cp { Q4Simd.q4_chunk_prof_add(0u64, std.perf.now_ns() - tq0) }
     let qa: [f32] = qkvz_all.view_of()
     let baa: [f32] = ba_all.view_of()
     let dt_w: u64 = tensor_mt(m, all, "blk.$il.ssm_dt.bias").0
@@ -1185,16 +1199,21 @@ fn prefill_attn_recr(m: bl.model.Model, all: [u8], il: u64, slot: u64, hc_batch:
     let w_conv: u64 = tensor_mt(m, all, "blk.$il.ssm_conv1d.weight").0
     let ssm_norm_w: u64 = tensor_mt(m, all, "blk.$il.ssm_norm.weight").0
     let final_all: Vec<f32> = Vec.filled<f32>(B * 4096u64, 0.0f32)
+    let tcore0: u64 = if cp { std.perf.now_ns() } else { 0u64 }
     Q4Simd.q4_prefill_recr_layer(B, slot, qa, baa, all, dt_w, a_w, w_conv, ssm_norm_w, mut states, mut conv_hist, mut final_all)
+    if cp { Q4Simd.q4_chunk_prof_add(1u64, std.perf.now_ns() - tcore0) }
     let fa: [f32] = final_all.view_of()
     let (soff, sty) = tensor_mt(m, all, "blk.$il.ssm_out.weight")
+    let tout0: u64 = if cp { std.perf.now_ns() } else { 0u64 }
     Q4Simd.q4_gpu_gemm_f32(all, soff, 2048u64, 4096u64, sty, fa, B, mut lin_batch)
+    if cp { Q4Simd.q4_chunk_prof_add(3u64, std.perf.now_ns() - tout0) }
 }
 
-fn prefill_attn_full(m: bl.model.Model, all: [u8], il: u64, slot: u64, start: u64, hc_batch: [f32], B: u64, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut lin_batch: Vec<f32>) needs { std.sys.Env, Q4Simd } {
+fn prefill_attn_full(m: bl.model.Model, all: [u8], il: u64, slot: u64, start: u64, hc_batch: [f32], B: u64, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut lin_batch: Vec<f32>, cp: bool) needs { std.sys.Env, Q4Simd } {
     let (qoff, qty) = tensor_mt(m, all, "blk.$il.attn_q.weight")
     let (koff, kty) = tensor_mt(m, all, "blk.$il.attn_k.weight")
     let (voff, vty) = tensor_mt(m, all, "blk.$il.attn_v.weight")
+    let tq0: u64 = if cp { std.perf.now_ns() } else { 0u64 }
     let qraw_all: Vec<f32> = Vec.filled<f32>(B * 8192u64, 0.0f32)
     let kraw_all: Vec<f32> = Vec.filled<f32>(B * 512u64, 0.0f32)
     let vraw_all: Vec<f32> = Vec.filled<f32>(B * 512u64, 0.0f32)
@@ -1202,6 +1221,7 @@ fn prefill_attn_full(m: bl.model.Model, all: [u8], il: u64, slot: u64, start: u6
     Q4Simd.q4_gpu_gemm_async(all, koff, 512u64, 2048u64, kty, hc_batch, B, mut kraw_all)
     Q4Simd.q4_gpu_gemm_async(all, voff, 512u64, 2048u64, vty, hc_batch, B, mut vraw_all)
     Q4Simd.q4_gpu_pipe_sync()
+    if cp { Q4Simd.q4_chunk_prof_add(0u64, std.perf.now_ns() - tq0) }
     let qra: [f32] = qraw_all.view_of()
     let kra: [f32] = kraw_all.view_of()
     let vra: [f32] = vraw_all.view_of()
@@ -1211,6 +1231,8 @@ fn prefill_attn_full(m: bl.model.Model, all: [u8], il: u64, slot: u64, start: u6
     let qn_all_vec: Vec<f32> = Vec.filled<f32>(B * 4096u64, 0.0f32)
     let gate_all_vec: Vec<f32> = Vec.filled<f32>(B * 4096u64, 0.0f32)
     let q4kv_early: bool = q4_kv_env_on()
+    let tloop0: u64 = if cp { std.perf.now_ns() } else { 0u64 }
+    let kvw_ns: u64 = 0u64
     for t in 0..B {
         let pos: u64 = start + t
         let qbase: u64 = t * 8192u64
@@ -1247,6 +1269,7 @@ fn prefill_attn_full(m: bl.model.Model, all: [u8], il: u64, slot: u64, start: u6
             rope_head(mut kn, h * 256u64, pos)
         }
         let q4kv: bool = q4_kv_env_on()
+        let tkv0: u64 = if cp { std.perf.now_ns() } else { 0u64 }
         if q4kv {
             for kvh in 0..2u64 {
                 Q4Simd.q4_kv_cache_store(0u64, slot, kvh, pos, kn, kvh * 256u64, 256u64)
@@ -1259,6 +1282,10 @@ fn prefill_attn_full(m: bl.model.Model, all: [u8], il: u64, slot: u64, start: u6
                     kv_v[kv_idx(slot, kvh, d, pos)] = vra[vbase + kvh * 256u64 + d]
                 }
             }
+        }
+        if cp {
+            let tkv1: u64 = std.perf.now_ns()
+            kvw_ns += tkv1 - tkv0
         }
         let gated: [f32; 4096] = [0.0f32; 4096]
         if q4kv {
@@ -1295,17 +1322,29 @@ fn prefill_attn_full(m: bl.model.Model, all: [u8], il: u64, slot: u64, start: u6
         }
         if !q4kv { for i in 0..4096u64 { gated_all[t * 4096u64 + i] = gated[i] } }
     }
+    if cp {
+        let tloop1: u64 = std.perf.now_ns()
+        let lt: u64 = tloop1 - tloop0
+        let prep: u64 = if lt > kvw_ns { lt - kvw_ns } else { 0u64 }
+        Q4Simd.q4_chunk_prof_add(11u64, prep)
+        Q4Simd.q4_chunk_prof_add(4u64, kvw_ns)
+    }
     if q4kv_early {
         let qna: [f32] = qn_all_vec.view_of()
         let gna: [f32] = gate_all_vec.view_of()
+        let tsc0: u64 = if cp { std.perf.now_ns() } else { 0u64 }
         Q4Simd.q4_kv_prefill_attn_all(slot, start, B, qna, gna, mut gated_all)
+        if cp { Q4Simd.q4_chunk_prof_add(2u64, std.perf.now_ns() - tsc0) }
     }
     let ga: [f32] = gated_all.view_of()
     let (ooff, oty) = tensor_mt(m, all, "blk.$il.attn_output.weight")
+    let tout0: u64 = if cp { std.perf.now_ns() } else { 0u64 }
     Q4Simd.q4_gpu_gemm_f32(all, ooff, 2048u64, 4096u64, oty, ga, B, mut lin_batch)
+    if cp { Q4Simd.q4_chunk_prof_add(3u64, std.perf.now_ns() - tout0) }
 }
 
-fn prefill_ffn(m: bl.model.Model, all: [u8], il: u64, mixed_batch: [f32], B: u64, mut ffn_all: Vec<f32>) needs { Q4Simd } {
+fn prefill_ffn(m: bl.model.Model, all: [u8], il: u64, mixed_batch: [f32], B: u64, mut ffn_all: Vec<f32>, cp: bool) needs { Q4Simd } {
+    let tsh0: u64 = if cp { std.perf.now_ns() } else { 0u64 }
     let (goff, gty) = tensor_mt(m, all, "blk.$il.ffn_gate_shexp.weight")
     let (uoff, uty) = tensor_mt(m, all, "blk.$il.ffn_up_shexp.weight")
     let sg_all: Vec<f32> = Vec.filled<f32>(B * 512u64, 0.0f32)
@@ -1325,6 +1364,7 @@ fn prefill_ffn(m: bl.model.Model, all: [u8], il: u64, mixed_batch: [f32], B: u64
     let sha: [f32] = shid_all.view_of()
     let shexp_all: Vec<f32> = Vec.filled<f32>(B * 2048u64, 0.0f32)
     Q4Simd.q4_gpu_gemm_f32(all, doff, 2048u64, 512u64, dty, sha, B, mut shexp_all)
+    if cp { Q4Simd.q4_chunk_prof_add(5u64, std.perf.now_ns() - tsh0) }
     let shx: [f32] = shexp_all.view_of()
     let w_ginp: u64 = tensor_mt(m, all, "blk.$il.ffn_gate_inp.weight").0
     let w_sginp: u64 = tensor_mt(m, all, "blk.$il.ffn_gate_inp_shexp.weight").0
@@ -1351,7 +1391,9 @@ fn prefill_batch_env() -> u64 needs { std.sys.Env } {
 
 fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, row_bytes: u64, ids: [u64], start: u64, B: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut logits: Vec<f32>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, Q4Simd } {
     let prof: bool = match std.sys.Env.var("Q4_PROFILE") { .Some(v) => v == "1", .None => false }
+    let cp: bool = match std.sys.Env.var("Q4_CHUNK_PROFILE") { .Some(v) => v == "1", .None => false }
     let t_emb0: u64 = std.perf.now_ns()
+    if cp { Q4Simd.q4_chunk_prof_reset() }
     Q4Simd.q4_moe_pref_stats_reset()
     Q4Simd.q4_pref_prof_reset()
     if prof { Q4Simd.q4_gpu_shape_prof_reset() }
@@ -1374,6 +1416,7 @@ fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u6
         }
     }
     let t_emb1: u64 = std.perf.now_ns()
+    if cp { Q4Simd.q4_chunk_prof_add(12u64, t_emb1 - t_emb0) }
     let t_ple_ns: u64 = 0u64
     let t_hc_ns: u64 = 0u64
     let t_ar_ns: u64 = 0u64
@@ -1382,8 +1425,10 @@ fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u6
     for il in 0..40u64 {
         if il == 1u64 {
             let tp0: u64 = std.perf.now_ns()
-            prefill_ple_batch(m, all, all2, ple_base, ids, start, B, mut ple_hist, mut hc_batch)
-            t_ple_ns += std.perf.now_ns() - tp0
+            prefill_ple_batch(m, all, all2, ple_base, ids, start, B, mut ple_hist, mut hc_batch, cp)
+            let tp1: u64 = std.perf.now_ns()
+            t_ple_ns += tp1 - tp0
+            if cp { Q4Simd.q4_chunk_prof_add(10u64, tp1 - tp0) }
         }
         let th0: u64 = std.perf.now_ns()
         let attn_mixed: Vec<f32> = Vec.filled<f32>(B * 2048u64, 0.0f32)
@@ -1391,7 +1436,9 @@ fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u6
         let hcb: [f32] = hc_batch.view_of()
         let hgm0: u64 = Q4Simd.q4_gpu_prof_ns()
         let hgb0: u64 = Q4Simd.q4_gpu_prof_bytes()
-        prefill_hc_mix(m, all, il, false, hcb, B, mut attn_mixed, mut inject_a)
+        let thcm0: u64 = if cp { std.perf.now_ns() } else { 0u64 }
+        prefill_hc_mix(m, all, il, false, hcb, B, mut attn_mixed, mut inject_a, cp)
+        if cp { Q4Simd.q4_chunk_prof_add(8u64, std.perf.now_ns() - thcm0) }
         hc_gpu_ns += Q4Simd.q4_gpu_prof_ns() - hgm0
         hc_gpu_b += Q4Simd.q4_gpu_prof_bytes() - hgb0
         t_hc_ns += std.perf.now_ns() - th0
@@ -1401,7 +1448,7 @@ fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u6
             let ta0: u64 = std.perf.now_ns()
             let fgm0: u64 = Q4Simd.q4_gpu_prof_ns()
             let fgb0: u64 = Q4Simd.q4_gpu_prof_bytes()
-            prefill_attn_full(m, all, il, il / 4u64, start, am, B, mut kv_k, mut kv_v, mut lin_batch)
+            prefill_attn_full(m, all, il, il / 4u64, start, am, B, mut kv_k, mut kv_v, mut lin_batch, cp)
             full_gpu_ns += Q4Simd.q4_gpu_prof_ns() - fgm0
             full_gpu_b += Q4Simd.q4_gpu_prof_bytes() - fgb0
             t_af_ns += std.perf.now_ns() - ta0
@@ -1413,7 +1460,7 @@ fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u6
             let rsn0: u64 = Q4Simd.q4_pool_spin_ns()
             let rbr0: u64 = Q4Simd.q4_pool_barriers()
             let slot: u64 = il - il / 4u64
-            prefill_attn_recr(m, all, il, slot, am, B, mut states, mut conv_hist, mut lin_batch)
+            prefill_attn_recr(m, all, il, slot, am, B, mut states, mut conv_hist, mut lin_batch, cp)
             recr_gpu_ns += Q4Simd.q4_gpu_prof_ns() - rgm0
             recr_gpu_b += Q4Simd.q4_gpu_prof_bytes() - rgb0
             recr_pool_ns += Q4Simd.q4_pool_ns() - rpn0
@@ -1424,25 +1471,31 @@ fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u6
         let th1: u64 = std.perf.now_ns()
         let ia: [f32] = inject_a.view_of()
         let lb: [f32] = lin_batch.view_of()
+        let tcmb0: u64 = if cp { std.perf.now_ns() } else { 0u64 }
         Q4Simd.q4_prefill_hc_combine(B, mut hc_batch, lb, ia)
+        if cp { Q4Simd.q4_chunk_prof_add(9u64, std.perf.now_ns() - tcmb0) }
         let ffn_mixed: Vec<f32> = Vec.filled<f32>(B * 2048u64, 0.0f32)
         let inject_f: Vec<f32> = Vec.filled<f32>(B * 4u64, 0.0f32)
         let hcb2: [f32] = hc_batch.view_of()
         let hgm1: u64 = Q4Simd.q4_gpu_prof_ns()
         let hgb1: u64 = Q4Simd.q4_gpu_prof_bytes()
-        prefill_hc_mix(m, all, il, true, hcb2, B, mut ffn_mixed, mut inject_f)
+        let thcm1: u64 = if cp { std.perf.now_ns() } else { 0u64 }
+        prefill_hc_mix(m, all, il, true, hcb2, B, mut ffn_mixed, mut inject_f, cp)
+        if cp { Q4Simd.q4_chunk_prof_add(8u64, std.perf.now_ns() - thcm1) }
         hc_gpu_ns += Q4Simd.q4_gpu_prof_ns() - hgm1
         hc_gpu_b += Q4Simd.q4_gpu_prof_bytes() - hgb1
         t_hc_ns += std.perf.now_ns() - th1
         let ffn_batch: Vec<f32> = Vec.filled<f32>(B * 2048u64, 0.0f32)
         let fm: [f32] = ffn_mixed.view_of()
         let tf0: u64 = std.perf.now_ns()
-        prefill_ffn(m, all, il, fm, B, mut ffn_batch)
+        prefill_ffn(m, all, il, fm, B, mut ffn_batch, cp)
         t_ffn_ns += std.perf.now_ns() - tf0
         let th2: u64 = std.perf.now_ns()
         let ifa: [f32] = inject_f.view_of()
         let fb: [f32] = ffn_batch.view_of()
+        let tcmb1: u64 = if cp { std.perf.now_ns() } else { 0u64 }
         Q4Simd.q4_prefill_hc_combine(B, mut hc_batch, fb, ifa)
+        if cp { Q4Simd.q4_chunk_prof_add(9u64, std.perf.now_ns() - tcmb1) }
         t_hc_ns += std.perf.now_ns() - th2
     }
     let t_head0: u64 = std.perf.now_ns()
@@ -1467,6 +1520,7 @@ fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u6
     } else {
         mv_q8k(m, all, "output.weight", 248320u64, 2048u64, q8, qd, bs, mut logits)
     }
+    if cp { Q4Simd.q4_chunk_prof_add(13u64, std.perf.now_ns() - t_head0) }
     let ppl_on: bool = match std.sys.Env.var("Q4_PPL") {
         .Some(v) => v == "1",
         .None => false,
@@ -1476,6 +1530,7 @@ fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u6
         let hc_tmp: Vec<f32> = Vec.filled<f32>(8192u64, 0.0f32)
         let hc_norm_tmp: Vec<f32> = Vec.filled<f32>(8192u64, 0.0f32)
         let hc_inj_tmp: Vec<f32> = Vec.filled<f32>(4u64, 0.0f32)
+        let tphp0: u64 = if cp { std.perf.now_ns() } else { 0u64 }
         for t in 0..B {
             let hoff: u64 = t * 8192u64
             for i in 0..8192u64 { hc_tmp[i] = hc_batch[hoff + i] }
@@ -1483,6 +1538,7 @@ fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u6
             let nh: [f32] = hc_norm_tmp.view_of()
             for i in 0..2048u64 { head_x[t * 2048u64 + i] = nh[i] }
         }
+        if cp { Q4Simd.q4_chunk_prof_add(14u64, std.perf.now_ns() - tphp0) }
         let targets: Vec<u32> = Vec.filled<u32>(B, 0u32)
         for t in 0..B { targets[t] = ids[start + t + 1u64].to_u32() }
         let (aoff_p, aty_p) = tensor_mt(m, all, "output.weight")
@@ -1490,6 +1546,10 @@ fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u6
         let ppl_nll: f64 = ppl_sum / B.to_f64()
         let ppl_v: f64 = std.f64.exp(ppl_nll)
         std.sys.Stdio.eprintln("ppl_result: count=$B sum_nll=$ppl_sum nll_per_token=$ppl_nll ppl=$ppl_v")
+    }
+    if cp {
+        let t_chunk_end: u64 = std.perf.now_ns()
+        Q4Simd.q4_chunk_prof_print(t_chunk_end - t_emb0, B)
     }
     if prof {
         let t_head1: u64 = std.perf.now_ns()

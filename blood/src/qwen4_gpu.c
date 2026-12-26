@@ -1745,6 +1745,9 @@ uint64_t q4_gpu_gemm_async(const uint8_t *w, size_t wlen, uint64_t abs_off,
 
 /* Score a batch of final hidden states against target token ids.
  * Uses the batched GPU gemm in chunks of 8 to keep the output buffer small. */
+extern void q4_chunk_prof_add(uint64_t slot, uint64_t ns);
+extern uint64_t q4_chunk_prof_enabled(void);
+
 double q4_prefill_ppl_score(uint64_t B, const float *x, size_t xlen,
                             const uint8_t *w, size_t wlen, uint64_t abs_off,
                             uint64_t rows, uint64_t cols, uint32_t type,
@@ -1753,12 +1756,18 @@ double q4_prefill_ppl_score(uint64_t B, const float *x, size_t xlen,
     if (xlen < B * cols) return 0.0;
     float *ybuf = (float *)malloc((size_t)rows * 8u * sizeof(float));
     if (!ybuf) return 0.0;
+    uint64_t cp_on = q4_chunk_prof_enabled();
+    uint64_t lm_ns = 0u, sm_ns = 0u;
     double sum = 0.0;
     for (uint64_t base = 0; base < B; base += 8u) {
         uint64_t k = B - base < 8u ? B - base : 8u;
+        double tg0 = cp_on ? gpu_now_ns() : 0.0;
         q4_gpu_gemm_f32(w, wlen, abs_off, rows, cols, type,
                         x + base * cols, (size_t)(k * cols), k,
                         ybuf, (size_t)(k * rows));
+        double tg1 = cp_on ? gpu_now_ns() : 0.0;
+        if (cp_on) lm_ns += (uint64_t)(tg1 - tg0);
+        double ts0 = cp_on ? gpu_now_ns() : 0.0;
         for (uint64_t j = 0; j < k; ++j) {
             const float *lg = ybuf + j * rows;
             float mx = lg[0];
@@ -1769,6 +1778,12 @@ double q4_prefill_ppl_score(uint64_t B, const float *x, size_t xlen,
             double nll = (double)mx + log(se) - (double)(tgt < rows ? lg[tgt] : mx);
             sum += nll;
         }
+        double ts1 = cp_on ? gpu_now_ns() : 0.0;
+        if (cp_on) sm_ns += (uint64_t)(ts1 - ts0);
+    }
+    if (cp_on) {
+        q4_chunk_prof_add(15u, lm_ns);
+        q4_chunk_prof_add(16u, sm_ns);
     }
     free(ybuf);
     return sum;

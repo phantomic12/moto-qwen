@@ -1474,6 +1474,54 @@ void q4_prof_reset(void) {
 void q4_prof_add(uint64_t slot, uint64_t ns) {
     if (slot < Q4_PROF_SLOTS) g_q4_prof_ns[slot] += ns;
 }
+
+#define Q4_CHUNK_PROF_SLOTS 24
+static uint64_t g_chunk_prof_ns[Q4_CHUNK_PROF_SLOTS];
+static int g_chunk_prof_on = 0;
+void q4_chunk_prof_reset(void) {
+    memset(g_chunk_prof_ns, 0, sizeof g_chunk_prof_ns);
+    const char *e = getenv("Q4_CHUNK_PROFILE");
+    g_chunk_prof_on = (e && e[0] == '1') ? 1 : 0;
+}
+uint64_t q4_chunk_prof_enabled(void) { return (uint64_t)g_chunk_prof_on; }
+void q4_chunk_prof_add(uint64_t slot, uint64_t ns) {
+    if (g_chunk_prof_on && slot < Q4_CHUNK_PROF_SLOTS) g_chunk_prof_ns[slot] += ns;
+}
+void q4_chunk_prof_print(uint64_t total_ns, uint64_t B) {
+    if (!g_chunk_prof_on) return;
+    uint64_t s = 0;
+    for (uint64_t i = 0; i <= 16u; ++i) s += g_chunk_prof_ns[i];
+    uint64_t rem = total_ns > s ? total_ns - s : 0u;
+    g_chunk_prof_ns[17] = rem;
+    fprintf(stderr, "q4_chunk_profile: B=%llu total_ms=%.3f timed_ms=%.3f remainder_ms=%.3f\n",
+            (unsigned long long)B, (double)total_ns / 1e6, (double)s / 1e6, (double)rem / 1e6);
+    struct { const char *name; uint64_t ns; } rows[] = {
+        {"attention_qkv_projection", g_chunk_prof_ns[0]},
+        {"attention_scores_softmax", g_chunk_prof_ns[1] + g_chunk_prof_ns[2]},
+        {"attention_output_projection", g_chunk_prof_ns[3]},
+        {"attention_kv_write", g_chunk_prof_ns[4]},
+        {"dense_shared_ffn", g_chunk_prof_ns[5]},
+        {"routed_expert_moe", g_chunk_prof_ns[6]},
+        {"moe_router_quant_group", g_chunk_prof_ns[7]},
+        {"norm_elementwise", g_chunk_prof_ns[8] + g_chunk_prof_ns[9] + g_chunk_prof_ns[10] + g_chunk_prof_ns[11] + g_chunk_prof_ns[12]},
+        {"lm_head_sampling", g_chunk_prof_ns[13] + g_chunk_prof_ns[14] + g_chunk_prof_ns[15] + g_chunk_prof_ns[16]},
+        {"remainder", rem},
+    };
+    double tot = total_ns ? (double)total_ns : 1.0;
+    for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i) {
+        fprintf(stderr, "q4_chunk_section: section=%s ms=%.3f share_pct=%.2f\n",
+                rows[i].name, (double)rows[i].ns / 1e6, (double)rows[i].ns * 100.0 / tot);
+    }
+    fprintf(stderr, "q4_chunk_detail: attn_recr_core_ms=%.3f attn_full_scores_ms=%.3f hc_mix_ms=%.3f hc_combine_ms=%.3f hc_norm_ms=%.3f hc_lowrank_proj_ms=%.3f ple_ms=%.3f ple_proj_ms=%.3f full_attn_prep_ms=%.3f embed_ms=%.3f lm_head_final_ms=%.3f ppl_head_prep_ms=%.3f ppl_head_matmul_ms=%.3f ppl_softmax_ms=%.3f\n",
+            (double)g_chunk_prof_ns[1] / 1e6, (double)g_chunk_prof_ns[2] / 1e6,
+            (double)g_chunk_prof_ns[8] / 1e6, (double)g_chunk_prof_ns[9] / 1e6,
+            (double)g_chunk_prof_ns[18] / 1e6, (double)g_chunk_prof_ns[19] / 1e6,
+            (double)g_chunk_prof_ns[10] / 1e6, (double)g_chunk_prof_ns[20] / 1e6,
+            (double)g_chunk_prof_ns[11] / 1e6, (double)g_chunk_prof_ns[12] / 1e6,
+            (double)g_chunk_prof_ns[13] / 1e6, (double)g_chunk_prof_ns[14] / 1e6,
+            (double)g_chunk_prof_ns[15] / 1e6, (double)g_chunk_prof_ns[16] / 1e6);
+    fflush(stderr);
+}
 void q4_prof_report(uint64_t tokens) {
     const char *e = getenv("Q4_PROFILE");
     if (!e || !*e || *e == '0') return;
@@ -4381,6 +4429,7 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
         }
     }
     uint64_t t_expert0 = q4_now_ns();
+    if (q4_chunk_prof_enabled()) q4_chunk_prof_add(7u, t_expert0 - t_moe0);
     for (uint64_t gi = 0; gi < ng; ++gi) {
         uint64_t e = elist[gi];
         uint64_t cnt = eoff[e + 1u] - eoff[e];
@@ -4504,9 +4553,11 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
         }
     }
     {
+        uint64_t t_expert1 = q4_now_ns();
+        if (q4_chunk_prof_enabled()) q4_chunk_prof_add(6u, t_expert1 - t_expert0);
         const char *mt = getenv("Q4_MOE_TIMING");
         if (mt && mt[0] == '1') {
-            double ems = (double)(q4_now_ns() - t_expert0) / 1e6;
+            double ems = (double)(t_expert1 - t_expert0) / 1e6;
             fprintf(stderr, "[moe_t] blk %llu ms=%.1f\n", (unsigned long long)il, ems);
             fflush(stderr);
         }
