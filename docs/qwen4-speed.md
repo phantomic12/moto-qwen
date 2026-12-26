@@ -1596,3 +1596,100 @@ cooler one-shot run show the kernel follows clock and is not thermal-limited.
   (-3.65%, 1.038x)**, prefill **-10.09 s (-7.1%)**; decode path is unchanged
   and the +1.19 s is run-to-run noise. Prefix reuse held on turns 2-8 and
   replies stayed the same tool calls.
+
+## Routed expert MoE prefill fast path (`Q4_PREFILL_MOE_FAST`, shipped default on)
+
+Routed expert MoE prefill (`routed_expert_moe`) was the worst-rate compute in
+the prefill chunk. Its old `Q4_ROW_DECODE_ONCE` path decoded each 256-element
+weight block into a `Q4DecodedRow` stack copy once per row, then ran separate
+4-token `q4_dec_dot4` loops for each row type.
+
+Added direct packed-block kernels in `blood/src/qwen4_simd.c` for all four
+routed expert weight types (IQ1_S, IQ1_M, IQ2_XXS and IQ2_XS). They decode the
+grid/code bytes and scale metadata straight into NEON registers with no
+decoded-row stack copy, hold the weight vectors in registers across a token
+tile, and use `vdotq_s32` and vector widening FMA (`vmlaq_n_s32`) for the
+integer dot accumulation. The reduction order matches the old path, so results
+stay bit-identical.
+
+Two shapes were kept after measuring 4, 8 and 16 token tiles:
+- Gate+up fused kernel (`q4_moe_fast_gu_*`): one pass reads each token's q8
+  bytes and q8sum corrections once and applies both gate and up weights.
+  Four-token tiles are best; 8-token tiles had no vector spills but scalar
+  spills slowed them, and 16-token tiles spilled vector registers and were
+  slower.
+- Down row-wide kernel (`q4_moe_fast_*_8`): holds one row's 16 weight vectors
+  in registers and streams 8-token tiles.
+
+The fast gate+up fused path is enabled for IQ1_S and IQ2_XXS, and the fast
+row-wide down path for IQ2_XXS. The new kernels for IQ1_M gate+up and IQ2_XS
+down are implemented and bit-identical, but on this phone they were slightly
+slower than the old fused/row path, so those two stay on the old path by
+default (`Q4_PREFILL_MOE_FAST_ALL=1` turns them on for testing). Set
+`Q4_PREFILL_MOE_FAST=0` to restore the old path globally. The decode path, read
+path and expert cache are unchanged.
+
+### Gates
+
+All gates matched bit-for-bit between old path (off) and the selective fast
+path (on). The all-types fast path (`Q4_PREFILL_MOE_FAST_ALL=1`) also matched
+B=31 exactly:
+- B=31 `sum_nll=148.5033031716549`
+- B=255 `sum_nll=708.2320104637785`
+- full 1,024 tokens `sum_nll=2276.7647116676585`
+- serve prefill logits for `What is 2+2?` (993,280 B) sha256
+  `f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c`
+
+### Rotated 3-run chunk bench (`Q4_THREADS=4`, server stopped)
+
+Protocol: B=1024 LAST mode, prompt `step29_ppl_text_4k.txt`,
+`Q4_CHUNK_PROFILE=1`, all batch flags =1, `Q4_PROFILE=1` for per-type rates,
+test binary `qwen4_stack_moetest` (final default-on build before the default
+flag change). Rotated order off,on,on,off,on,off; start temp cooled to ~45-47 C
+before each run; average big-core clock (CPU3-7) recorded throughout. Logs
+`bench/pref_kernel_moe_r*.log`, summary `bench/pref_moe_rotate.json`.
+
+| Run | Arm | Start/peak temp C | Avg big clock MHz | Routed MoE section ms | Chunk total ms |
+|---|---|---:|---:|---:|---:|
+| r1 | off | 45.2 / 90.0 | 1953.7 | 23,620.334 | 90,799.762 |
+| r2 | on | 46.4 / 88.0 | 1878.6 | 21,949.459 | 90,730.122 |
+| r3 | on | 46.8 / 86.8 | 1898.9 | 21,934.306 | 91,082.975 |
+| r4 | off | 47.2 / 78.8 | 1753.5 | 25,680.828 | 97,764.224 |
+| r5 | on | 46.0 / 80.0 | 1774.7 | 23,029.515 | 96,729.830 |
+| r6 | off | 46.8 / 79.2 | 1778.8 | 25,788.705 | 98,110.007 |
+| **Median** | **off** | 46.8 / 79.2 | **1778.8** | **25,680.828** | **97,764.224** |
+| **Median** | **on** | 46.4 / 86.8 | **1878.6** | **21,949.459** | **91,082.975** |
+
+Routed MoE section median **25,680.828 -> 21,949.459 ms (-3,731.369 ms,
+-14.5%)**; chunk total median **97,764.224 -> 91,082.975 ms (-6,681.249 ms,
+-6.8%)**. Within the section, median gate+up **16,710.1 -> 14,373.8 ms** and
+median down **8,198.9 -> 6,850.0 ms**; route quant, group, gather and
+hidden-quant stays the same within noise. The on arm median clock was 100 MHz
+higher, so the rate gain is larger than the section time gain alone.
+
+Per-type median GMAC/s (from `prefill_moe_types` in the rotated logs):
+
+| Expert type | Path in on arm | Off GMAC/s | On GMAC/s | Change |
+|---|---|---:|---:|---:|
+| IQ1_S gate+up | fast fused 4-token | 42.73 | 52.31 | +22.4% |
+| IQ1_M gate+up | old fused path (both arms) | 34.25 | 33.47 | -2.3% (clock/noise) |
+| IQ2_XXS gate+up | fast fused 4-token | 46.89 | 55.62 | +18.6% |
+| IQ2_XXS down | fast row-wide 8-token | 42.11 | 52.68 | +25.1% |
+| IQ2_XS down | old path (both arms) | 41.78 | 42.59 | +1.9% (clock/noise) |
+
+### Deployment and fresh 8-turn session
+
+- Rebuilt default-on `qwen4_stack_16k_cache` (1,057,648 B), sha256
+  `36b1cadcdb232cc8b43c0e55801a1b8ad3b2d0f9f5619e015e5c6a5843f3eb6a`.
+  Deployed to `/data/local/tmp/qwen4_stack_16k_cache`.
+- Restarted `:8090` with fresh KV `/data/local/tmp/qwen4chat/kv_ffn_fresh`,
+  `LLAMA_CTX=16384 Q4_KV=q8_0 Q4_ACCEL=off Q4_THREADS=4 Q4_PREFILL_BATCH=1024`,
+  and no MoE flag (default on). `/healthz` = `ok`; server left running.
+- Fresh default-on 8-turn session (`bench/agent_128k_batched_t4_moe_fresh.*`,
+  `bench/pref_moe_session_fresh.json`, start 41.2 C, peak 81.2 C, avg big
+  clock 1859.4 MHz): prefill **131.37 s**, decode **93.69 s** (488.0 ms/token),
+  total **228.37 s**, min MemAvailable 3,069 MiB. Against the prior default-on
+  baseline 229.99 s / prefill 131.85 s / decode 94.64 s that is total **-1.62 s
+  (-0.7%)**, prefill **-0.48 s (-0.4%)**, decode **-0.95 s** (unchanged path,
+  run noise). The session includes only a small share of prefill work in
+  routed MoE; the controlled chunk bench shows the section gain directly.

@@ -1,0 +1,5 @@
+Final selective fast path, binary qwen4_stack_moetest (default-on build before default flip)
+B=31 sum_nll=148.5033031716549
+B=255 sum_nll=708.2320104637785
+B=1024 sum_nll=2276.7647116676585
+serve prefill logits What is 2+2? 993280 bytes sha256 f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c
