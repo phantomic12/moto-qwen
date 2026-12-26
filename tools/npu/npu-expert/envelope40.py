@@ -1,4 +1,4 @@
-import sys, os, time
+import sys, os, time, json
 import numpy as np
 from multiprocessing import Pool
 sys.path.insert(0, "/home/yoav/npu-work/npu-expert")
@@ -95,8 +95,16 @@ def do_block(b):
 
 if __name__ == "__main__":
     t0 = time.time()
+    res = []
+    prog = open(f"{WORK}/envelope40_progress.txt", "a")
     with Pool(8, initializer=init) as p:
-        res = p.map(do_block, list(range(40)))
+        for b, mn, mx in p.imap_unordered(do_block, list(range(40))):
+            res.append((b, mn, mx))
+            prog.write("block %d %s %s\n" % (b, json.dumps(mn), json.dumps(mx)))
+            prog.flush()
+            print("done block", b, flush=True)
+    prog.close()
+    res.sort()
     global_mn = {k: min(r[1][k] for r in res) for k in res[0][1]}
     global_mx = {k: max(r[2][k] for r in res) for k in res[0][2]}
     print("time", time.time() - t0)

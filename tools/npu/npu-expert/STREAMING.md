@@ -877,3 +877,39 @@ IQ2_XS dequantization (excluded) and blocks 0-23 need a long dequant pass.
 Block 11 ranges stand: x [-6.3345, 2.3063], gate [-3.7369, 7.7605],
 up [-7.9896, 4.5630], sig [0.0233, 0.9996], silu [-0.2785, 7.7572],
 h [-61.9765, 19.36], y [-0.1517, 0.1589].
+
+
+### 11c. IQ2_XXS de-quant fix, e45 recheck, stale blobs (2026-12-26)
+
+`dequant_iq2xxs` in `make_one_real.py` was wrong: it built the 32-bit block
+words with NumPy `uint8` shifts (`seg[:,1] << 8` overflows to 0), and after
+an int32 cast the IQ2_XXS scale nibble (`a1 >> 28`) was sign-extended.
+Fixed with a `uint32` cast. Block 30 down is GGUF type 16 (IQ2_XXS, 66 B per
+block), not type 17 (IQ2_XS, 74 B); IQ2_XS down starts at block 32.
+
+Re-proof against the CPU pager dot (`verify_pager30.c` includes
+`qwen4_simd.c`, no compute change) on real dumped rows, 3 block 30 experts:
+expert 175 (row 7) gate IQ1_M max_abs `7.15e-7` rel_L2 `2.51e-7`, up IQ1_M
+`9.54e-7` `2.57e-7`, down IQ2_XXS `3.43e-7` `1.29e-7`; expert 90 (row 22)
+gate `8.34e-7` `2.35e-7`, up `6.56e-7` `2.77e-7`, down `1.19e-7` `1.43e-7`;
+expert 140 (row 97) gate `1.13e-6` `2.86e-7`, up `1.13e-6` `3.14e-7`, down
+`1.49e-7` `1.34e-7`. Block 32 down IQ2_XS (expert 81, block 30 real h):
+max_abs `1.49e-7`, rel_L2 `1.24e-7`.
+
+Expert 45 W8 B32 recheck with fixed weights and a new activation encoding
+(`enc_real_e45.json` regenerated: gate [-2.021, 1.592], up [-1.818, 1.791],
+sig [0.117, 0.831], silu [-0.278, 1.323], h [-1.241, 1.270], y [-0.375,
+0.299]; the earlier y range [-0.009, 0.012] was from the buggy down weights
+and clipped the NPU output) vs phone `expert_ref_neon` on the same `xq.f32`
+and fixed `weights45.f32`: max_abs `0.00480929`, mean_abs `0.000481938`,
+rel_L2 `0.0112166`, max_ref `0.37533`, max_out `0.37502`. NumPy vs NEON on
+the same weights agrees to `1.75e-7`.
+
+Stale sets from the buggy down de-quantization: the 152 B16 W8 layer 11
+blobs, the 192 B64 W8 layer 11 blobs, the dense layer 11 file, the phone
+contexts they came from, and the old e45 B32 context. The layer 11 numbers in
+sections 10d/10e do not stand as real-weight results and must be rerun after
+a rebuild. The 40-block activation envelope job (`envelope40.py`, fixed and
+running on the host with per-block progress lines in
+`envelope40_progress.txt`) was started in this turn; its result is not in
+this section yet.
