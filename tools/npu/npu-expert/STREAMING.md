@@ -661,3 +661,40 @@ budget (~21 s, read-bound at 32.2 GB / 1.55 GB/s). Accuracy is left to the
 W4 block 8: not simulated; block16 (0.1191) and block32 (0.1762) are far from
 the old 0.01 rule, so block 8 would be no better than about half of block16's
 error and still fail, so W4 does not become usable by matching block size to 8.
+
+### 10d. Real layer 11, 256 tokens, all 152 experts, W8 (2026-12-26)
+
+Built the 152 distinct experts of the 256-token batch as W8 per-row B16
+contexts with one shared set of activation ranges (`enc_l11_w8.json`):
+x [-6.3345, 2.3063], gate [-3.2294, 7.7605], up [-7.9896, 4.5630],
+sig [0.0381, 0.9996], silu [-0.2785, 7.7572], h [-61.9765, 19.36],
+y [-0.1517, 0.1590]. The real experts do **not** share expert 45's small
+ranges (e45 y was [-0.009, 0.012]); the first shared try would have clipped
+other experts, so all 152 contexts were rebuilt with the measured envelope
+over all experts and their routed rows. One shared range keeps blobs
+swappable. The envelope h range (-62..19) is set by one real outlier row.
+
+`build_l11_w8.sh` is resumable: skips experts whose blob exists on phone,
+builds in parallel, writes `data/l11_w8/e<id>.bin`, prints progress every 10
+experts. First run had an stdin bug (adb shell ate the expert list); fixed by
+redirecting stdin. 152/152 blobs built, 4,194,304 bytes each (609 MB total),
+left in place.
+
+Layer run (`qnn_layer run ctx/l11_w8/real_l11_e45_b16.htp.bin
+data/layer_blobs.bin data/moe_l11_256.x ... 16`, real weights, real routing,
+152 distinct, 233 calls, 608 MiB read) vs CPU float32 reference on the same
+de-quantized weights (`ref_l11_real.py`):
+
+| Metric | Value |
+|---|---:|
+| max_abs | 0.000452 |
+| mean_abs | 0.000013 |
+| rel_L2 | 0.013538 |
+| worst token | token 0, max_abs 0.000452 |
+| tokens > 0.01 max_abs | 0 |
+
+Wall time, 3 runs: 650 / 705 / 777 ms. Split (run 1 / 2 / 3): read
+411-527 ms (1.21-1.55 GB/s), copy 36-39 ms, prep 10-20 ms (includes input
+quantize; no separate quantize timer), execute 170-186 ms (233 calls,
+0.73-0.80 ms each), accumulate 5.8-8.2 ms. Peak RSS (VmHWM) 24,280 kB.
+The old 0.01 rel_L2 rule is dropped; the gate is the 4k-PPL engine test.
