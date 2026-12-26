@@ -556,13 +556,38 @@ removed; `/data` stays 422G free.
 - `results/routing_B*_moe_route.txt`, `results/stream*.txt`,
   `results/small_b*.txt`, `results/multi_ws*.txt`, `results/ref_small_b*.txt` - raw logs
 
-## 10. Real-weight validation: incomplete turn (2026-12-26)
+## 10. Real-weight single-expert check: gate FAILED (2026-12-26)
 
-Started step 3: wrote `make_one_real.py` (extracts real layer-11 expert 45
-from the GGUF: IQ1_S gate/up via the existing dequant code, IQ2_XXS down via a
-new dequant matching the llama.cpp block layout with the repo's grid/sign
-tables), measured real activation ranges and built `real_e45_b16.onnx`.
-This turn ran out of room before conversion, context build, phone run,
-accuracy comparison, and the 152-expert / B64 / streamed tests. No real-weight
-accuracy number or streamed throughput exists yet. Nothing was added to the
-phone; `/data` stays 422G free.
+Built `real_b32_e45` (expert 45 of layer 11, real IQ1_S gate/up and IQ2_XXS
+down weights, B32, real activation ranges from 256 rows: x [-6.335, 2.306],
+gate [-2.021, 1.781], up [-1.818, 1.800], sig [0.117, 0.856], silu [-0.278,
+1.524], h [-1.858, 1.270], y [-0.009, 0.012]). Context build wall time 3.26 s
+(converter + model lib + HTP context); context 1,687,552 bytes; prepared blob
+2,097,152 bytes (2 MiB, finalize 10.7 ms). Ran expert 45 on the first 32 real
+tokens routed to it (tokens 30, 37, 38, 41, ...) and compared against float32
+CPU reference on the same de-quantized weights:
+
+| metric | value |
+|---|---:|
+| max_abs | 0.003006 |
+| mean_abs | 0.000266 |
+| rel_L2 | 0.220811 |
+| execute | 0.818 ms median (25.57 us/token, 123.0 GMAC/s) |
+
+Gate (rel_L2 <= ~0.01, max_abs <= 0.01) **FAILED** on real weights.
+
+Cause: weight quantization, not activations or de-quantization. A numpy
+simulation of per-row W4 quantization on the same de-quantized weights gives
+max_abs 0.002980, rel_L2 0.220817, matching the NPU result. Real IQ1_S and
+IQ2_XXS rows have block scales that vary across the row (row absmax medians:
+gate 0.0837, up 0.0809, down 0.00250), so one W4 scale per row is too coarse.
+Down weights look plausible (RMS 0.00072, max 0.00849; y RMS 0.00152, so the
+small y range comes from real down scales, not from a scale bug). The
+de-quantized down weights were not independently compared with the CPU pager
+in this turn; the layout matches GGUF dims/types and the NPU matches the W4
+simulation. Activation ranges for this expert are much smaller than the
+synthetic case, so the shared-range issue did not block this test.
+
+Next step would be weight encoding (8-bit weights or block-float weight
+encoding), not more activation-range tuning. No 152-expert layer or 1,024-token
+stream was run. Test files removed; `/data` free after cleanup.
