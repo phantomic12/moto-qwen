@@ -62,9 +62,9 @@ def do_block(b):
     gd, gtyp, goff, gs = parts["gate"]
     ud, utyp, uoff, us = parts["up"]
     dd, dtyp, doff, ds = parts["down"]
-    def gs(t):
+    def gbytes(t):
         return 512 * {29: 8*56, 19: 8*50, 16: 8*66}[t]
-    gstride = gs(gtyp); ustride = gs(utyp)
+    gstride = gbytes(gtyp); ustride = gbytes(utyp)
     if dtyp == 16:
         dstride = 2048 * 2 * 66
     elif dtyp == 17:
