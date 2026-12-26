@@ -12,8 +12,10 @@ touch "$LOG"
 for b in $(seq 0 39); do
   if grep -q "^blk $b " "$LOG"; then continue; fi
   dense="/data/local/tmp/qnn-expert/data/l11_blk${b}_dense.bin"
-  ctx="/data/local/tmp/qnn-expert/ctx/l11_blk${b}_b64_fix/real_blk${b}_e0_b64.htp.bin"
-  "$ADB" shell "[ -s $dense ] && [ -s $ctx ]" </dev/null 2>/dev/null || continue
+  ctxdir="/data/local/tmp/qnn-expert/ctx/l11_blk${b}_b64_fix"
+  ctx=$("$ADB" shell "ls $ctxdir/real_blk${b}_e*_b64.htp.bin 2>/dev/null | head -n 1" </dev/null 2>/dev/null | tr -d '\r')
+  [ -n "$ctx" ] || { echo "skip blk $b no ctx in $ctxdir"; continue; }
+  "$ADB" shell "[ -s $dense ] && [ -s $ctx ]" </dev/null 2>/dev/null || { echo "skip blk $b missing dense or ctx"; continue; }
   nn=$(printf '%02d' "$b")
   for e in x ids w; do
     f="dump40/blk${nn}.$e"
@@ -30,6 +32,7 @@ for b in $(seq 0 39); do
   rbytes=$(printf '%s\n' "$layer" | sed -n 's/.* read_bytes=\([0-9]*\).*/\1/p')
   cpu=$(awk -v b="$b" '$1==b {print $2; exit}' "$CPU" 2>/dev/null || true)
   cpu=${cpu:-NA}
-  echo "blk $b wall_ms=$wall exec_ms=$execms read_ms=$readms read_bytes=$rbytes read_GB_s=$gbps cpu_ms=$cpu" >> "$LOG"
+  rel=$(awk -v c="$cpu" -v w="$wall" 'BEGIN { if (c != "NA" && w+0 > 0) printf "%.3f", c / w; else print "NA" }')
+  echo "blk $b wall_ms=$wall exec_ms=$execms read_ms=$readms read_bytes=$rbytes read_GB_s=$gbps cpu_ms=$cpu rel=$rel" >> "$LOG"
   tail -1 "$LOG"
 done
