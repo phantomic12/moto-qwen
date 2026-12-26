@@ -312,7 +312,8 @@ int main(int argc, char **argv) {
         pthread_mutex_unlock(&rd.mu);
         if (ok != 1) { printf("[error] read chunk %zu failed", c); return 1; }
         read_bytes += CHUNK;
-        for (size_t j = 0; j < PERCHUNK; ++j) {
+        size_t maxj = (c * PERCHUNK + PERCHUNK <= (size_t)nexp) ? PERCHUNK : (size_t)nexp - c * PERCHUNK;
+        for (size_t j = 0; j < maxj; ++j) {
             size_t e = order[c * PERCHUNK + j];
             uint64_t cnt = eoff[e + 1] - eoff[e];
             if (!cnt) continue;
