@@ -591,3 +591,48 @@ synthetic case, so the shared-range issue did not block this test.
 Next step would be weight encoding (8-bit weights or block-float weight
 encoding), not more activation-range tuning. No 152-expert layer or 1,024-token
 stream was run. Test files removed; `/data` free after cleanup.
+
+### 10b. Weight encoding simulation for real expert 45 (2026-12-26)
+
+Expert 45, first 32 real tokens, de-quantized IQ1_S/IQ2_XXS weights, float32
+NEON reference. Nearest symmetric rounding, clamp to [-qmax-1, qmax] (W4
+[-8, 7], W8 [-128, 127]); scale = row absmax / qmax (W8, W4 per-row) or
+block absmax / 7 for block sizes 32 and 16 along the row:
+
+| Encoding | max_abs | mean_abs | rel_L2 | Gate (<=~0.01) |
+|---|---:|---:|---:|---|
+| W8 per-row | 0.000146 | 0.000014 | 0.012044 | borderline miss (20% over; max_abs passes) |
+| W4 block 32 | 0.001787 | 0.000209 | 0.176153 | fail |
+| W4 block 16 | 0.001033 | 0.000142 | 0.119086 | fail |
+
+W4 per-row (previous turn) was 0.220811, so 32/16-value blocks help but are
+still far from the gate. No encoding meets the strict 0.01 gate; W8 per-row is
+closest and the only usable option.
+
+Blob and 1,024-token chunk budget (40 layers, 192 experts/layer; 3,145,728
+params/expert; read = 192 blobs/layer; execute from measured 123 GMAC/s on
+B32 = 38.65 GMAC/layer padded to B64, 1,546 GMAC total => 12.57 s, 0.314 s/layer):
+
+| Encoding | blob/expert | chunk read | read @1.55 GB/s | execute est | total with double buffer |
+|---|---:|---:|---:|---:|---:|
+| W4 per-row (measured) | 2 MiB | 16.1 GB | 10.4 s (0.26 s/layer) | 12.6 s | ~12.9 s (exec-bound) |
+| W4 block32 (raw est) | 1.97 MB raw (+ scales) | ~15.5 GB | ~10.0 s | 12.6 s | fails accuracy |
+| W4 block16 (raw est) | 2.36 MB raw (+ scales) | ~18.5 GB | ~11.9 s | 12.6 s | fails accuracy |
+| W8 per-row (raw 3.16 MB, blob likely 4 MiB) | 4 MiB (est) | 32.2 GB | 20.8 s (0.52 s/layer) | 12.6 s | ~21 s (read-bound) |
+
+W8 doubles the bytes and makes the stream read-bound: about 21 s against the
+CPU chunk's 48.8 s (2.3x faster) instead of about 13 s for W4. If the packed
+blob is 3.16 MB rather than 4 MiB, read is 15.7 s and total ~16 s. W8 execute
+is assumed equal to W4 GMAC/s; W8 MACs may be slower on HTP, not measured.
+
+SDK check (QAIRT 2.53, local headers/docs): per-block weight scales exist in
+the QNN API as `QNN_QUANTIZATION_ENCODING_BW_FLOAT_BLOCK` (enum 11,
+`Qnn_BwFloatBlockEncoding_t`: bitwidth, blockSize[rank], floatScaleOffset[nblocks]).
+HtpOpDefSupplement notes fp16-activation block quantization for this encoding,
+min arch V69, weight bitwidth 2/4/8, blockSize form [1,1,block,1], block
+multiple of 8 for 4-bit. It appears on Conv-style weight tensors; MatMul /
+FullyConnected with per-block W4 weights is not documented there. Converter
+CLI (`qnn-onnx-converter` / `qairt-converter`) has only per-tensor / per-channel
+/ per-row flags; no block-scale flag. The route would be a DLC/QAIRT DLC with
+hand-set `BW_FLOAT_BLOCK` encodings (via QNN API or DLC editing), not the
+current ONNX converter command. Not proven on HTP for our MatMul graph.
