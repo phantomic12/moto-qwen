@@ -469,6 +469,34 @@ the 1,024-token accuracy target is not proven.
 Cleanup: removed `layer_blobs.bin` (512 MiB), temp blobs and test outputs from
 `/data/local/tmp/qnn-expert/data`. `/data` free after cleanup: **422G of 465G**.
 
+## 8. FP16 activations with int4 weights: build gate (2026-12-26, fifth test)
+
+Tried to build option (c): the same ternary expert graph with int4 weights and
+float16 activations, batch 16, using `qnn-onnx-converter` from QAIRT 2.53.
+
+| Converter flags (with calibration list unless noted) | Activation tensor datatypes in output |
+|---|---|
+| `--float_bitwidth 16 --weights_bitwidth 4 --use_per_row_quantization` | UFIXED_POINT_8 (8-bit) |
+| `--float_bitwidth 16 --weights_bitwidth 4 --act_bitwidth 16 --use_per_row_quantization --restrict_quantization_steps "-0x8000 0x7F7F"` (current W4A16 path) | UFIXED_POINT_16 (int16) |
+| `+ --keep_weights_quantized` (same flags) | still UFIXED_POINT_16 |
+| no calibration list, `--float_bitwidth 16` | FLOAT_16 (pure FP16 graph, weights also FP16) |
+| no calibration list, `--float_bitwidth 16 --weights_bitwidth 4 --keep_weights_quantized` | still FLOAT_16; log says "Skipping quantization, no input_list provided" |
+
+The SDK docs (`HtpOpDefSupplement.html` for MatMul) say the only supported
+way to run FP16 activations with quantized 2/4/8-bit weights on HTP is
+`QNN_QUANTIZATION_ENCODING_BW_FLOAT_BLOCK` (FP16-activation Block
+Quantization): weight tensor 2D, block size multiple of 8 for 4-bit. The
+converter CLI options above do not emit that encoding, and the mixed-precision
+docs say that for MatMul any float override on the op makes the whole op float,
+so per-op `activation_encodings` overrides cannot make a W4-weight/FP16-activation
+MatMul either. Getting W4 + FP16 needs the block-encoding override path (DLC
+`qairt-converter`/`qairt-quantizer` JSON with `bwFloatBlockEncoding`), which
+is not wired in our scripts.
+
+So gate 1 (fp16 execute time vs int16) and gate 2 (accuracy on real rows) were
+not reached: no W4+FP16 expert graph could be built with the current converter
+CLI. Nothing was run on the phone; no blobs were made; `/data` stays 422G free.
+
 ## Files
 
 - `readbench.c`, `run_bw.sh`, `build_readbench.sh` - cold sequential read test

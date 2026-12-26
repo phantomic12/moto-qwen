@@ -711,6 +711,22 @@ that tensor (ruled out by the instruction). Steps 2-4 (152 real-weight blobs,
 the fix did not reach the target accuracy. Test blobs removed; /data free
 422G of 465G. Details in section 7 of `tools/npu/npu-expert/STREAMING.md`.
 
+### FP16 activations with int4 weights: build gate (2026-12-26, fifth test)
+
+Tried option (c): int4 weights with float16 activations for the expert graph.
+`qnn-onnx-converter` 2.53 with a calibration list always produces fixed-point
+activations for W4: `--act_bitwidth 16` gives UFIXED16 (int16), the same with
+`--keep_weights_quantized`; without `--act_bitwidth` it gives UFIXED8. Without
+a calibration list and `--float_bitwidth 16` it gives pure FP16 (weights FP16
+too), and `--weights_bitwidth 4 --keep_weights_quantized` without a list skips
+quantization. The HTP supplement says FP16 activations with 2/4/8-bit weights
+need `QNN_QUANTIZATION_ENCODING_BW_FLOAT_BLOCK` (block size multiple of 8 for
+4-bit), and the mixed-precision docs say a float override on MatMul makes the
+whole op float. So W4+FP16 requires the DLC/qairt-converter block-encoding
+override path, not wired in our scripts. Gates 1 and 2 (speed, accuracy) were
+not reached; nothing ran on the phone this test. Details in section 8 of
+`tools/npu/npu-expert/STREAMING.md`.
+
 ## Sources (all accessed 2026-12-21)
 
 - QAIRT supported devices / backends (2026-12-01, 2026-11-09):
