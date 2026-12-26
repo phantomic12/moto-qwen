@@ -35,6 +35,7 @@ shareable extern service Q4Simd {
     fn q4_accel_head(x: [f32], mut y: [f32], w: [u8], abs_off: u64, rows: u64, cols: u64, q8: [i8], qd: [f32], bs: [i16]) = "q4_accel_head";
     fn q4_accel_warmup() = "q4_accel_warmup";
     fn q4_gpu_gemm_f32(w: [u8], abs_off: u64, rows: u64, cols: u64, ty: u32, x: [f32], batch: u64, mut y: [f32]) = "q4_gpu_gemm_f32";
+    fn q4_gpu_gemm_qkv_f32(w: [u8], abs_off: u64, rows: u64, cols: u64, ty: u32, x: [f32], batch: u64, mut y: [f32]) = "q4_gpu_gemm_qkv_f32";
     fn q4_gpu_gemm_async(w: [u8], abs_off: u64, rows: u64, cols: u64, ty: u32, x: [f32], batch: u64, mut y: [f32]) -> u64 = "q4_gpu_gemm_async";
     fn q4_gpu_pipe_sync() -> u64 = "q4_gpu_pipe_sync";
     fn q4_gpu_pipe_async_count() -> u64 = "q4_gpu_pipe_async_count";
@@ -1180,16 +1181,32 @@ fn prefill_ple_batch(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, id
     }
 }
 
-fn prefill_attn_recr(m: bl.model.Model, all: [u8], il: u64, slot: u64, hc_batch: [f32], B: u64, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut lin_batch: Vec<f32>, cp: bool) needs { Q4Simd } {
+fn prefill_batched_qkv_env() -> bool needs { std.sys.Env } {
+    match std.sys.Env.var("Q4_PREFILL_BATCHED_QKV") {
+        .Some(v) => v == "1",
+        .None => false,
+    }
+}
+
+fn prefill_attn_recr(m: bl.model.Model, all: [u8], il: u64, slot: u64, hc_batch: [f32], B: u64, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut lin_batch: Vec<f32>, cp: bool) needs { std.sys.Env, Q4Simd } {
     let w_qkvz: str = "blk.$il.attn_qkv_gate.weight"
     let w_ba: str = "blk.$il.ssm_beta_alpha.weight"
+    let bqkv: bool = prefill_batched_qkv_env()
     let (qoff, qty) = tensor_mt(m, all, w_qkvz)
     let tq0: u64 = if cp { std.perf.now_ns() } else { 0u64 }
     let qkvz_all: Vec<f32> = Vec.filled<f32>(B * 12288u64, 0.0f32)
-    Q4Simd.q4_gpu_gemm_async(all, qoff, 12288u64, 2048u64, qty, hc_batch, B, mut qkvz_all)
+    if bqkv {
+        Q4Simd.q4_gpu_gemm_qkv_f32(all, qoff, 12288u64, 2048u64, qty, hc_batch, B, mut qkvz_all)
+    } else {
+        Q4Simd.q4_gpu_gemm_async(all, qoff, 12288u64, 2048u64, qty, hc_batch, B, mut qkvz_all)
+    }
     let (boff, bty) = tensor_mt(m, all, w_ba)
     let ba_all: Vec<f32> = Vec.filled<f32>(B * 64u64, 0.0f32)
-    Q4Simd.q4_gpu_gemm_async(all, boff, 64u64, 2048u64, bty, hc_batch, B, mut ba_all)
+    if bqkv {
+        Q4Simd.q4_gpu_gemm_qkv_f32(all, boff, 64u64, 2048u64, bty, hc_batch, B, mut ba_all)
+    } else {
+        Q4Simd.q4_gpu_gemm_async(all, boff, 64u64, 2048u64, bty, hc_batch, B, mut ba_all)
+    }
     Q4Simd.q4_gpu_pipe_sync()
     if cp { Q4Simd.q4_chunk_prof_add(0u64, std.perf.now_ns() - tq0) }
     let qa: [f32] = qkvz_all.view_of()
@@ -1217,9 +1234,16 @@ fn prefill_attn_full(m: bl.model.Model, all: [u8], il: u64, slot: u64, start: u6
     let qraw_all: Vec<f32> = Vec.filled<f32>(B * 8192u64, 0.0f32)
     let kraw_all: Vec<f32> = Vec.filled<f32>(B * 512u64, 0.0f32)
     let vraw_all: Vec<f32> = Vec.filled<f32>(B * 512u64, 0.0f32)
-    Q4Simd.q4_gpu_gemm_async(all, qoff, 8192u64, 2048u64, qty, hc_batch, B, mut qraw_all)
-    Q4Simd.q4_gpu_gemm_async(all, koff, 512u64, 2048u64, kty, hc_batch, B, mut kraw_all)
-    Q4Simd.q4_gpu_gemm_async(all, voff, 512u64, 2048u64, vty, hc_batch, B, mut vraw_all)
+    let bqkv: bool = prefill_batched_qkv_env()
+    if bqkv {
+        Q4Simd.q4_gpu_gemm_qkv_f32(all, qoff, 8192u64, 2048u64, qty, hc_batch, B, mut qraw_all)
+        Q4Simd.q4_gpu_gemm_qkv_f32(all, koff, 512u64, 2048u64, kty, hc_batch, B, mut kraw_all)
+        Q4Simd.q4_gpu_gemm_qkv_f32(all, voff, 512u64, 2048u64, vty, hc_batch, B, mut vraw_all)
+    } else {
+        Q4Simd.q4_gpu_gemm_async(all, qoff, 8192u64, 2048u64, qty, hc_batch, B, mut qraw_all)
+        Q4Simd.q4_gpu_gemm_async(all, koff, 512u64, 2048u64, kty, hc_batch, B, mut kraw_all)
+        Q4Simd.q4_gpu_gemm_async(all, voff, 512u64, 2048u64, vty, hc_batch, B, mut vraw_all)
+    }
     Q4Simd.q4_gpu_pipe_sync()
     if cp { Q4Simd.q4_chunk_prof_add(0u64, std.perf.now_ns() - tq0) }
     let qra: [f32] = qraw_all.view_of()

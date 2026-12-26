@@ -1,8 +1,10 @@
 # Qwen4 1,024-token prefill chunk profile
 
 Date: 2026-12-26. One 1,024-token prefill chunk on the phone, section timers
-behind `Q4_CHUNK_PROFILE=1` (off by default). No implementation change was
-made; this file records numbers only.
+behind `Q4_CHUNK_PROFILE=1` (off by default). Updated with the three-run
+baseline and the token-batched QKV projection experiment
+(`Q4_PREFILL_BATCHED_QKV=1`, default off). The earlier single-run profile from
+commit `2fa1216` is kept below for reference.
 
 ## Measurement setup
 
@@ -23,11 +25,153 @@ made; this file records numbers only.
   only `ppl_result`/`ppl_done` on stderr; no `q4_chunk_*` output is printed
   when the flag is off.
 
-The 286 s figure in earlier notes is the old 8-turn session baseline; this
-measured 1,024-token chunk on the current binary is 212.774 s. The 21.81 s CPU
-MoE result is 10.49% of this chunk.
+## 286 s vs 212.77 s, and the current truth
 
-## Sections over the whole chunk (summed over all 40 layers)
+- **286 s:** `STREAMING.md` and `sweep40_results.md` say "chunk about 286 s
+after the sdot kernels". Commit `d59a3dd` introduced that as a provisional
+whole-chunk note; there is no matching 1,024-token chunk log with
+`tot_ms ~= 286000`. The nearest documented 286.27 s is an 8-turn HTTP session
+baseline (`bench/agent_128k.json`, `docs/blood-agent.md` line 725: prefill
+183.30 s + decode 100.00 s, server settings `LLAMA_CTX=16384 Q4_KV=q8_0`), not
+a single 1,024-token chunk. Older B=1024 logs in
+`bench/s38_logs/s38_ppl4k.log` used an old binary and settings
+(`Q4_THREADS=4 Q4_ACCEL=off Q4_PREFILL_BATCH=1024 Q4_PROFILE=0 Q4_PPL=1
+Q4_KV=q8_0`) and measured 157-204 s per chunk, also not 286 s. **286 s is not a
+current 1,024-token chunk measurement.**
+- **212.77 s:** one real 1,024-token chunk on the previous binary
+`/data/local/tmp/q4_chunkprof` (sha256 `5aaf3d75...`) with
+`Q4_THREADS=8 Q4_ACCEL=off Q4_PREFILL_BATCH=1024 Q4_PROFILE=0 Q4_PPL=1
+Q4_KV=q8_0 Q4_CHUNK_PROFILE=1`, phone idle, `:8090` server stopped. The gate was
+`count=1024 sum_nll=2276.7647116676585`. The fresh three-run baseline below
+uses the exact same binary and settings and gives 226.031 / 229.627 /
+229.901 s. The 8% spread is phone thermal/session drift.
+- **Current truth before this change:** three-run baseline median
+**229.627 s** (range 226.031-229.901 s), QKV section median **66.680 s**
+(63.446 / 67.081 / 66.680 s). Of the two old figures, 212.77 s is the real
+chunk number and 286 s is not; after the fresh repeats, 229.627 s median is
+our current baseline truth and 212.774 s is the earlier faster single run.
+
+## Measurement setup for the three-run baseline and after runs
+
+- Baseline binary (unchanged code, commit `2fa1216`):
+  `/data/local/tmp/q4_chunkprof`, 882,064 B, sha256
+  `5aaf3d75ac0bd7f2074f73703e8c119828a8bb36dcef94706b43da03b101b6b0`.
+- After binary (batched QKV path): Fedora build
+  `bench/build_maxseq.sh 65536 qkvbatch`, `/data/local/tmp/q4_qkvbatch`,
+  890,384 B, sha256
+  `75a1d2c3864ee2f3f8737a164a3c9fd46922f815887d92773c0514cb9cfaea5a`.
+- Phone idle, `:8090` chat server stopped; same prompt
+  `step29_ppl_text_4k.txt`, arg 1024, mode `PPL`.
+- Environment: `Q4_THREADS=8 Q4_ACCEL=off Q4_PREFILL_BATCH=1024 Q4_PROFILE=0
+  Q4_PPL=1 Q4_KV=q8_0 Q4_CHUNK_PROFILE=1`; after runs add
+  `Q4_PREFILL_BATCHED_QKV=1` (block size default 128 tokens).
+
+## Three-run baseline section table (flag off, unchanged code)
+
+All values in ms from `q4_chunk_section`. Wall time from start/end files was
+228 / 233 / 233 s. Median is used for comparison because run 3 is about 8%
+slower across all sections.
+
+| section | run 1 ms | run 2 ms | run 3 ms | median ms | median share |
+|---|---:|---:|---:|---:|---:|
+| attention: QKV projection | 63,446.181 | 67,081.023 | 66,679.600 | 66,679.600 | 29.04% |
+| attention: scores and softmax | 3,815.975 | 4,198.805 | 4,252.177 | 4,198.805 | 1.83% |
+| attention: output projection | 25,233.680 | 27,088.808 | 27,208.358 | 27,088.808 | 11.80% |
+| attention: KV write | 33.449 | 42.760 | 41.805 | 41.805 | 0.02% |
+| dense FFN (shared expert outside MoE) | 25,689.833 | 17,210.790 | 17,209.299 | 17,210.790 | 7.50% |
+| routed expert MoE | 20,989.754 | 21,839.350 | 22,024.158 | 21,839.350 | 9.51% |
+| MoE router, token quant and grouping | 2,939.814 | 2,351.177 | 2,451.154 | 2,451.154 | 1.07% |
+| norm and elementwise ops | 54,512.202 | 58,839.200 | 59,078.479 | 58,839.200 | 25.62% |
+| lm_head and sampling | 29,191.327 | 30,777.644 | 30,758.789 | 30,758.789 | 13.40% |
+| remainder (everything else) | 178.975 | 197.232 | 197.009 | 197.009 | 0.09% |
+| **measured chunk total** | **226,031.191** | **229,626.788** | **229,900.827** | **229,626.788** | **100.00%** |
+
+Gate in all three baseline runs: `ppl_result: count=1024
+sum_nll=2276.7647116676585 nll_per_token=2.2234030387379478
+ppl=9.23871714356183`.
+
+## Token-batched QKV projection (behind `Q4_PREFILL_BATCHED_QKV=1`)
+
+- **Scope:** only the attention QKV projections go through the new path:
+  recurrent layers `attn_qkv_gate` (Q4_K, 2048 -> 12288) and
+  `ssm_beta_alpha` (Q8_0, 2048 -> 64); full-attention layers `attn_q`, `attn_k`,
+  `attn_v` (Q5_K, 2048 -> 8192/512/512). All other GEMMs still use the old
+  path. Flag unset/off is the original code path.
+- **Kernels:** new SIMD C functions `q4_matvec_batch_q4k_q8`,
+  `q4_matvec_batch_q5k_q8`, `q4_matvec_batch_q8_0_q8` in
+  `blood/src/qwen4_simd.c`, called by `q4_gpu_gemm_qkv_f32` in
+  `blood/src/qwen4_gpu.c`; service declaration in `qwen4_stack.blood` and
+  symbol in `package.blood`. One worker owns an output row; for each weight
+  block it decodes the weights once into small int8 vectors and applies the
+  same integer lane dot (ARM SDOT with the same lane mapping as the existing
+  vmull path) and the same per-block float accumulation to a token block. It
+  shares `q4_scale_min`, `q4_fma_f32`, f16 decode and the persistent row pool
+  with the existing kernels. IQ dequant is not reused here because the QKV
+  tensors are K-quants (Q4_K/Q5_K/Q8_0), not IQ.
+- **Block size chosen: 128 tokens.** The q8 activation tile is
+  128 x 2048 = 262,144 B (256 KiB); per-worker row state is about 7 KiB
+  (128 x 8 acc + 128 x 4 am floats plus decoded weight vectors). It fits in
+  cache per worker and far below phone RAM. The 1,024-token chunk runs as 8
+  token blocks, so QKV weights are read 8 times per chunk instead of 1,024
+  times: weight traffic drops from 572.02 GB to 4.47 GB per chunk (128x less).
+- **Temporary buffer bytes per layer call:** Q4_K/Q5_K: q8 262,144 B + qd
+  128 x 8 x 4 = 4,096 B + bs 128 x 8 x 16 x 2 = 32,768 B = **299,008 B
+  (292 KiB)**. Q8_0: q8 262,144 B + qd 128 x 64 x 4 = 32,768 B = **294,912 B
+  (288 KiB)**. Row stack per worker is at most about 7 KiB; eight workers add
+  about 56 KiB of stack, not heap.
+- **Peak RSS of the batch:** polled `VmHWM` over the three after runs was
+  3,154,516 / 3,194,424 / 3,162,432 KiB. Peak **3,194,424 KiB = 3,119.6 MiB =
+  3.05 GiB** total process RSS high-water mark (includes the mapped model
+  pages), about 4.08 GiB below the phone's 7.13 GiB. Peak `VmRSS` samples were
+  3,138,204 / 3,186,344 / 3,143,456 KiB.
+
+## Three-run after section table (`Q4_PREFILL_BATCHED_QKV=1`, block 128)
+
+| section | run 1 ms | run 2 ms | run 3 ms | median ms | median share |
+|---|---:|---:|---:|---:|---:|
+| attention: QKV projection | 22,314.249 | 23,083.093 | 25,089.889 | 23,083.093 | 11.97% |
+| attention: scores and softmax | 4,050.631 | 4,147.925 | 4,567.536 | 4,147.925 | 2.15% |
+| attention: output projection | 27,424.572 | 28,096.248 | 31,520.297 | 28,096.248 | 14.57% |
+| attention: KV write | 40.646 | 43.447 | 48.427 | 43.447 | 0.02% |
+| dense FFN (shared expert outside MoE) | 17,777.889 | 17,084.324 | 22,114.258 | 17,777.889 | 9.22% |
+| routed expert MoE | 22,169.643 | 22,575.970 | 24,409.948 | 22,575.970 | 11.71% |
+| MoE router, token quant and grouping | 2,723.249 | 2,531.337 | 3,265.378 | 2,723.249 | 1.41% |
+| norm and elementwise ops | 58,925.487 | 60,390.173 | 66,732.177 | 60,390.173 | 31.32% |
+| lm_head and sampling | 31,517.515 | 34,680.451 | 35,355.484 | 34,680.451 | 17.98% |
+| remainder (everything else) | 191.752 | 197.952 | 212.946 | 197.952 | 0.10% |
+| **measured chunk total** | **187,135.632** | **192,830.920** | **213,316.340** | **192,830.920** | **100.00%** |
+
+All three after runs gave the identical gate `count=1024
+sum_nll=2276.7647116676585 nll_per_token=2.2234030387379478
+ppl=9.23871714356183`.
+
+## Before and after (median of 3 runs each)
+
+| metric | before (flag off) | after (flag on, block 128) | change |
+|---|---:|---:|---:|
+| attention QKV projection | 66,679.600 ms | 23,083.093 ms | -43,596.507 ms, **2.889x faster** |
+| measured chunk total | 229,626.788 ms | 192,830.920 ms | -36,795.868 ms, **1.191x faster** |
+| QKV share of chunk | 29.04% | 11.97% | -17.07 pts |
+
+Run-by-run QKV speedups are 63.446/22.314 = 2.843x, 67.081/23.083 =
+2.906x, and 66.680/25.090 = 2.658x; whole-chunk speedups are 226.031/187.136
+= 1.208x, 229.627/192.831 = 1.191x, and 229.901/213.316 = 1.078x. Run 3 is
+heat-drifted across every section, so the median is the fair comparison; the
+code did not change any section other than QKV.
+
+**Output identity:** the PPL gate (`count=1024
+sum_nll=2276.7647116676585`) is byte-for-byte identical on/off in all six
+runs; a B=31 chunk gate (`sum_nll=148.5033031716549`) and a B=255 chunk gate
+(`sum_nll=708.2320104637785`) also matched, including across block sizes
+64/128/256. A serve `Q4_DUMP_LOGITS` dump of the same fixed prompt with flag
+off vs on was byte-identical (`cmp` exit 0, 993,280 B, sha256
+`aee0cb122f26fd8acd78819def4cc7ea8a561a6b31bab3c5c6c197190b11d156`). Because
+outputs stayed identical, the f32 reference fallback comparison was not
+needed.
+
+## Earlier single-run profile (212.774 s, commit 2fa1216)
+
+### Sections over the whole chunk (summed over all 40 layers)
 
 `Q4_CHUNK_PROFILE=1` prints one `q4_chunk_section` line per section; values
 below are from that run. Shares use the measured chunk total 212,773.866 ms.
