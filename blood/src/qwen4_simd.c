@@ -1872,6 +1872,264 @@ Q4_DOT4_TARGET void q4_matvec_batch_q8_0_q8(const uint8_t *w, size_t wlen, uint6
     q4_parallel_rows_min(q4_qkv_batch_row, &c, rows, 8u);
 }
 
+#if defined(Q4_USE_NEON)
+// ---------------------------------------------------------------------------
+// Q4_PREFILL_HC_FAST: HC low-rank batch kernels.  Same per-block arithmetic
+// and output as the baseline batch kernels, but specialized to the two HC
+// shapes: Q8_0 down (blocks > 1, four tokens reduced and accumulated in
+// vector double lanes) and Q4_K up (cols = 256, one weight block, no acc/am
+// stack arrays and no double round-trip for a zero-initial q4_fma_f32, which
+// is exactly a correctly rounded float multiply).
+// ---------------------------------------------------------------------------
+__attribute__((noinline))
+Q4_DOT4_TARGET static void q4_qkv_batch_q8_0_fast_row(void *vc, uint64_t r) {
+    Q4QkvBatchCtx *c = (Q4QkvBatchCtx *)vc;
+    uint64_t off = c->abs_off + r * c->rb;
+    uint64_t blocks = c->cols / 32u;
+    uint64_t nt = c->nt;
+    uint64_t stride = c->cols;
+    double sumf[Q4_QKV_BATCH_MAX] __attribute__((aligned(16)));
+    for (uint64_t t = 0; t < nt; ++t) sumf[t] = 0.0;
+    uint64_t nt4 = nt & ~3ULL;
+    for (uint64_t bi = 0; bi < blocks; ++bi) {
+        const uint8_t *blk = c->w + off + bi * 34u;
+        float d = q4_f16_to_f32(q4_ld16(blk));
+        const int8_t *wq = (const int8_t *)(blk + 2u);
+        int8x16_t w0 = vld1q_s8(wq);
+        int8x16_t w1 = vld1q_s8(wq + 16u);
+        int32x4_t zero = vdupq_n_s32(0);
+        for (uint64_t t = 0; t < nt4; t += 4) {
+            const int8_t *a0 = c->q8_all + t * stride + bi * 32u;
+            const int8_t *a1 = a0 + stride;
+            const int8_t *a2 = a1 + stride;
+            const int8_t *a3 = a2 + stride;
+            int32x4_t s0 = vdotq_s32(zero, w0, vld1q_s8(a0));
+            s0 = vdotq_s32(s0, w1, vld1q_s8(a0 + 16u));
+            int32x4_t s1 = vdotq_s32(zero, w0, vld1q_s8(a1));
+            s1 = vdotq_s32(s1, w1, vld1q_s8(a1 + 16u));
+            int32x4_t s2 = vdotq_s32(zero, w0, vld1q_s8(a2));
+            s2 = vdotq_s32(s2, w1, vld1q_s8(a2 + 16u));
+            int32x4_t s3 = vdotq_s32(zero, w0, vld1q_s8(a3));
+            s3 = vdotq_s32(s3, w1, vld1q_s8(a3 + 16u));
+            int32x4_t r01 = vpaddq_s32(s0, s1);
+            int32x4_t r23 = vpaddq_s32(s2, s3);
+            int32x4_t sums = vpaddq_s32(r01, r23);
+            float64x2_t slo = vcvtq_f64_s64(vmovl_s32(vget_low_s32(sums)));
+            float64x2_t shi = vcvtq_f64_s64(vmovl_s32(vget_high_s32(sums)));
+            float p0 = d * c->qd_all[(t + 0u) * blocks + bi];
+            float p1 = d * c->qd_all[(t + 1u) * blocks + bi];
+            float p2 = d * c->qd_all[(t + 2u) * blocks + bi];
+            float p3 = d * c->qd_all[(t + 3u) * blocks + bi];
+            float32x4_t pv = vdupq_n_f32(p0);
+            pv = vsetq_lane_f32(p1, pv, 1);
+            pv = vsetq_lane_f32(p2, pv, 2);
+            pv = vsetq_lane_f32(p3, pv, 3);
+            float64x2_t plo = vcvt_f64_f32(vget_low_f32(pv));
+            float64x2_t phi = vcvt_f64_f32(vget_high_f32(pv));
+            float64x2_t acc01 = vld1q_f64(&sumf[t]);
+            float64x2_t acc23 = vld1q_f64(&sumf[t + 2u]);
+            acc01 = vaddq_f64(acc01, vmulq_f64(slo, plo));
+            acc23 = vaddq_f64(acc23, vmulq_f64(shi, phi));
+            vst1q_f64(&sumf[t], acc01);
+            vst1q_f64(&sumf[t + 2u], acc23);
+        }
+        for (uint64_t t = nt4; t < nt; ++t) {
+            const int8_t *aq = c->q8_all + t * stride + bi * 32u;
+            int32x4_t s = vdotq_s32(zero, w0, vld1q_s8(aq));
+            s = vdotq_s32(s, w1, vld1q_s8(aq + 16u));
+            int32_t sumi = vaddvq_s32(s);
+            sumf[t] += (double)sumi * (double)(d * c->qd_all[t * blocks + bi]);
+        }
+    }
+    for (uint64_t t = 0; t < nt; ++t) c->y[t * c->rows + r] = (float)sumf[t];
+}
+
+__attribute__((noinline))
+Q4_DOT4_TARGET static void q4_qkv_batch_q4k1_fast_row(void *vc, uint64_t r) {
+    Q4QkvBatchCtx *c = (Q4QkvBatchCtx *)vc;
+    uint64_t off = c->abs_off + r * c->rb;
+    uint64_t nt = c->nt;
+    const uint8_t *blk = c->w + off;
+    int32_t sc[8], mn[8];
+    for (uint32_t j = 0; j < 8u; ++j) q4_scale_min(blk, j, &sc[j], &mn[j]);
+    float ws = q4_f16_to_f32(q4_ld16(blk));
+    float wmin = q4_f16_to_f32(q4_ld16(blk + 2u));
+    const uint8_t *qs = blk + 16u;
+    const uint8x16_t mask = vdupq_n_u8(0x0fu);
+    int8x16_t wl0[4], wl1[4], wh0[4], wh1[4];
+    for (uint32_t j = 0; j < 4u; ++j) {
+        const uint8_t *qj = qs + 32u * j;
+        uint8x16_t qa = vld1q_u8(qj);
+        uint8x16_t qb = vld1q_u8(qj + 16u);
+        wl0[j] = vreinterpretq_s8_u8(vandq_u8(qa, mask));
+        wl1[j] = vreinterpretq_s8_u8(vandq_u8(qb, mask));
+        wh0[j] = vreinterpretq_s8_u8(vshrq_n_u8(qa, 4));
+        wh1[j] = vreinterpretq_s8_u8(vshrq_n_u8(qb, 4));
+    }
+    int16_t mn16[8];
+    for (uint32_t j = 0; j < 8u; ++j) mn16[j] = (int16_t)mn[j];
+    int16x8_t mnv = vld1q_s16(mn16);
+    for (uint64_t t = 0; t < nt; ++t) {
+        float qd = c->qd_all[t];
+        float d = qd * ws;
+        float dmin = -qd * wmin;
+        const int16_t *bs = c->bs_all + t * 16u;
+        int16x8_t bsv0 = vld1q_s16(bs);
+        int16x8_t bsv1 = vld1q_s16(bs + 8u);
+        int16x8_t bsum8 = vpaddq_s16(bsv0, bsv1);
+        int32x4_t amprod = vpaddq_s32(vmull_s16(vget_low_s16(bsum8), vget_low_s16(mnv)),
+                                      vmull_s16(vget_high_s16(bsum8), vget_high_s16(mnv)));
+        // q4_fma_f32(dmin, (float)prod, 0.0f): the double product is exact,
+        // so add 0 and cast equals a single correctly rounded float multiply.
+        float32x4_t amf = vmulq_f32(vcvtq_f32_s32(amprod), vdupq_n_f32(dmin));
+        float32x2_t amsum = vadd_f32(vget_low_f32(amf), vget_high_f32(amf));
+        float ms = vget_lane_f32(amsum, 0) + vget_lane_f32(amsum, 1);
+        int32x4_t l0 = vdupq_n_s32(0), l1 = vdupq_n_s32(0);
+        const int8_t *aq = c->q8_all + t * 256u;
+        for (uint32_t j = 0; j < 4u; ++j) {
+            const int8_t *a0 = aq + 64u * j;
+            const int8_t *a1 = a0 + 32u;
+            int32x4_t t0 = vdotq_s32(vdupq_n_s32(0), wl0[j], vld1q_s8(a0));
+            int32x4_t t1 = vdotq_s32(vdupq_n_s32(0), wl1[j], vld1q_s8(a0 + 16u));
+            int32x4_t u0 = vdotq_s32(vdupq_n_s32(0), wh0[j], vld1q_s8(a1));
+            int32x4_t u1 = vdotq_s32(vdupq_n_s32(0), wh1[j], vld1q_s8(a1 + 16u));
+            l0 = vmlaq_n_s32(l0, t0, sc[2u * j]);
+            l0 = vmlaq_n_s32(l0, u0, sc[2u * j + 1u]);
+            l1 = vmlaq_n_s32(l1, t1, sc[2u * j]);
+            l1 = vmlaq_n_s32(l1, u1, sc[2u * j + 1u]);
+        }
+        float32x4_t fl0 = vmulq_f32(vcvtq_f32_s32(l0), vdupq_n_f32(d));
+        float32x4_t fl1 = vmulq_f32(vcvtq_f32_s32(l1), vdupq_n_f32(d));
+        float acc[8];
+        vst1q_f32(acc, fl0);
+        vst1q_f32(acc + 4, fl1);
+        float hs = ((acc[4] + acc[0]) + (acc[6] + acc[2])) +
+                   ((acc[5] + acc[1]) + (acc[7] + acc[3]));
+        c->y[t * c->rows + r] = hs + ms;
+    }
+}
+#endif
+
+#define Q4_HC_Q80_TILE 8u
+__attribute__((noinline))
+Q4_DOT4_TARGET static void q4_qkv_batch_q8_0_tile_row(void *vc, uint64_t tile) {
+    Q4QkvBatchCtx *c = (Q4QkvBatchCtx *)vc;
+    uint64_t r0 = tile * Q4_HC_Q80_TILE;
+    uint64_t nr = c->rows - r0;
+    if (nr > Q4_HC_Q80_TILE) nr = Q4_HC_Q80_TILE;
+    uint64_t blocks = c->cols / 32u;
+    uint64_t nt = c->nt;
+    uint64_t stride = c->cols;
+    float drow[Q4_HC_Q80_TILE] __attribute__((aligned(16)));
+    int8x16_t w0row[Q4_HC_Q80_TILE], w1row[Q4_HC_Q80_TILE];
+    double sumf[Q4_HC_Q80_TILE][Q4_QKV_BATCH_MAX] __attribute__((aligned(16)));
+    for (uint32_t rr = 0; rr < (uint32_t)nr; ++rr)
+        for (uint64_t t = 0; t < nt; ++t) sumf[rr][t] = 0.0;
+    uint64_t nt4 = nt & ~3ULL;
+    for (uint64_t bi = 0; bi < blocks; ++bi) {
+        for (uint32_t rr = 0; rr < (uint32_t)nr; ++rr) {
+            const uint8_t *blk = c->w + c->abs_off + (r0 + rr) * c->rb + bi * 34u;
+            drow[rr] = q4_f16_to_f32(q4_ld16(blk));
+            const int8_t *wq = (const int8_t *)(blk + 2u);
+            w0row[rr] = vld1q_s8(wq);
+            w1row[rr] = vld1q_s8(wq + 16u);
+        }
+        int32x4_t zero = vdupq_n_s32(0);
+        for (uint64_t t = 0; t < nt4; t += 4) {
+            const int8_t *ap = c->q8_all + t * stride + bi * 32u;
+            float q0 = c->qd_all[(t + 0u) * blocks + bi];
+            float q1 = c->qd_all[(t + 1u) * blocks + bi];
+            float q2 = c->qd_all[(t + 2u) * blocks + bi];
+            float q3 = c->qd_all[(t + 3u) * blocks + bi];
+            float32x4_t qv = vdupq_n_f32(q0);
+            qv = vsetq_lane_f32(q1, qv, 1);
+            qv = vsetq_lane_f32(q2, qv, 2);
+            qv = vsetq_lane_f32(q3, qv, 3);
+            int8x16_t a00 = vld1q_s8(ap);
+            int8x16_t a01 = vld1q_s8(ap + 16u);
+            int8x16_t a10 = vld1q_s8(ap + stride);
+            int8x16_t a11 = vld1q_s8(ap + stride + 16u);
+            int8x16_t a20 = vld1q_s8(ap + 2u * stride);
+            int8x16_t a21 = vld1q_s8(ap + 2u * stride + 16u);
+            int8x16_t a30 = vld1q_s8(ap + 3u * stride);
+            int8x16_t a31 = vld1q_s8(ap + 3u * stride + 16u);
+            for (uint32_t rr = 0; rr < (uint32_t)nr; ++rr) {
+                int8x16_t wv0 = w0row[rr], wv1 = w1row[rr];
+                int32x4_t s0 = vdotq_s32(zero, wv0, a00);
+                s0 = vdotq_s32(s0, wv1, a01);
+                int32x4_t s1 = vdotq_s32(zero, wv0, a10);
+                s1 = vdotq_s32(s1, wv1, a11);
+                int32x4_t s2 = vdotq_s32(zero, wv0, a20);
+                s2 = vdotq_s32(s2, wv1, a21);
+                int32x4_t s3 = vdotq_s32(zero, wv0, a30);
+                s3 = vdotq_s32(s3, wv1, a31);
+                int32x4_t r01 = vpaddq_s32(s0, s1);
+                int32x4_t r23 = vpaddq_s32(s2, s3);
+                int32x4_t sums = vpaddq_s32(r01, r23);
+                float64x2_t slo = vcvtq_f64_s64(vmovl_s32(vget_low_s32(sums)));
+                float64x2_t shi = vcvtq_f64_s64(vmovl_s32(vget_high_s32(sums)));
+                float32x4_t pv = vmulq_f32(qv, vdupq_n_f32(drow[rr]));
+                float64x2_t plo = vcvt_f64_f32(vget_low_f32(pv));
+                float64x2_t phi = vcvt_f64_f32(vget_high_f32(pv));
+                float64x2_t acc01 = vld1q_f64(&sumf[rr][t]);
+                float64x2_t acc23 = vld1q_f64(&sumf[rr][t + 2u]);
+                acc01 = vfmaq_f64(acc01, slo, plo);
+                acc23 = vfmaq_f64(acc23, shi, phi);
+                vst1q_f64(&sumf[rr][t], acc01);
+                vst1q_f64(&sumf[rr][t + 2u], acc23);
+            }
+        }
+        for (uint32_t rr = 0; rr < (uint32_t)nr; ++rr) {
+            for (uint64_t t = nt4; t < nt; ++t) {
+                const int8_t *aq = c->q8_all + t * stride + bi * 32u;
+                int32x4_t s = vdotq_s32(zero, w0row[rr], vld1q_s8(aq));
+                s = vdotq_s32(s, w1row[rr], vld1q_s8(aq + 16u));
+                int32_t sumi = vaddvq_s32(s);
+                sumf[rr][t] += (double)sumi * (double)(drow[rr] * c->qd_all[t * blocks + bi]);
+            }
+        }
+    }
+    for (uint32_t rr = 0; rr < (uint32_t)nr; ++rr)
+        for (uint64_t t = 0; t < nt; ++t)
+            c->y[t * c->rows + r0 + rr] = (float)sumf[rr][t];
+}
+
+Q4_DOT4_TARGET void q4_matvec_batch_q8_0_q8_fast(const uint8_t *w, size_t wlen, uint64_t abs_off,
+                         uint64_t rows, uint64_t cols, const int8_t *q8_all,
+                         const float *qd_all, uint64_t nt, float *y) {
+    (void)wlen;
+    if (nt == 0 || nt > Q4_QKV_BATCH_MAX) return;
+#if defined(Q4_USE_NEON)
+    Q4QkvBatchCtx c; memset(&c, 0, sizeof c);
+    c.op = Q4_OP_Q80; c.w = w; c.abs_off = abs_off; c.rows = rows; c.cols = cols;
+    c.rb = (cols / 32u) * 34u; c.nt = nt; c.q8_all = q8_all; c.qd_all = qd_all;
+    c.y = y;
+    uint64_t tiles = (rows + Q4_HC_Q80_TILE - 1u) / Q4_HC_Q80_TILE;
+    q4_parallel_rows_min(q4_qkv_batch_q8_0_tile_row, &c, tiles, 8u);
+#else
+    q4_matvec_batch_q8_0_q8(w, wlen, abs_off, rows, cols, q8_all, qd_all, nt, y);
+#endif
+}
+
+Q4_DOT4_TARGET void q4_matvec_batch_q4k_q8_fast(const uint8_t *w, size_t wlen, uint64_t abs_off,
+                         uint64_t rows, uint64_t cols, const int8_t *q8_all,
+                         const float *qd_all, const int16_t *bs_all, uint64_t nt, float *y) {
+    (void)wlen;
+    if (nt == 0 || nt > Q4_QKV_BATCH_MAX) return;
+#if defined(Q4_USE_NEON)
+    Q4QkvBatchCtx c; memset(&c, 0, sizeof c);
+    c.op = Q4_OP_Q4K; c.w = w; c.abs_off = abs_off; c.rows = rows; c.cols = cols;
+    c.rb = (cols / 256u) * 144u; c.nt = nt; c.q8_all = q8_all; c.qd_all = qd_all;
+    c.bs_all = bs_all; c.y = y;
+    if (cols == 256u)
+        q4_parallel_rows_min(q4_qkv_batch_q4k1_fast_row, &c, rows, 8u);
+    else
+        q4_parallel_rows_min(q4_qkv_batch_row, &c, rows, 8u);
+#else
+    q4_matvec_batch_q4k_q8(w, wlen, abs_off, rows, cols, q8_all, qd_all, bs_all, nt, y);
+#endif
+}
+
 typedef struct {
     const uint8_t *w;
     uint64_t abs_off, rows, cols, rb, nt;

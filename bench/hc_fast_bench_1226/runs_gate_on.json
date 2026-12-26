@@ -1,0 +1,18 @@
+[
+  {
+    "tag": "gate_on",
+    "label": "on",
+    "fast": 1,
+    "last": 0,
+    "rc": 0,
+    "wall_s": 150.75,
+    "total_ms": 145778.013,
+    "hc_lowrank_ms": 8241.043,
+    "hc_mix_ms": 10768.032,
+    "ppl_sum_nll": "2276.7647116676585",
+    "max_vmhwm_kb": 3250780,
+    "max_vmrss_kb": 3207448,
+    "samples": 90,
+    "hc_gflops": 84.038
+  }
+]

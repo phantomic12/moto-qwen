@@ -1,0 +1,49 @@
+{
+  "off": {
+    "hc_lowrank_ms_median": 23872.098,
+    "hc_lowrank_ms_runs": [
+      24120.051,
+      23872.098,
+      23629.464
+    ],
+    "chunk_total_ms_median": 124951.813,
+    "chunk_total_ms_runs": [
+      124685.122,
+      124951.813,
+      131654.892
+    ],
+    "hc_gflops_median": 29.011,
+    "peak_vmhwm_kb": 3296408
+  },
+  "on": {
+    "hc_lowrank_ms_median": 8101.875,
+    "hc_lowrank_ms_runs": [
+      8101.875,
+      8068.403,
+      8862.677
+    ],
+    "chunk_total_ms_median": 107853.918,
+    "chunk_total_ms_runs": [
+      107853.918,
+      104449.43,
+      115643.0
+    ],
+    "hc_gflops_median": 85.482,
+    "peak_vmhwm_kb": 3292948
+  },
+  "speedup_hc": 2.946,
+  "gates": {
+    "B31": "148.5033031716549",
+    "B255": "708.2320104637785",
+    "full1024": "2276.7647116676585",
+    "serve_logits_sha256": "f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c"
+  },
+  "session": {
+    "old_total_s": 240.01,
+    "new_total_s": 242.09,
+    "old_prefill_s": 147.35,
+    "new_prefill_s": 143.9,
+    "old_decode_s": 89.63,
+    "new_decode_s": 94.68
+  }
+}

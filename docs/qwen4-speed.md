@@ -1429,3 +1429,48 @@ Against the 259.06 s batched 8-thread session, 4 threads is **-19.05 s (-7.35%, 
 ### Start script change
 
 `tools/qwen4-chat/start.sh` now has one added line after the prefill-batch export: `export Q4_THREADS="${Q4_THREADS:-4}"`. Aarch64 Blood already defaulted to 4 threads, so this makes the winning setting explicit. No pinning or governor setting is in the start script. The batched CPU path still needs `Q4_ACCEL=off` on the restart command because `start.sh` keeps its existing `Q4_ACCEL=gpu` default.
+
+## HC low-rank fast path (`Q4_PREFILL_HC_FAST`, shipped default on)
+
+Added `Q4_PREFILL_HC_FAST` for the HC low-rank matmuls (`hc_*_down_inject`
+Q8_0 260x8192 and `hc_*_up` Q4_K 8192x256). Baseline kernels and their
+losses are documented in `docs/qwen4-chunk-profile.md` and in
+`blood/src/qwen4_simd.c` (`q4_qkv_batch_q8_0_row` at line 1641,
+`q4_qkv_batch_q4k_row` at 1674). The fast path uses a 4-token Q8_0 inner
+loop with NEON double FMA (`vfmaq_f64`), an 8-row tile sharing activation
+loads (`q4_qkv_batch_q8_0_tile_row`, line 2015), a single-block Q4_K
+specialization with no `acc`/`am` stack arrays and direct nibble decoding
+(`q4_qkv_batch_q4k1_fast_row`, line 1948), and parallel per-token activation
+quantization through the row pool (`gpu_hc_quant_token_row`,
+`qwen4_gpu.c:1073`, called at `:1105`). The arithmetic is bit-identical:
+the double products fit in 53 bits and zero-initial `q4_fma_f32` is a single
+rounded float multiply. Dispatch is `q4_prefill_hc_fast_enabled`
+(`qwen4_gpu.c:1191`, default on unless `Q4_PREFILL_HC_FAST=0`) through
+`q4_gpu_gemm_hc_f32` (`:1210`) and `gpu_batched_gemm_f32_ex` (`:1137`).
+
+Rotated 3-run chunk bench (`Q4_THREADS=4`, server stopped, B=1024 LAST mode,
+rotated order off,on,on,off,on,off; bench binary sha256 `8fbe3894...`,
+summary `bench/hc_fast_bench_1226.csv/.json`, logs
+`bench/hc_fast_bench_1226/`): `hc_lowrank_proj_ms` median **23,872.098 ->
+8,101.875 ms (-15,770.223 ms, 2.946x)**; chunk total median **124,951.813
+-> 107,853.918 ms (-17,097.895 ms, 1.159x)**; HC rate **29.011 -> 85.482
+GFLOP/s**; peak VmHWM **3,296,408 KiB (off)** vs **3,292,948 KiB (on)**.
+Per-call breakdown on the fast path during development: Q8_0 down kernel
+3.23 s, Q4_K up kernel 3.60 s, quantization 0.61 s, setup 13 ms.
+
+Gates: full 1,024-token PPL gate `count=1024
+sum_nll=2276.7647116676585 nll_per_token=2.2234030387379478
+ppl=9.23871714356183` matched flag off vs on; B=31
+`sum_nll=148.5033031716549` and B=255 `sum_nll=708.2320104637785`
+matched; serve logits sha256
+`f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c`
+matched flag off vs default-on. Final default-on binary sha256
+`fb768351b9e0c8ca1a63baa7d74eece5fd5a10371371d4db69e6174597fca15e`;
+`:8090` restarted with `LLAMA_CTX=16384 Q4_KV=q8_0 Q4_ACCEL=off
+Q4_THREADS=4 Q4_PREFILL_BATCH=1024
+Q4_KV_DIR=/data/local/tmp/qwen4chat/kv_sess_1226_hcfast`, `/healthz` = ok.
+Real 8-turn session (`bench/agent_128k_batched_t4_hcfast.*`): **242.09 s**
+vs 240.01 s; prefill **143.90 s** vs 147.35 s (-3.45 s), decode 94.68 s vs
+89.63 s (+5.05 s, unchanged path and warmer phone/clock drift). The chunk
+bench and prefill improve; the session total did not decrease because of
+that decode drift.

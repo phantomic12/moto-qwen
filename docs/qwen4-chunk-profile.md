@@ -613,3 +613,125 @@ prep is 11,235.432 ms. The largest single part is HC low-rank:
   projections are 335,544,320 B weight reads and 42.95 GFLOP in 2.866 s ->
   15.0 GFLOP/s, 117 MB/s. Whole `norm_elementwise` matmul traffic is 2.539 GB
   for 735.51 GFLOP in 49.05 s -> 15.0 GFLOP/s, 51.8 MB/s.
+
+## HC low-rank fast path (`Q4_PREFILL_HC_FAST`, introduced default off, shipped default on)
+
+### What the baseline HC kernels did today
+
+- **Q8_0 down (`hc_*_down_inject`, Q8_0 260 x 8192, 80 calls per chunk).**
+  Weight type Q8_0 (34 B per 32 values: f16 d + 32 int8), activation type q8_0
+  (32 int8 values + per-32 float qd; quantized by `gpu_quant_q80`). Baseline
+  row kernel `q4_qkv_batch_q8_0_row` (`blood/src/qwen4_simd.c:1641`): block
+  loop outer, token `t=0..nt-1` inner; each weight block is loaded once and
+  reused over 128 tokens (1 block = 32 weights per pass per row-token).
+  NEON path is 128-bit (`vld1q_s8` plus two `vdotq_s32` per 32 values), then
+  one horizontal `vaddvq_s32` per token and a scalar double accumulation
+  `sumf[t] += (double)sumi * (double)(d * qd)`. Non-NEON falls back to a
+  scalar 32-value multiply loop in the `#else` branch at the same function.
+- **Q4_K up (`hc_*_up`, Q4_K 8192 x 256, 80 calls per chunk).**
+  Weight type Q4_K (144 B per 256 values with 8 subblock scales/mins),
+  activation type q8_K (256 int8 + 16 int16 block sums + qd; quantized by
+  `gpu_quant_q8k`). Baseline row kernel `q4_qkv_batch_q4k_row`
+  (`blood/src/qwen4_simd.c:1674`): for each row the single 256-value block is
+  decoded from packed nibbles into stack arrays `wlo[4][32]`/`whi[4][32]`
+  and then into eight 128-bit NEON vectors; each token does eight `vdotq_s32`
+  products with `vmlaq_n_s32` into two 4-lane int32 accumulators plus four
+  min/bias updates through `q4_fma_f32` (double multiply-add + float cast)
+  stored in stack arrays `acc[128][8]` and `am[128][4]` (about 6 KiB per
+  worker). One 256-value block per row is handled per pass (the HC tensor has
+  cols=256). Non-NEON falls back to scalar nested loops in the `#else` branch.
+- Shared scalar helpers: `q4_f16_to_f32` (`qwen4_simd.c:525`), `q4_scale_min`
+  (`:543`), `q4_fma_f32` (`:556`).
+- **Ceiling and why it was far off.** The phone big cores report ARM dotprod
+  and i8mm features. One `sdot` does 16 int8 MAC per 128-bit instruction; at
+  about 2.0-2.8 GHz one or two SDOT per cycle gives a rough per-core ceiling
+  of 32-90 GMAC/s (64-180 GFLOP/s) before loads and unpack. The baseline
+  measured 29.0 GFLOP/s over 4 threads = 7.25 GFLOP/s/core = 3.6 GMAC/s/core,
+  about 5-10% of that ceiling. The losses were scalar double conversion/FMA
+  per block-token, stack acc/am arrays and register spills, activation being
+  re-read per row (down activation is 1 MiB per 128-token block, larger than
+  cache, about 166 GB of logical reads per chunk), sequential quantization on
+  the main thread, and Q4_K per-token unpack/epilogue overhead.
+
+### Changes, in the requested check order
+
+1. **Scalar tails.** No scalar tails existed in the block loops; only the
+   `nt % 4` token remainder in the Q8_0 fast path stays scalar (the HC block
+   size is 128, so the tail is normally empty). The Q4_K path is full-width.
+2. **Unrolling and vector work.** The Q8_0 fast path
+   (`q4_qkv_batch_q8_0_tile_row`, `qwen4_simd.c:2015`) processes four tokens
+   at once, reduces four SDOT accumulators with `vpaddq_s32` and updates
+   double sums with `vfmaq_f64` in the same per-block order (the product fits
+   exactly in double, so the result is bit-identical), and tiles 8 rows per
+   worker so one activation load serves 8 rows (about 8x less activation
+   traffic). The Q4_K fast path (`q4_qkv_batch_q4k1_fast_row`,
+   `qwen4_simd.c:1948`) specializes the single-block (cols=256) case: no
+   `acc`/`am` stack arrays, direct NEON nibble mask/shift into vectors, and
+   the min/bias sums are computed with NEON `vmull_s16` pair sums. A
+   zero-initial `q4_fma_f32(d, x, 0.0f)` equals a correctly rounded float
+   multiply (the double product is exact), so the double round-trip is
+   removed with identical output.
+3. **Dequant into a temporary group buffer.** The Q4_K baseline wrote the
+   unpacked nibbles to `wlo`/`whi` stack arrays before loading vectors; the
+   fast row decodes packed bytes straight into NEON vectors, with no group
+   temporary buffer.
+4. **Per-call setup.** Quantization was sequential on the main thread
+   (`gpu_quant_q80`/`gpu_quant_q8k` loops in `gpu_batched_cpu`); it now runs
+   per token through the row pool (`gpu_hc_quant_token_row`,
+   `qwen4_gpu.c:1073`, called at `:1105` with `q4_parallel_rows_force`),
+   cutting quant time from about 1.6-2.0 s to 0.6 s. Allocation/free setup
+   stayed as is (measured 12-15 ms total for the chunk).
+- Dispatch and interface: `q4_gpu_gemm_hc_f32` (`qwen4_gpu.c:1210`) calls
+  `gpu_batched_gemm_f32_ex` (`:1137`) with `q4_prefill_hc_fast_enabled`
+  (`:1191`, now default on unless `Q4_PREFILL_HC_FAST=0`); new C entry points
+  `q4_matvec_batch_q8_0_q8_fast` (`qwen4_simd.c:2097`) and
+  `q4_matvec_batch_q4k_q8_fast` (`:2114`) keep the existing batch-kernel
+  arguments and output layout.
+
+### Rotated 3-run bench (`Q4_THREADS=4`, server stopped)
+
+Same protocol as the 4-thread chunk bench: prompt `step29_ppl_text_4k.txt`,
+mode `PPL`, B=1024, env `Q4_THREADS=4 Q4_ACCEL=off Q4_PREFILL_BATCH=1024
+Q4_PROFILE=0 Q4_PPL=1 Q4_KV=q8_0 Q4_CHUNK_PROFILE=1
+Q4_PREFILL_BATCHED_QKV=1 Q4_PREFILL_BATCHED_HC=1
+Q4_PREFILL_BATCHED_PLE=1 Q4_PREFILL_BATCHED_ATTN=1
+Q4_PREFILL_LAST_LOGITS=1` plus `Q4_PREFILL_HC_FAST=0/1`. Rotated order was
+off,on,on,off,on,off. Bench binary `/data/local/tmp/q4_hcfast`, sha256
+`8fbe3894175f5dd09a57fac21de517bb119a1a0a5c9b84b69a89e21f16b81f0a`; logs in
+`bench/hc_fast_bench_1226/`, summary `bench/hc_fast_bench_1226.csv/.json`.
+Peak RSS is max VmHWM sampled during each run.
+
+| Arm | HC run 1 ms | HC run 2 ms | HC run 3 ms | HC median ms | Chunk total median ms | HC GFLOP/s median | Peak VmHWM KiB |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| off | 24,120.051 | 23,872.098 | 23,629.464 | 23,872.098 | 124,951.813 | 29.011 | 3,296,408 |
+| on | 8,101.875 | 8,068.403 | 8,862.677 | 8,101.875 | 107,853.918 | 85.482 | 3,292,948 |
+
+On-arm chunk totals were 107,853.918 / 104,449.430 / 115,643.000 ms. HC
+low-rank is **23.872 s -> 8.102 s (-15.770 s, 2.946x)** and **29.011 ->
+85.482 GFLOP/s**; chunk median is **124.952 s -> 107.854 s (-17.098 s,
+1.159x)**. Peak VmHWM is essentially unchanged (3.19/3.14 GiB).
+
+### Gates and session
+
+- Full 1,024-token PPL gate with flag off and on (`Q4_PPL=1`,
+  `Q4_PREFILL_LAST_LOGITS` unset):
+  `ppl_result: count=1024 sum_nll=2276.7647116676585
+  nll_per_token=2.2234030387379478 ppl=9.23871714356183` in both arms.
+- Small gates matched off vs on: B=31 `count=31
+  sum_nll=148.5033031716549`; B=255 `count=255
+  sum_nll=708.2320104637785`.
+- Serve logits sha256 for fixed prompt `What is 2+2?` (993,280 B):
+  `f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c`,
+  identical for `Q4_PREFILL_HC_FAST=0` and the default-on build.
+- Final default-on binary: `bench/build_maxseq.sh 16384 16k_cache`,
+  `/data/local/tmp/qwen4_stack_16k_cache`, 896,848 B, sha256
+  `fb768351b9e0c8ca1a63baa7d74eece5fd5a10371371d4db69e6174597fca15e`.
+  Restarted `:8090` with `LLAMA_CTX=16384 Q4_KV=q8_0 Q4_ACCEL=off
+  Q4_THREADS=4 Q4_PREFILL_BATCH=1024
+  Q4_KV_DIR=/data/local/tmp/qwen4chat/kv_sess_1226_hcfast` (fresh KV dir)
+  and `/healthz` = `ok`.
+- Real 8-turn SERVE session (`bench/agent_128k_batched_t4_hcfast.csv/.json/
+  .log`): turn sum **242.09 s** against 240.01 s. Prefill was **143.90 s**
+  vs 147.35 s (-3.45 s), decode was **94.68 s** vs 89.63 s (+5.05 s). Decode
+  is unchanged by this flag; the phone was warmer than in the earlier
+  session and decode clock drift masked the prefill gain in the total.

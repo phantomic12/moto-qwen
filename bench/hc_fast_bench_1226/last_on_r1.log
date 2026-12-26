@@ -1,0 +1,13 @@
+q4_chunk_profile: B=1024 total_ms=107853.918 timed_ms=107657.717 remainder_ms=196.200
+q4_chunk_section: section=attention_qkv_projection ms=27772.179 share_pct=25.75
+q4_chunk_section: section=attention_scores_softmax ms=5377.913 share_pct=4.99
+q4_chunk_section: section=attention_output_projection ms=10580.334 share_pct=9.81
+q4_chunk_section: section=attention_kv_write ms=42.191 share_pct=0.04
+q4_chunk_section: section=dense_shared_ffn ms=13197.269 share_pct=12.24
+q4_chunk_section: section=routed_expert_moe ms=25799.452 share_pct=23.92
+q4_chunk_section: section=moe_router_quant_group ms=2156.357 share_pct=2.00
+q4_chunk_section: section=norm_elementwise ms=22629.130 share_pct=20.98
+q4_chunk_section: section=lm_head_sampling ms=102.894 share_pct=0.10
+q4_chunk_section: section=remainder ms=196.200 share_pct=0.18
+q4_chunk_detail: attn_recr_core_ms=3610.243 attn_full_scores_ms=1767.670 hc_mix_ms=10657.947 hc_combine_ms=216.522 hc_norm_ms=1387.778 hc_lowrank_proj_ms=8101.875 ple_ms=11073.055 ple_proj_ms=3809.053 full_attn_prep_ms=506.415 embed_ms=175.191 lm_head_final_ms=102.894 ppl_head_prep_ms=0.000 ppl_head_matmul_ms=0.000 ppl_softmax_ms=0.000
+ppl_done count=1024
