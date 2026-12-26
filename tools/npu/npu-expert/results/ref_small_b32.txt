@@ -1,0 +1,2 @@
+cpu_neon B=32 iters=20 ms_per_batch=6.999 gmac_s=14.382 threads=4
+wrote data/ref_b32.f32 (65536 floats)

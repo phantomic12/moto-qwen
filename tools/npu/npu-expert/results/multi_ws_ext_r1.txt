@@ -1,0 +1,11 @@
+[mem] start                  VmRSS=3040 kB VmHWM=3040 kB MemAvailable=3226512 kB
+[bin] path=ctx/multi_w4_ws.htp.bin size=1892352 bytes (1.805 MiB)
+[bin] graphs=4
+[ext] round=0 weights_buffer=6291456 bytes (6.000 MiB) finalize_ms=59.473
+[mem] after context          VmRSS=15032 kB VmHWM=15032 kB MemAvailable=3134492 kB
+[mem] after context          VmRSS=15032 kB VmHWM=15032 kB MemAvailable=3134492 kB
+[graph] name=expert_b8_w4 B=8 in_scale=0.000150892796 in_off=-43737 out_scale=6.05304413e-05 out_off=-32034 first_ms=2.252 median_ms=0.927 per_token_us=115.81 gmac_s=27.162
+[graph] name=expert_b16_w4 B=16 in_scale=0.000150892796 in_off=-43737 out_scale=6.31788134e-05 out_off=-33408 first_ms=1.047 median_ms=0.874 per_token_us=54.62 gmac_s=57.590
+[graph] name=expert_b32_w4 B=32 in_scale=0.000150892796 in_off=-43737 out_scale=6.34928074e-05 out_off=-33567 first_ms=1.013 median_ms=0.951 per_token_us=29.72 gmac_s=105.851
+[graph] name=expert_b64_w4 B=64 in_scale=0.000150892796 in_off=-43737 out_scale=6.34928074e-05 out_off=-33567 first_ms=1.186 median_ms=1.077 per_token_us=16.83 gmac_s=186.900
+[mem] after all graphs       VmRSS=15304 kB VmHWM=16604 kB MemAvailable=3131416 kB

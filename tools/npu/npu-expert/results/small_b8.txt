@@ -1,0 +1,7 @@
+[mem] start                  VmRSS=2844 kB VmHWM=2844 kB MemAvailable=3028648 kB
+[bin] path=ctx/expert_b8_w4.htp.bin size=1675264 bytes (1.598 MiB)
+[bin] graphs=1
+[plain] create_ms=16.647
+[mem] after context          VmRSS=14000 kB VmHWM=14000 kB MemAvailable=2964956 kB
+[graph] name=expert_b8_w4 B=8 in_scale=0.000150892796 in_off=-43737 out_scale=6.05304413e-05 out_off=-32034 first_ms=1.921 median_ms=0.755 per_token_us=94.35 gmac_s=33.341
+[mem] after all graphs       VmRSS=14364 kB VmHWM=14364 kB MemAvailable=2966460 kB

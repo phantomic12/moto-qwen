@@ -151,10 +151,163 @@ prototype was not run. Exact reasons with numbers:
    help, but the finalize cost alone (11.3 ms x 143.66 = 1.62 s/layer at
    B=256) still loses 5x without a 20.5 GB prepared-blob cache.
 
+## 5. Small and multi-shape graphs (2026-12-26, second test)
+
+Question: the previous waste was the fixed batch (256/512), not the NPU. Test
+small graphs (B=8, 16, 32, 64) and several shapes in one context with
+`weight_sharing_enabled`. Measure only; no layer prototype.
+
+### Inputs and accuracy
+
+Real activation source: `/home/yoav/npu-work/moe_l11_x.bin` ([128,2048]
+float32 layer-11 activations from a 128-token prompt). For B=8/16/32/64 the
+first B rows are used as the graph input and as the converter calibration
+data (`make_small_inputs.py`). Weights are the same ternary expert
+(`expert_b256_weights.f32`, sha256 `34d31bb3...`, identical for all shapes).
+
+CPU NEON reference on the same dequantized inputs (`ref_small_b*.txt`):
+B=8 3.287 ms, B=16 5.391 ms, B=32 6.999 ms, B=64 11.343 ms (thread overhead
+dominates at small B; 7.7-17.7 GMAC/s).
+
+Accuracy of the NPU output against CPU NEON (`compare_small.py`):
+
+| B | max abs diff | mean abs diff | rel L2 | multi ws == single | plain == ext |
+|---:|---:|---:|---:|---|---|
+| 8 | 0.00114 | 0.000199 | 0.0007 | exact | exact |
+| 16 | 0.00122 | 0.000203 | 0.0007 | exact | exact |
+| 32 | 0.00142 | 0.000203 | 0.0006 | exact | exact |
+| 64 | 0.00142 | 0.000203 | 0.0006 | exact | exact |
+
+`max|x|=6.60`, `max|y_ref|=2.03-2.13`, `rms_ref=0.38-0.41`. The multi-shape
+graph output is byte-identical to the single-shape graph output at each B.
+
+### 1. Single expert, single shape, embedded weights (`results/small_b*.txt`)
+
+Medians of 30 executes, 1st execute in brackets:
+
+| B | execute median | per token | GMAC/s | first exec | context binary |
+|---:|---:|---:|---:|---:|---:|
+| 8 | **0.755 ms** | 94.35 us | 33.3 | 1.921 ms | 1.598 MiB |
+| 16 | **0.766 ms** | 47.86 us | 65.7 | 2.078 ms | 1.605 MiB |
+| 32 | **0.848 ms** | 26.51 us | 118.7 | 3.340 ms | 1.609 MiB |
+| 64 | **0.969 ms** | 15.14 us | 207.8 | 3.308 ms | 1.609 MiB |
+
+Execute time is nearly flat from B=8 to B=64: about 0.7-0.75 ms of fixed
+per-call cost plus ~2.2 us/token. Per-token cost falls 6.2x from B=8 to B=64.
+For comparison, B=256 embedded was 1.59 ms (same graph family).
+
+### 2. Multi-shape context with weight sharing (`results/multi_ws*.txt`)
+
+One context binary holds 4 graphs (`expert_b8_w4`, `expert_b16_w4`,
+`expert_b32_w4`, `expert_b64_w4`) with `weight_sharing_enabled: true` and
+`weight_sharing_channel_tile_size: 128` (`make_small_contexts.sh`).
+
+| Variant | context binary | external weights buffer | create/finalize |
+|---|---:|---:|---|
+| 4 single-shape contexts (sum) | 6.435 MB (4 x ~1.60 MiB) | 4 x 2 MiB = 8 MiB | 20.8 ms first finalize (B=8) |
+| multi-shape, no sharing | 6.697 MB (6.387 MiB) | 8 MiB (8.000 MiB) | finalize 68.8 ms |
+| **multi-shape, weight sharing** | **1.892 MB (1.805 MiB)** | **6 MiB (6.000 MiB)** | finalize 59.5 / 57.0 / 39.3 ms first; 54.6 / 52.8 / 55.2 ms later contexts in same process |
+
+So weight sharing works and removes duplicate weight copies: the binary drops
+from 6.70 MB to 1.89 MB (save 4.80 MB, 3.5x smaller), and the external weights
+buffer is 6 MiB instead of 8 MiB (save 2 MiB, 25%). It is **not flat** at
+2 MiB: the prepared weights buffer is 6 MiB for 4 shapes, not 2 MiB. Sharing
+reduces the prepared blob for 4 shapes from 8 MiB to 6 MiB.
+
+Execute medians (50 iterations, 3 runs; ranges in parentheses):
+
+| shape | multi ws embedded | multi ws external buffer | single-shape embedded |
+|---:|---:|---:|---:|
+| B=8 | 0.78-0.79 ms | 0.91-0.93 ms | 0.755 ms |
+| B=16 | 0.78-0.85 ms | 0.87-0.89 ms | 0.766 ms |
+| B=32 | 0.80-0.87 ms | 0.93-0.95 ms | 0.848 ms |
+| B=64 | 0.88-0.89 ms | 1.08-1.13 ms | 0.969 ms |
+
+Multi-shape execute is within ~0.05-0.2 ms of single-shape execute. One
+multi-shape context gains nothing in execute time; it only saves binary size
+and weights-buffer size.
+
+### 3. Corrected break-even with bucketing (`break_even_small.py`)
+
+Bucketing: routing logs (`results/routing_B*_moe_route.txt`) only print the
+per-layer distinct count and the average tokens per hit expert, not a
+per-expert histogram. So each expert is bucketed at the logged average:
+14.26 tokens -> B=16 at 256; 23.68 -> B=32 at 512; 40.47 -> B=64 at 1,024.
+If the real distribution is uneven, some experts move to the next larger
+shape, so these times are the best case for the NPU.
+
+Inputs: multi-shape execute embedded 0.80 / 0.83 / 0.89 ms; external 0.89 /
+0.94 / 1.10 ms; 6 MiB prepared blob copy 0.68 ms (measured 9.25 GB/s); QNN
+`contextFinalize` for the multi-shape context 54.4 ms steady (39-76 ms first).
+
+| Layer case | CPU NEON | exec only (weights resident) | prepared blob copy + exec | finalize + exec |
+|---|---:|---:|---:|---:|
+| 256 chunk: 143.66 experts x B16, 14.3 tok each | 313 ms | 114.9 ms (**2.72x faster**) | 225.5 ms (**1.39x faster**) | 7,943 ms (25.4x slower) |
+| 512 chunk: 172.99 experts x B32, 23.7 tok each | 610 ms | 143.6 ms (**4.25x faster**) | 280.2 ms (**2.18x faster**) | 9,573 ms (15.7x slower) |
+| 1,024 chunk: 202.4 experts x B64, 40.5 tok each | 1,221 ms | 180.1 ms (**6.78x faster**) | 360.3 ms (**3.39x faster**) | 11,233 ms (9.2x slower) |
+
+Whole chunk (40 layers):
+
+| Chunk | CPU NEON (engine) | exec only | prepared blob copy + exec | finalize + exec | blob read from storage per chunk |
+|---|---:|---:|---:|---:|---:|
+| 256 tokens | 12.52 s (13.9 s) | 4.60 s | 9.02 s | 317.7 s | 33.7 GiB |
+| 512 tokens | 24.4 s (27.2 s) | 5.74 s | 11.21 s | 382.9 s | 40.5 GiB |
+| 1,024 tokens | 48.8 s (54.5 s) | 7.21 s | 14.41 s | 449.3 s | 47.4 GiB |
+
+Bucketing removes the 18-23x wasted MACs: execute-only time drops from
+2,083-3,016 ms/layer to 115-180 ms/layer, 2.7-6.8x faster than CPU NEON.
+But weights must get into the NPU buffer. Two real paths:
+
+- **QNN finalize per expert** (54.4 ms): 7.9-11.2 s/layer, 9-25x slower than
+  CPU. Dead unless the blob already exists.
+- **Prepared blob copy** (0.68 ms copy + 0.89-1.10 ms exec): 226-360 ms/layer,
+  1.4-3.4x faster than CPU, **if the blob is already in RAM**. The blob is
+  6 MiB per expert; one layer at 256 needs 862 MiB (fits the ~3.1 GiB
+  MemAvailable), one chunk of 1,024 tokens touches 33.7 GiB across 40 layers
+  (does not fit RAM). Reading 33.7-47.4 GiB from UFS per chunk at the
+  measured fresh-read rate 0.2-0.9 GB/s adds 36-230 s per chunk (at 0.5 GB/s:
+  72 s for 256, 87 s for 512, 102 s for 1,024), which makes the chunk slower
+  than CPU NEON again (blob copy 9-14 s + read 36-102 s vs 12.5-48.8 s).
+
+### 4. Prepared blob cost and phone storage
+
+| Design | blob per expert | per layer (143.66 experts, 256) | per layer (172.99, 512) | all 40 layers (10,240 experts) |
+|---|---:|---:|---:|---:|
+| single shape (2 MiB) | 2 MiB | 287 MiB | 346 MiB | **20.0 GiB** |
+| multi-shape ws, 4 shapes | 6 MiB | 862 MiB | 1,038 MiB | **60.0 GiB** |
+| multi-shape no sharing, 4 shapes | 8 MiB | 1,149 MiB | 1,384 MiB | 80.0 GiB |
+| 4 separate single-shape contexts | 8 MiB | 1,149 MiB | 1,384 MiB | 80.0 GiB |
+
+Phone free storage (`adb shell df -h /data`): **422G free** of 465G (43G used,
+10%). So 20.0 GiB (single shape) and 60.0 GiB (multi-shape ws) both fit on
+disk. Correction to section 4 above: the old 20.5 GB fit storage too; the
+real limit is RAM (MemAvailable ~3.0-3.1 GiB during the test, 7.1 GiB total
+phone RAM), not storage. Neither 20 GiB nor 60 GiB fits RAM, so blobs must be
+generated once (finalize 54.4 ms multi-shape / 11.3 ms steady single-shape)
+and cached on disk, then read per chunk at UFS speed; that read is what kills
+the per-chunk time.
+
+### Verdict (second test)
+
+Small shapes fix the compute waste: at real density the multi-shape graphs run
+in 0.80-0.89 ms per expert (B16/B32/B64), and execute-only is 2.7-6.8x faster
+than CPU NEON. Multi-shape weight sharing works (context 6.70 MB -> 1.89 MB,
+weights buffer 8 -> 6 MiB) but does not make the blob flat. The remaining
+cost is load: finalize 54 ms is dead, and prepared-blob copy wins 1.4-3.4x
+only while the 6 MiB blobs are RAM-resident (862 MiB per layer, 33.7-47.4 GiB
+per chunk, so UFS reads add 36-230 s/chunk). No layer prototype was built, per
+instruction. Next question for Yoav: is there a way to keep the per-layer 862
+MiB blob set in RAM across repeated prefill chunks, or to stream blobs over
+UFS faster than 0.5 GB/s?
+
 ## Files
 
 - `qnn_expert_stream.c`, `build_stream.sh` - load/finalize/refill/swap tool
+- `qnn_multi_main.c`, `build_multi.sh` - multi-graph evaluator / ext-buffer query
+- `make_small_contexts.sh`, `make_small_inputs.py`, `compare_small.py`,
+  `break_even_small.py` - small/multi-shape build, accuracy, break-even
 - `make_expert2.sh` - second ternary expert graph for the swap test
 - `pack_ternary_i4.py` - raw int4 pack (1,572,864 B) used for the copy test
 - `density_analysis.py` - parses `moe_route` logs into per-layer counts
-- `results/routing_B*_moe_route.txt`, `results/stream*.txt` - raw logs
+- `results/routing_B*_moe_route.txt`, `results/stream*.txt`,
+  `results/small_b*.txt`, `results/multi_ws*.txt`, `results/ref_small_b*.txt` - raw logs

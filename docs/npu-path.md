@@ -606,6 +606,50 @@ slower; the prepared-blob cache path only ties at B=512 and wins 1.09x on a
 run. Streaming needs a faster prepared-blob producer or much smaller batch
 graphs plus a blob cache before it can win.
 
+### Small graphs and multi-shape weight sharing (2026-12-26, second test)
+
+Tested whether small graphs fix the fixed-batch waste: one expert at B=8/16/32/64
+embedded, and 4 shapes in one context with `weight_sharing_enabled`. Inputs are
+64 real layer-11 activation rows (from `moe_l11_x.bin`); CPU NEON reference:
+B=8 3.287 ms, B=16 5.391, B=32 6.999, B=64 11.343. NPU vs NEON on those rows:
+max abs 0.0011-0.0014, rel L2 0.0006-0.0007; multi-shape output is byte-identical
+to single-shape output.
+
+- Embedded execute medians: **B=8 0.755 ms** (33.3 GMAC/s, 94.3 us/token),
+  **B=16 0.766 ms** (65.7 GMAC/s), **B=32 0.848 ms** (118.7 GMAC/s),
+  **B=64 0.969 ms** (207.8 GMAC/s). Per-call overhead is ~0.7 ms; cost is
+  almost flat from 8 to 64 tokens.
+- Multi-shape context with weight sharing: binary **1.892 MB** (4 graphs) vs
+  6.697 MB without sharing (save 4.80 MB, 3.5x). External weights buffer
+  **6 MiB** vs 8 MiB without sharing (25% less). Sharing works and removes
+  duplicate weight copies, but the prepared blob is not flat at 2 MiB: it is
+  6 MiB for 4 shapes. Execute in the multi-shape context: B8 0.78-0.79 ms,
+  B16 0.78-0.85, B32 0.80-0.87, B64 0.88-0.89 (embedded); 0.91/0.87/0.93/1.08 ms
+  with an external buffer. Multi-shape QNN finalize: 39-76 ms first, 54.4 ms
+  steady.
+- Corrected break-even (bucketing experts at the logged average tokens:
+  14.3->B16, 23.7->B32, 40.5->B64; logs have no per-expert histogram):
+
+| Case | CPU NEON/layer | exec only | blob copy + exec | finalize + exec | chunk CPU vs blob vs exec |
+|---|---:|---:|---:|---:|---|
+| 256 chunk (143.66 experts x B16) | 313 ms | 114.9 ms (2.72x) | 225.5 ms (1.39x) | 7,943 ms | 12.52 vs 9.02 vs 4.60 s |
+| 512 chunk (172.99 x B32) | 610 ms | 143.6 ms (4.25x) | 280.2 ms (2.18x) | 9,573 ms | 24.4 vs 11.21 vs 5.74 s |
+| 1,024 chunk (202.4 x B64) | 1,221 ms | 180.1 ms (6.78x) | 360.3 ms (3.39x) | 11,233 ms | 48.8 vs 14.41 vs 7.21 s |
+
+- Blob sizes: single-shape 2 MiB/expert -> 287 MiB/layer (256), 20.0 GiB for
+  all 40 layers; multi-shape ws 6 MiB/expert -> 862 MiB/layer, 60.0 GiB total;
+  no sharing 8 MiB/expert -> 1,149 MiB/layer, 80.0 GiB. Phone free storage:
+  **422G of 465G at /data** — both 20 GiB and 60 GiB fit on disk. RAM does not:
+  MemAvailable ~3.0-3.1 GiB, one chunk of 1,024 tokens touches 33.7-47.4 GiB of
+  blobs, so blobs must be generated once (finalize 54.4 ms ws / 11.3 ms stable
+  single) and read from UFS per chunk (measured fresh read 0.2-0.9 GB/s: 36-230 s
+  extra per chunk), which makes it slower than CPU again.
+- Verdict: bucketing fixes the MAC waste (execute-only 2.7-6.8x faster than CPU;
+  blob copy 1.4-3.4x faster only when RAM-resident). Weight sharing cuts the
+  binary 3.5x but keeps the blob at 6 MiB. Finalize per expert (54 ms) is dead.
+  No layer prototype was built. Raw logs and scripts: `tools/npu/npu-expert/`,
+  section 5 of `STREAMING.md`.
+
 ## Sources (all accessed 2026-12-21)
 
 - QAIRT supported devices / backends (2026-12-01, 2026-11-09):

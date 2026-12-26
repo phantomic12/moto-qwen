@@ -1,0 +1,14 @@
+[mem] start                  VmRSS=2964 kB VmHWM=2964 kB MemAvailable=3004176 kB
+[bin] path=ctx/multi_w4_ws.htp.bin size=1892352 bytes (1.805 MiB)
+[bin] graphs=4
+[ext] round=0 weights_buffer=6291456 bytes (6.000 MiB) finalize_ms=75.876
+[ext] round=1 weights_buffer=6291456 bytes (6.000 MiB) finalize_ms=54.610
+[ext] round=2 weights_buffer=6291456 bytes (6.000 MiB) finalize_ms=52.765
+[ext] round=3 weights_buffer=6291456 bytes (6.000 MiB) finalize_ms=55.196
+[mem] after context          VmRSS=14584 kB VmHWM=14588 kB MemAvailable=3194412 kB
+[mem] after context          VmRSS=14584 kB VmHWM=14588 kB MemAvailable=3194412 kB
+[graph] name=expert_b8_w4 B=8 in_scale=0.000150892796 in_off=-43737 out_scale=6.05304413e-05 out_off=-32034 first_ms=3.108 median_ms=1.305 per_token_us=163.18 gmac_s=19.277
+[graph] name=expert_b16_w4 B=16 in_scale=0.000150892796 in_off=-43737 out_scale=6.31788134e-05 out_off=-33408 first_ms=1.410 median_ms=1.261 per_token_us=78.81 gmac_s=39.914
+[graph] name=expert_b32_w4 B=32 in_scale=0.000150892796 in_off=-43737 out_scale=6.34928074e-05 out_off=-33567 first_ms=1.658 median_ms=1.396 per_token_us=43.61 gmac_s=72.133
+[graph] name=expert_b64_w4 B=64 in_scale=0.000150892796 in_off=-43737 out_scale=6.34928074e-05 out_off=-33567 first_ms=2.272 median_ms=1.943 per_token_us=30.36 gmac_s=103.601
+[mem] after all graphs       VmRSS=14876 kB VmHWM=16176 kB MemAvailable=3193628 kB

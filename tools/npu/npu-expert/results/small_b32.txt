@@ -1,0 +1,7 @@
+[mem] start                  VmRSS=2944 kB VmHWM=2944 kB MemAvailable=3009572 kB
+[bin] path=ctx/expert_b32_w4.htp.bin size=1687552 bytes (1.609 MiB)
+[bin] graphs=1
+[plain] create_ms=26.302
+[mem] after context          VmRSS=14356 kB VmHWM=14356 kB MemAvailable=2916024 kB
+[graph] name=expert_b32_w4 B=32 in_scale=0.000150892796 in_off=-43737 out_scale=6.34928074e-05 out_off=-33567 first_ms=3.340 median_ms=0.848 per_token_us=26.51 gmac_s=118.682
+[mem] after all graphs       VmRSS=14428 kB VmHWM=15072 kB MemAvailable=2907948 kB
