@@ -4308,6 +4308,22 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
         elist[ng++] = e;
         layer_bytes += 2u * gate_stride + down_stride;
     }
+    // Diagnostic dump of all-layer routing and inputs (opt-in, no effect when unset).
+    {
+        const char *da = getenv("Q4_MOE_DUMP_ALL");
+        if (da && *da) {
+            char path[768];
+            snprintf(path, sizeof(path), "%s/blk%02llu.x", da, (unsigned long long)il);
+            FILE *af = fopen(path, "wb");
+            if (af) { fwrite(x, sizeof(float), (size_t)(B * 2048u), af); fclose(af); }
+            snprintf(path, sizeof(path), "%s/blk%02llu.ids", da, (unsigned long long)il);
+            af = fopen(path, "wb");
+            if (af) { fwrite(ids_all, sizeof(uint16_t), (size_t)(B * 8u), af); fclose(af); }
+            snprintf(path, sizeof(path), "%s/blk%02llu.w", da, (unsigned long long)il);
+            af = fopen(path, "wb");
+            if (af) { fwrite(wn_all, sizeof(float), (size_t)(B * 8u), af); fclose(af); }
+        }
+    }
     // Diagnostic dump of real layer input and top-8 routing for offline tests.
     {
         const char *dp = getenv("Q4_MOE_DUMP_PREFIX");
