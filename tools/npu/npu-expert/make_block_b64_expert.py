@@ -29,8 +29,8 @@ def dec(typ, raw, rows, cols):
     if typ == 17: return Q.dequant_iq2xs(raw, rows, cols, gxs, sxs)
     raise ValueError(typ)
 
-def grb(typ): return 512 * ({19: 8*50, 29: 8*56, 16: 8*66}[typ])
-def drb(typ): return 2048 * ({16: 2*66, 17: 2*74}[typ])
+def grb(typ): return {19: 8*50, 29: 8*56, 16: 8*66}[typ]
+def drb(typ): return {16: 2*66, 17: 2*74}[typ]
 gtyp = find(f"blk.{b}.ffn_gate_exps.weight")[0][1]
 utyp = find(f"blk.{b}.ffn_up_exps.weight")[0][1]
 dtyp = find(f"blk.{b}.ffn_down_exps.weight")[0][1]

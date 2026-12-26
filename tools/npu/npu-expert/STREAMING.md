@@ -948,3 +948,67 @@ Still stale: the 152 B16 W8 blobs; the old 192 B64 blobs/contexts and old
 dense layer file (kept on phone only for comparison); the old e45 B32
 context. The 40-block envelope job (`envelope40.py`) is still running; see
 `envelope40_progress.txt`. No 40-block build or phase C was started.
+
+
+### 11b (addendum). Per-block envelope and clean dense time (2026-12-26)
+
+Clean dense layer-11 run, 5 back-to-back runs with the fixed B64 set and
+nothing else running: wall 1,161.8 / 820.2 / 773.7 / 662.9 / 782.3 ms (best
+662.9, median 782.3 ms vs CPU NEON 1.221 s); read 0.694 / 1.169 / 1.224 /
+1.134 / 1.261 GB/s (best 1.261, median 1.169); execute 245.2 / 279.4 / 272.2
+/ 247.0 / 250.4 ms (median 250.4 ms).
+
+Per-block envelope from envelope40.json (fixed weights):
+
+| block | distinct experts | B64 passes | max abs h | max abs y |
+|---:|---:|---:|---:|---:|
+| 0 | 226 | 255 | 14.236 | 2.896 |
+| 1 | 229 | 287 | 28.911 | 5.454 |
+| 2 | 234 | 287 | 9.945 | 3.597 |
+| 3 | 206 | 278 | 7.885 | 2.131 |
+| 4 | 217 | 279 | 12.693 | 3.091 |
+| 5 | 207 | 274 | 9.280 | 1.412 |
+| 6 | 208 | 281 | 14.409 | 2.194 |
+| 7 | 212 | 288 | 21.791 | 12.735 |
+| 8 | 218 | 282 | 9.297 | 1.070 |
+| 9 | 205 | 271 | 10.850 | 4.494 |
+| 10 | 197 | 269 | 7.716 | 4.106 |
+| 11 | 192 | 259 | 63.172 | 13.197 |
+| 12 | 189 | 254 | 13.587 | 7.634 |
+| 13 | 200 | 254 | 8.258 | 6.300 |
+| 14 | 238 | 276 | 18.993 | 7.198 |
+| 15 | 189 | 269 | 41.175 | 12.352 |
+| 16 | 203 | 276 | 4.711 | 1.461 |
+| 17 | 203 | 268 | 10.068 | 3.084 |
+| 18 | 224 | 271 | 6.156 | 2.026 |
+| 19 | 165 | 246 | 13.460 | 6.236 |
+| 20 | 189 | 270 | 9.051 | 1.849 |
+| 21 | 201 | 260 | 66.486 | 13.113 |
+| 22 | 200 | 255 | 7202.851 | 860.962 |
+| 23 | 212 | 273 | 24.087 | 14.366 |
+| 24 | 164 | 242 | 152.158 | 55.552 |
+| 25 | 186 | 259 | 21.168 | 6.332 |
+| 26 | 204 | 266 | 37.047 | 34.984 |
+| 27 | 195 | 273 | 262.698 | 52.566 |
+| 28 | 198 | 271 | 18.419 | 6.814 |
+| 29 | 195 | 264 | 195.567 | 62.426 |
+| 30 | 212 | 289 | 35.734 | 4.459 |
+| 31 | 182 | 266 | 32.039 | 10.728 |
+| 32 | 189 | 268 | 128.255 | 15.912 |
+| 33 | 197 | 281 | 691.070 | 154.571 |
+| 34 | 199 | 278 | 171.061 | 16.618 |
+| 35 | 211 | 284 | 226.751 | 23.077 |
+| 36 | 202 | 282 | 73.201 | 25.557 |
+| 37 | 194 | 267 | 593.974 | 360.444 |
+| 38 | 203 | 271 | 117.043 | 90.484 |
+| 39 | 218 | 288 | 132.152 | 48.214 |
+
+Global worst h/y are driven by block 22 (h 7202.851, y -830.247..860.962),
+then block 33 (h -691.070), block 37 (h -593.974, y 360.444), block 27
+(-262.698), block 35 (-226.751), block 29 (195.567), block 34 (171.061),
+block 24 (152.158, y 55.552), block 39 (132.152), block 32 (128.255) and
+block 38 (117.043). Block 11 has max abs h 63.172 and max abs y 13.197.
+Each block is encoded from its own routed rows, so no block clips by
+construction; using block 11's range for all blocks would clip h at blocks
+21/22 and y at many blocks. The resumable one-block-at-a-time fixed build
+(`build_all40_fix.sh`) is running in the background; log `build40_progress.log`.
