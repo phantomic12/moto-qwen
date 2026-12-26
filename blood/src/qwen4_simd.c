@@ -4380,6 +4380,7 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
             reader_started = 1;
         }
     }
+    uint64_t t_expert0 = q4_now_ns();
     for (uint64_t gi = 0; gi < ng; ++gi) {
         uint64_t e = elist[gi];
         uint64_t cnt = eoff[e + 1u] - eoff[e];
@@ -4500,6 +4501,14 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
             rd.free_slot[sl] = 1;
             pthread_cond_signal(&rd.cv);
             pthread_mutex_unlock(&rd.mu);
+        }
+    }
+    {
+        const char *mt = getenv("Q4_MOE_TIMING");
+        if (mt && mt[0] == '1') {
+            double ems = (double)(q4_now_ns() - t_expert0) / 1e6;
+            fprintf(stderr, "[moe_t] blk %llu ms=%.1f\n", (unsigned long long)il, ems);
+            fflush(stderr);
         }
     }
     if (reader_started) {

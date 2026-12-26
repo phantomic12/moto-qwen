@@ -1,0 +1,6 @@
+start 2026-12-26T10:00:44Z
+off_r1 rc=0 wall_s=214
+on_r1 rc=0 wall_s=223
+on_r2 rc=0 wall_s=232
+on_r3 rc=0 wall_s=233
+end 2026-12-26T10:15:46Z

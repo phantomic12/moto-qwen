@@ -1,0 +1,4 @@
+f3c3b3944756c46aacb76c0b480738ebaa041cb0eb4523430f94be121aeb33e8  -
+-rw------- 1 shell shell 993280 2026-12-26 05:17 /data/local/tmp/gate_off.bin
+f3c3b3944756c46aacb76c0b480738ebaa041cb0eb4523430f94be121aeb33e8  -
+-rw------- 1 shell shell 993280 2026-12-26 05:18 /data/local/tmp/gate_on.bin
