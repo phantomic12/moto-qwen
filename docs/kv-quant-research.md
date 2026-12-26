@@ -416,3 +416,16 @@ attention differs only by FMA rounding (`~2e-7`), and a phone scalar-attention
 build also lands below `f32c`. The sign difference comes from upstream non-KV
 SIMD/FMA rounding, not from `q4_kv.c`. The phone gate is now 4k PPL within +2%
 of `f32c`, not cross-platform NLL sign matching.
+
+Step 40/41 verdict: turbo4 passes the new phone gate. 4k phone PPL: f32c
+`7.270213926090`, q8_0 `7.245463483800`, turbo4 `7.230485358591` (-0.55% vs
+f32c). The largest working context on the phone is **128k** with turbo4:
+measured full-touch KV RSS 1,010.0 MiB vs q8_0 1,360.1 MiB; a real 4,245-token
+docs chat turn at 128k took 625.6 s prefill (6.785 tok/s), 92.1 s decode for
+112 tokens (1.216 tok/s), min MemAvailable 1496 MiB, and gave an on-topic
+reply. A 109k-token prompt was not completed; extrapolated prefill is about a
+day of phone compute. Turbo4's ~5% phone decode loss comes from the turbo4 V
+de-quant WHT in the decode attention path: host same-shape benchmark shows the
+7-stage WHT is ~75% of turbo4 dequant cost, centroid lookup ~14%, and the sign
+tables only ~7%; no engine code was changed because a bit-exact faster WHT is
+real work.

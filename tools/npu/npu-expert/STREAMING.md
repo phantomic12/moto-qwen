@@ -698,3 +698,39 @@ Wall time, 3 runs: 650 / 705 / 777 ms. Split (run 1 / 2 / 3): read
 quantize; no separate quantize timer), execute 170-186 ms (233 calls,
 0.73-0.80 ms each), accumulate 5.8-8.2 ms. Peak RSS (VmHWM) 24,280 kB.
 The old 0.01 rel_L2 rule is dropped; the gate is the 4k-PPL engine test.
+
+### 10e. 1,024-token B64 streamed layer 11, W8 (2026-12-26)
+
+Measured the 1,024-batch activation envelope and used the wider of it and
+the 256-batch envelope: x [-6.3345, 2.3063], gate [-3.7369, 7.7605],
+up [-7.9896, 4.5630], sig [0.0233, 0.9996], silu [-0.2785, 7.7572],
+h [-61.9765, 19.36], y [-0.1517, 0.1589] (same as 256 for most tensors; gate/sig
+slightly wider from 1,024). Built 192 B64 W8 contexts+blobs for the 192 distinct
+experts of the 1,024 batch (resumable script, ~2.5 min with 6 parallel workers;
+4 MiB each, 768 MiB), in `/data/local/tmp/qnn-expert/data/l11_w8_b64/`.
+
+Streamed layer: `qnn_stream` (new tool, qnn_layer.c extended to variable B and
+a 512 MiB double buffer of 2 x 256 MiB chunks; reader thread prefetches the
+next chunk of a 1 GiB per-layer file while the main thread executes the current
+chunk). Only layer 11 has real routing dumps, real expert contexts and blobs in
+this turn, so **only layer 11 ran**; layers 0-10, 12-39 were not run (they need
+their own dumps and 192 contexts each) and the 40-layer total is an
+extrapolation.
+
+Layer 11, 1,024 tokens, B64, 192 distinct experts, 260 passes, 1 GiB read
+(256-slot layer file), real W8 weights:
+- accuracy vs CPU float32 NEON on same de-quantized weights: max_abs 0.000453,
+  mean_abs 0.000013, rel_L2 0.019025, worst token 0 at 0.000453, 0 tokens
+  >0.01 max_abs.
+- 3 runs: wall 941.3 / 898.8 / 939.4 ms; read 771.6 / 694.2 / 725.5 ms
+  (1.39 / 1.55 / 1.48 GB/s achieved with overlap), copy 73-86 ms, prep
+  (quantize) 220-249 ms, execute 236-245 ms (260 calls, 0.91-0.94 ms/call),
+  accumulate 27-31 ms. Peak RSS (VmHWM) 557,236 kB (~544 MiB, the double
+  buffer). Layer file 1,073,741,824 bytes (1 GiB).
+- Best run 898.8 ms/layer. Measured total for the one layer that ran: 0.90 s.
+  Extrapolation (not measured) to all 40 layers at the same per-layer time:
+  40 x 0.899 = 35.95 s vs CPU 48.8 s (1.36x faster), i.e. 40 GiB read at
+  ~1.48 GB/s = 27 s read-bound lower bound, 40 x 0.236 s execute = 9.4 s.
+
+Test layer file and output were removed; 152 B16 blobs and 192 B64 blobs are
+left on the phone.

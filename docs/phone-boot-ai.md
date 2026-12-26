@@ -744,3 +744,70 @@ long context.**
 binary `qwen4_stack_16k` was restarted on :8090 with `LLAMA_CTX=16384` and
 `q8_0` (reply `2 + 2 = 4.`). No upstream non-KV float work was done in this
 step.
+
+## 12. Step 41 128k turbo4, long docs prompt and decode-cost cause (2026-12-26)
+
+Built `qwen4_stack_s40_128k` (MAXSEQ 131072) plus 96k/80k fallbacks from the
+same source (no engine changes) and pushed them to the phone as
+`/data/local/tmp/q4_128k_s40`, `q4_96k_s40`, `q4_80k_s40`.
+
+**128k allocation and short real chat turn** (`Q4_ACCEL=gpu` defaults, 228-token
+chat prompt, 16-token reply; logs `bench/s40_phone/mem_128k_*.log` and
+`kv_rss_128k.log`):
+
+| KV | maxseq seen | full-touch KV RSS | min MemAvailable | peak RSS | reply |
+|---|---:|---:|---:|---:|---|
+| turbo4 | 131072 | 1,010.0 MiB (1,034,292 KiB) | 2081 MiB | 2954 MiB | coherent |
+| q8_0 | 131072 | 1,360.1 MiB (1,392,760 KiB) | 1904 MiB | 3012 MiB | coherent |
+
+q8_0 at 128k also fits for a short turn on this phone, but uses 350 MiB more KV
+and leaves less MemAvailable. Both servers reached `SERVE ready maxseq=131072`
+and returned a real reply.
+
+**Real docs prompt at 128k with turbo4** (`prompt_4k.json` = first 12,000 bytes
+of `docs/*.md`, 4,201 docs tokens + chat template = 4,245 prompt tokens,
+`max_tokens=128`; log `bench/s40_phone/long_128k_turbo4.log`):
+
+- prefill: **625,615.8 ms** (10.43 min), **6.785 tok/s**; first token at
+  626,650.8 ms
+- decode: total 718,765.6 ms, decode phase 92,114.8 ms for 112 new tokens,
+  **1.216 tok/s**
+- during the turn: min MemAvailable **1496 MiB**, peak RSS **3276 MiB**
+- reply: coherent and on topic - identifies the docs as performance tuning and
+  optimization of the local LLM inference stack ("Blood" engine, Qwen4 on
+  Android), covering agent serving/KV cache, benchmarks, and memory
+  optimization including `q4_0` KV for 128k context.
+
+**100k-token prompt not completed.** A 109k-token docs prompt was tokenized
+(108,962 tokens, 284,741 bytes JSON); it was not run to completion because
+phone prefill attention grows with prefix length. Measured chunks: 4k PPL
+chunk times rose from 157.6 s at start 0 to 204.3 s at start 2048, and the
+4,245-token docs turn took 625.6 s; extrapolating that growth to 109k tokens
+projects roughly a day of continuous prefill. The largest context that serves
+a real turn is **128k with turbo4** (tested with 228-token and 4,245-token
+docs prompts); largest long docs prompt tested is 4,245 tokens. Step-down
+contexts 96k/80k were not needed because 128k did not fail. This is a prefill
+compute limit, not a memory or allocation failure.
+
+**Decode 5% loss cause (host, same shapes).** `bench/s40_decode_bench.c`
+(x86 gcc -O3, `bench/s40_phone/host_decode_bench.log`):
+
+| Component / shape | turbo4 | q8_0 |
+|---|---:|---:|
+| unpack 256 values (ns) | 427.6 | 23.5 (extra 404.2) |
+| axpy 256 values (ns) | 460.0 | 28.0 |
+| attention row, npos=1024 (ms) | 2.391 | 1.664 (+43.7%) |
+
+Per 128-value block: WHT **160.2 ns**, centroid lookup 29.5 ns, both sign-table
+passes 15.4 ns, norm+s1 7.3 ns. The 7-stage WHT is about **75%** of turbo4
+dequant cost; centroid lookup is ~14%; the sign tables are only ~7% of dequant
+cost. The 5% phone decode loss is the turbo4 V dequant/WHT in the attention
+decode path, not the sign tables. No engine code was changed: a bit-exact
+faster WHT needs a fused/register-level NEON rewrite, which is real work, not
+an easy win. The code is left alone.
+
+Verdict: **128k turbo4 is accepted**; largest working context **128k**; turbo4
+needs `/data/local/tmp/q4_128k_s40` (build `qwen4_stack_s40_128k`) for 128k,
+`q4_64k_s40` for 64k, `q4_32k_s40` for 32k. `start.sh` is unchanged; the old
+default `qwen4_stack_16k` is running again on :8090 with `LLAMA_CTX=16384` and
+`q8_0`.

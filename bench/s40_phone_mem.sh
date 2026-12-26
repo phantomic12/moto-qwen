@@ -13,7 +13,7 @@ FILL=""
 i=0
 while [ $i -lt 200 ]; do for w in $WORDS; do [ $i -lt 200 ] && FILL="$FILL $w" && i=$((i + 1)); done; done
 printf '{"prompt":"Short memory probe.%s","max_tokens":16}\n' "$FILL" > bench/s40_phone/prompt.json
-MSYS2_ARG_CONV_EXCL='*' $ADB shell 'sh /data/local/tmp/qwen4chat/stop.sh 2>/dev/null || true; killall qwen4-chat-server q4_32k_s40 q4_64k_s40 qwen4_stack_64k 2>/dev/null || true'
+MSYS2_ARG_CONV_EXCL='*' $ADB shell 'sh /data/local/tmp/qwen4chat/stop.sh 2>/dev/null || true; killall qwen4-chat-server q4_32k_s40 q4_64k_s40 q4_80k_s40 q4_96k_s40 q4_128k_s40 qwen4_stack_64k 2>/dev/null || true'
 sleep 1
 MSYS2_ARG_CONV_EXCL='*' $ADB push bench/s40_phone/prompt.json /data/local/tmp/s40_prompt.json >/dev/null
 MSYS2_ARG_CONV_EXCL='*' $ADB shell "cd $QQ && LLAMA_CTX=$SEQ Q4_KV=$KV QWEN4_CHAT_BLOOD=$BIN sh $QQ/start.sh" > /tmp/s40_start.txt 2>&1
@@ -32,7 +32,7 @@ sleep 2
 sample() {
   MSYS2_ARG_CONV_EXCL='*' $ADB shell 'cat /proc/meminfo; ps -A -o RSS,NAME 2>/dev/null' | awk '
     /^MemAvailable:/{avail=int($2/1024)}
-    /q4_32k_s40|q4_64k_s40|qwen4_stack_64k/{rss=int($1/1024); if(rss>peak)peak=rss; if(!got){peak=rss;got=1}}
+    /q4_32k_s40|q4_64k_s40|q4_80k_s40|q4_96k_s40|q4_128k_s40|qwen4_stack_64k/{rss=int($1/1024); if(rss>peak)peak=rss; if(!got){peak=rss;got=1}}
     END{print avail, peak}'
 }
 BEFORE=$(sample); echo "before $BEFORE"

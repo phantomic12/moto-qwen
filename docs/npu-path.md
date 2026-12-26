@@ -792,3 +792,17 @@ not done this turn. Details in section 9 of `tools/npu/npu-expert/STREAMING.md`.
   <https://github.com/mlc-ai/mlc-llm/issues/1689>
 - ailia LLM QNN: <https://docs.ailia.ai/en/llm/qnn.html>,
   <https://docs.ailia.ai/en/llm/qnn-bench.html>
+
+
+### 1,024-token streamed W8 layer 11 (2026-12-26)
+
+Built 192 B64 W8 real expert contexts/blobs (4 MiB each, 768 MiB) with a
+shared activation envelope covering both 256 and 1,024 batches. New
+`qnn_stream` tool reads one 1 GiB per-layer file with a 512 MiB double buffer
+(reader thread overlaps next chunk read with execute). Layer 11 ran (only
+layer with real routing dumps/contexts): max_abs 0.000453, mean_abs 0.000013,
+rel_L2 0.019025, worst token 0.000453, 0 tokens >0.01; wall 899-941 ms
+(median/ best 899 ms), achieved read 1.39-1.55 GB/s, execute 236-245 ms (260
+B64 calls), peak RSS 544 MiB. 40-layer extrapolation (not measured; other
+layers not run): 35.95 s vs CPU 48.8 s, 1.36x faster. Details in section 10e
+of `tools/npu/npu-expert/STREAMING.md`.

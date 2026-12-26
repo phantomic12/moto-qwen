@@ -1,0 +1,8 @@
+not running (no pidfile)
+bench/s40_phone/prompt_4k.json: 1 file pushed, 0 skipped. 66.3 MB/s (12546 bytes in 0.000s)
+started pid=10350 listen=0.0.0.0:8090 blood=/data/local/tmp/q4_128k_s40 ctx=131072 kv=turbo4 log=/data/local/tmp/qwen4chat/qwen4-chat.log
+ready=1
+before 2996 38
+result ctx=131072 kv=turbo4 ready=1 samples=321 before="2996 38" during_min_avail_mib=1496 during_peak_rss_mib=3276 after="2888 2418" resp={"reply":"\u003cthink\u003e\u003c/think\u003eThe main topic is **performance tuning and optimization of a local LLM inference stack** (specifically the \"Blood\" engine running Qwen4 models on an Android device).\n\nIt covers:\n*   **Agent serving:** KV cache management, prefix reuse, and tool calling.\n*   **Performance benchmarking:** Prefill sweeps, token generation rates, and context ceiling tests.\n*   **Memory optimization:** Implementing and validating `q4_0` KV quantization to support 128k context windows on limited hardware.","tokens":113,"ms":718765.613,"first_token_ms":626650.818,"encode_ms":1035.023,"prefill_ms":625615.795,"prompt_tokens":4245,"tokens_per_s":0.157,"prefill_tokens_per_s":6.785}
+stopped pid=10350
+RC=0
