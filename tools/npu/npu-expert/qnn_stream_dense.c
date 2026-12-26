@@ -91,6 +91,10 @@ static void *reader_main(void *arg) {
             if (got <= 0) break;
             total += got;
         }
+        if (total < (ssize_t)r->chunk && total > 0 && c == r->nchunk - 1) {
+            memset(r->buf[b] + total, 0, r->chunk - (size_t)total);
+            total = (ssize_t)r->chunk;
+        }
         double t = now_ms() - a;
         pthread_mutex_lock(&r->mu);
         r->ready[b] = (total == (ssize_t)r->chunk) ? 1 : -1;

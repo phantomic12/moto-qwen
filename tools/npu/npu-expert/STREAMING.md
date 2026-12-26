@@ -1012,3 +1012,8 @@ Each block is encoded from its own routed rows, so no block clips by
 construction; using block 11's range for all blocks would clip h at blocks
 21/22 and y at many blocks. The resumable one-block-at-a-time fixed build
 (`build_all40_fix.sh`) is running in the background; log `build40_progress.log`.
+
+
+### 11d block 0 end-to-end NPU result
+
+Block 0 was run end to end with `qnn_stream_dense` on the phone using context `ctx/l11_blk0_b64_fix/real_blk0_e0_b64.htp.bin`, dense file `data/l11_blk0_dense.bin` (724,071,936 bytes), and `dump40/blk00.{x,ids,w}` (1,024 tokens, B64). The run was correct: `[routing] distinct=226 passes=255`, `[wsum] bad_tokens=0 worst_diff=0.000000`, and output size 8,388,608 bytes (1024x2048 floats). The first run while the 40-block build was running gave wall 1299.9 ms, execute 252.2 ms, and read 0.670 GB/s; a later run with shorter-read tolerance gave wall 1046.4 ms, execute 265.1 ms, and read 1.008 GB/s. The read bottleneck is the phone reading the 724 MB dense file while the build loads the same phone, so timing under build load is not fair. The padded dense file added 30 zero payloads (96,115,200 bytes, 13.3% extra read) solely to satisfy the fixed full-chunk read; the reader now accepts a short final chunk and zeros the remainder, so the unpadded file works. The fair 40-block sweep must run on an idle phone after the build finishes.
