@@ -39,3 +39,4 @@ rtwo-backups/
 
 # boot-ai build output and local test files
 tools/boot-ai/bin/
+tools/npu/npu-expert/dump40/
