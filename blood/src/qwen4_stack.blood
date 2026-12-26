@@ -1201,29 +1201,29 @@ fn prefill_ple_batch(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, id
 
 fn prefill_batched_qkv_env() -> bool needs { std.sys.Env } {
     match std.sys.Env.var("Q4_PREFILL_BATCHED_QKV") {
-        .Some(v) => v == "1",
-        .None => false,
+        .Some(v) => v != "0",
+        .None => true,
     }
 }
 
 fn prefill_batched_hc_env() -> bool needs { std.sys.Env } {
     match std.sys.Env.var("Q4_PREFILL_BATCHED_HC") {
-        .Some(v) => v == "1",
-        .None => false,
+        .Some(v) => v != "0",
+        .None => true,
     }
 }
 
 fn prefill_batched_ple_env() -> bool needs { std.sys.Env } {
     match std.sys.Env.var("Q4_PREFILL_BATCHED_PLE") {
-        .Some(v) => v == "1",
-        .None => false,
+        .Some(v) => v != "0",
+        .None => true,
     }
 }
 
 fn prefill_batched_attn_env() -> bool needs { std.sys.Env } {
     match std.sys.Env.var("Q4_PREFILL_BATCHED_ATTN") {
-        .Some(v) => v == "1",
-        .None => false,
+        .Some(v) => v != "0",
+        .None => true,
     }
 }
 

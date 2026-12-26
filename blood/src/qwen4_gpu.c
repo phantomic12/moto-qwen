@@ -1035,7 +1035,7 @@ static int q4_prefill_batched_qkv_enabled(void) {
     static int mode = -1;
     if (mode < 0) {
         const char *e = getenv("Q4_PREFILL_BATCHED_QKV");
-        mode = (e && e[0] == '1') ? 1 : 0;
+        mode = (e && e[0] == '0') ? 0 : 1;
     }
     return mode;
 }
@@ -1122,7 +1122,7 @@ static void gpu_batched_gemm_f32(const uint8_t *w, size_t wlen, uint64_t abs_off
 
 static int q4_prefill_batched_env_on(const char *name) {
     const char *e = getenv(name);
-    return (e && e[0] == '1') ? 1 : 0;
+    return (e && e[0] == '0') ? 0 : 1;
 }
 
 void q4_gpu_gemm_qkv_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,

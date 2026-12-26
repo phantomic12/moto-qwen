@@ -3,11 +3,14 @@
 Date: 2026-12-26. One 1,024-token prefill chunk on the phone, section timers
 behind `Q4_CHUNK_PROFILE=1` (off by default). Updated with the three-run
 baseline, the token-batched QKV projection experiment
-(`Q4_PREFILL_BATCHED_QKV=1`, default off), and the follow-up token-batched HC,
-PLE and attention-output sections plus last-token-only logits
+(`Q4_PREFILL_BATCHED_QKV`, introduced default off and now **default on**),
+and the follow-up token-batched HC, PLE and attention-output sections
 (`Q4_PREFILL_BATCHED_HC`, `Q4_PREFILL_BATCHED_PLE`,
-`Q4_PREFILL_BATCHED_ATTN`, `Q4_PREFILL_LAST_LOGITS`, all default off). The
-earlier single-run profile from commit `2fa1216` is kept below for reference.
+`Q4_PREFILL_BATCHED_ATTN`, now **default on**; `Q4_PREFILL_LAST_LOGITS`
+stays default off because serving already computes only last-token logits).
+The earlier single-run profile from commit `2fa1216` and the default-off
+measurements are kept below for history; the shipped defaults, 8-turn
+session, thermal log and remaining sections are at the end.
 
 ## Measurement setup
 
@@ -172,7 +175,7 @@ off vs on was byte-identical (`cmp` exit 0, 993,280 B, sha256
 outputs stayed identical, the f32 reference fallback comparison was not
 needed.
 
-## Token-batched HC, PLE and attention output (follow-up flags, default off)
+## Token-batched HC, PLE and attention output (introduced default off; shipped default on)
 
 ### Binaries, phone state and measurement protocol
 
@@ -464,3 +467,149 @@ pieces about 0.68 s gives about **172 s (about 81% of the 212.77 s chunk)**.
 The routed expert MoE is 22.32 s (10.5%), the MoE router/quant/group is
 3.67 s (1.7%), recurrent and full attention cores are 3.70 s (1.7%), and the
 remaining PLE/norm/combine/softmax/embedding/remainder work is about 11.05 s.
+
+
+## Shipped defaults, real 8-turn agent session, thermal log and remaining sections (2026-12-26)
+
+### Defaults and server build
+
+`Q4_PREFILL_BATCHED_QKV`, `Q4_PREFILL_BATCHED_HC`, `Q4_PREFILL_BATCHED_PLE` and
+`Q4_PREFILL_BATCHED_ATTN` now default **on** (unset = on, explicit `0` = off).
+`Q4_PREFILL_LAST_LOGITS` stays default **off**: with `Q4_PPL=1` off, serving
+already skips the 1,024-token PPL head and computes only the final token logits
+(~94 ms), so the old 35 s `lm_head` block was a benchmark artifact.
+
+Rebuilt the 16k cache server binary on Fedora with
+`bench/build_maxseq.sh 16384 16k_cache`; phone file
+`/data/local/tmp/qwen4_stack_16k_cache`, **895,200 B**, sha256
+`1aa489416c473cba4b441b3b9ca5a7cdb1c728689c194a760952568d1b3d816d`.
+The server was stopped and restarted from `/data/local/tmp/qwen4chat` with
+`LLAMA_CTX=16384 Q4_KV=q8_0 Q4_ACCEL=off Q4_THREADS=8 Q4_PREFILL_BATCH=1024
+Q4_KV_DIR=/data/local/tmp/qwen4chat/kv_sess_1226 sh start.sh`. It selected the
+rebuilt `/data/local/tmp/qwen4_stack_16k_cache` (`maxseq=16384`) and `/healthz`
+returned `ok`. The four batch flags were unset (default on); LAST was unset
+(default off); `Q4_ACCEL=off` makes the CPU batched path active (the old
+baseline used the `start.sh` default `Q4_ACCEL=gpu Q4_GPU_TB=4 Q4_GPU_LWS=64
+Q4_PREFILL_BATCH=1024`). `Q4_KV_DIR` pointed at a fresh cache directory so turn
+1 was a fresh prefill; prefix reuse worked on turns 2-8.
+
+### Real 8-turn HTTP agent session
+
+Same harness and prompt growth as `bench/agent_128k.json` (8 turns, 24 reply
+tokens/turn, `max_tokens=24`). New files: `bench/agent_128k_batched.csv`,
+`bench/agent_128k_batched.json`, `bench/agent_128k_batched.log`; sampler
+export `bench/thermal_session_1226.csv`. Session wall time from client start to
+last reply was 269 s (start epoch 1798293413, end 1798293682); the sum of server
+turn totals is 259.06 s. Replies stayed tool calls and all 8 turns completed
+with `reuse=yes` from turn 2 onward.
+
+| Metric | Baseline `agent_128k.json` | New batched default | Change |
+|---|---:|---:|---:|
+| Session prefill (all 8 turns) | 183.30 s | **165.26 s** | -18.04 s (1.109x) |
+| Session decode (all 8 turns) | 100.00 s | **91.04 s** | -8.96 s (1.098x) |
+| Session total (sum of turns) | 286.27 s | **259.06 s** | -27.21 s (1.105x) |
+| First turn prefill | 22.83 s | **18.97 s** | -3.86 s |
+| First turn decode | 10.65 s | **10.32 s** | -0.33 s |
+| First turn total | 33.55 s | **29.35 s** | -4.20 s |
+| Follow-up turns (2-8) prefill | 160.47 s | **146.29 s** | -14.18 s |
+| Follow-up turns (2-8) decode | 89.35 s | **80.72 s** | -8.63 s |
+| Follow-up turns (2-8) total | 252.72 s | **229.71 s** | -23.01 s |
+
+Per-turn new prefill: 108 -> 18.97 s, 185 -> 26.86/28.72/28.87/29.94 s,
+37 -> 10.09/11.11/10.70 s; decode 10.10-12.16 s per turn. Min MemAvailable was
+3,042-3,234 MiB (baseline 1,933-2,264 MiB). The baseline server ran the old GPU
+default; the new run uses the default-on CPU batched path with `Q4_ACCEL=off`
+and 8 threads, so the gain is the shipped code path restarted on the same
+session, not a same-`Q4_ACCEL` A/B.
+
+### 5 s temperature and clock log during the session
+
+The on-phone sampler (`dumpsys thermalservice` CPU0-7 temperatures and
+`/sys/devices/system/cpu/cpuN/cpufreq/scaling_cur_freq` for CPU0-7) ran during
+the session at 5 s intervals (52 rows; 51 inside the session window, first
+sample at +3 s and last at +265 s). Clusters measured on the phone: little
+CPU0-2 (max 2.016 GHz), big CPU3-7 (CPU3-6 max 2.803 GHz, CPU7 max 3.187 GHz).
+Big-cluster clock is the mean of CPU3-7; little-cluster clock is the mean of
+CPU0-2.
+
+- **Temperatures:** big-cluster mean ranged 34.6-86.2 C; little-cluster mean
+  ranged 37.3-80.4 C. First-third means were 77.4 C big / 71.9 C little;
+  last-third means were 72.9 C big / 71.8 C little (temperatures fall after the
+  clock cap engages). Peak big-cluster mean was 86.2 C at +45 to +50 s.
+- **Start clocks:** first loaded sample (+3 s) was 2.880 GHz big (CPU3-6
+  2.803 GHz, CPU7 3.187 GHz) and 2.016 GHz little.
+- **Clock drop:** at the +29 s sample the big mean briefly read 1.540 GHz
+  (three big cores at 0.61-0.86 GHz) and recovered to 2.880 GHz by +35 s; that
+  was a short lull/partial-core sample, not a thermal cap. The **first
+  sustained drop below 90% of start** was at **+87 s (1 min 27 s into the
+  session)**: big mean 2.170 GHz (75.3% of 2.880; CPU3-6 2.1888 GHz, CPU7
+  2.0928 GHz), and it stayed below 90% for the rest of the session. Literal
+  first sample below 90% was the +29 s lull. The little-cluster clock stayed
+  at 2.016 GHz except short lull dips.
+- **Average clocks:** first third (samples +3 to +87 s): big **2.738 GHz
+  (95.1% of start)**, little **1.932 GHz (95.8%)**. Last third (+182 to +265 s):
+  big **2.107 GHz (73.2%)**, little **1.998 GHz (99.1%)**.
+- **Time lost to the drop:** from +87 s to end (182 s), steady post-drop big
+  mean 2.165 GHz vs 2.880 GHz start gives a 1.330x slowdown, or **about 60 s**
+  lost; integrating each 5 s sample's `(start/current - 1) * dt` over the same
+  182 s gives **65.0 s** lost (about 25% of the 259.06 s session total).
+  Including the earlier brief lull samples gives 70.9 s, but those are
+  partial-core/lull samples rather than the sustained thermal cap. Using only
+  the CPU3-6 big-core clock (2.8032 -> 2.1888 GHz, 1.281x) gives 51.1 s.
+
+### Top remaining sections after defaults on
+
+Serving-equivalent profile: `Q4_PREFILL_LAST_LOGITS=1` plus all four batch
+flags on (`bench/ab_alllast.log`, full detail in the table above), chunk total
+**145,802.177 ms** = 145.802 s. The 35.25 s `lm_head` line in the full-PPL
+`all` run is PPL-only; serving's last-token head is 93.8 ms.
+
+| Rank | Section | ms | Share |
+|---:|---|---:|---:|
+| 1 | norm and elementwise ops (`norm_elementwise`) | 49,053.317 | 33.64% |
+| 2 | dense shared FFN (`dense_shared_ffn`) | 27,989.284 | 19.20% |
+| 3 | attention QKV projection | 25,379.866 | 17.41% |
+| 4 | routed expert MoE | 24,325.836 | 16.68% |
+| 5 | attention output projection | 10,973.245 | 7.53% |
+| 6 | attention scores and softmax | 4,489.606 | 3.08% |
+| 7 | MoE router, token quant and grouping | 3,230.628 | 2.22% |
+| 8 | remainder | 219.983 | 0.15% |
+| 9 | lm_head and sampling (serving, last token only) | 93.822 | 0.06% |
+| 10 | attention KV write | 46.590 | 0.03% |
+
+### What the biggest section is made of now
+
+`norm_elementwise` (49,053.317 ms) is:
+
+- `hc_mix` 37,954.305 ms: HC low-rank projection **34,951.774 ms**, HC RMS
+  norm 1,515.052 ms, HC gate/sigmoid mix 1,487.479 ms;
+- PLE 10,211.548 ms: BF16 `ple_proj` **2,866.111 ms**, PLE n-gram lookup,
+  norms, conv and gates 7,345.437 ms;
+- `hc_combine` 207.737 ms;
+- full-attention Q/K norm, RoPE and gate prep 550.283 ms;
+- embedding dequant/setup 129.444 ms.
+
+The matmul part is 37,817.885 ms (HC low-rank 34.951 s + PLE BF16 projections
+2.866 s); non-matmul HC norm/gate/combine, PLE lookup/norm/conv and full-attn
+prep is 11,235.432 ms. The largest single part is HC low-rank:
+
+- **Shape/work:** 80 calls (2 mixes x 40 layers): down Q8_0 260 x 8192, up
+  Q4_K 8192 x 256; 1,024 tokens processed in 8 token blocks of 128.
+- **Bytes read (weights):** down block is 34 B per 32 values:
+  260 x 256 x 34 = 2,263,040 B per call, x 80 calls x 8 token blocks =
+  1,448,345,600 B. Up: 8192 rows x 144 B = 1,179,648 B per call, x 80 x 8 =
+  754,974,720 B. Total **2,203,320,320 B = 2.203 GB (2.052 GiB)**. This counts
+  weight bytes actually streamed once per 128-token block; q8 activation rows
+  are much smaller per block and stay in cache, so DRAM weight traffic is this
+  2.203 GB.
+- **FLOPs:** down 260 x 8192 x 1,024 x 80 = 174,483,046,400 MAC; up
+  8192 x 256 x 1,024 x 80 = 171,798,691,840 MAC; total 346,281,738,240 MAC =
+  **692,563,476,480 FLOP (692.56 GFLOP)**.
+- **Measured rate:** 34.951774 s -> **19.8 GFLOP/s** and **63.0 MB/s** weight
+  traffic; arithmetic intensity is **314 FLOP per weight byte**. Weight traffic
+  is tiny compared with the phone's memory bandwidth, so this is **not
+  memory-bandwidth-bound**: it is compute/instruction-bound (weight unpack,
+  q8 scaling, dot work and pool overhead keep it at 19.8 GFLOP/s). PLE BF16
+  projections are 335,544,320 B weight reads and 42.95 GFLOP in 2.866 s ->
+  15.0 GFLOP/s, 117 MB/s. Whole `norm_elementwise` matmul traffic is 2.539 GB
+  for 735.51 GFLOP in 49.05 s -> 15.0 GFLOP/s, 51.8 MB/s.
