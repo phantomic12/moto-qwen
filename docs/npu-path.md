@@ -727,6 +727,22 @@ override path, not wired in our scripts. Gates 1 and 2 (speed, accuracy) were
 not reached; nothing ran on the phone this test. Details in section 8 of
 `tools/npu/npu-expert/STREAMING.md`.
 
+### Hidden-tensor range fix from real activations (2026-12-26, sixth test)
+
+Measured true float32 ranges of all activation tensors on the real 256-token
+layer-11 batch and overrode the three whose default range the data exceeds:
+gate [-4.3164, 4.4743] (default -3.6720/3.8630), silu [-0.2785, 4.4238]
+(default -0.2785/3.7835), h [-4.8996, 5.5782] (default -4.5582/3.9468). x,
+up, sig, y kept defaults. Built with `--quantization_overrides` (bitwidth 16,
+real min/max for those 3 tensors).
+
+Layer-11 256-token prototype vs raw float32 NEON (synthetic weights, real
+routing): max_abs 0.146881 -> **0.001498**, mean_abs 0.001141 -> 0.000232,
+rel_L2 0.026124 -> **0.001001**; 0 of 256 tokens exceed 0.002 (row 248:
+0.1467 -> 0.0013; row 0: 0.0010). Accuracy gate passed. Step 3 (152
+real-weight blobs, real-weight layer, 1,024-token double-buffer stream) was
+not done this turn. Details in section 9 of `tools/npu/npu-expert/STREAMING.md`.
+
 ## Sources (all accessed 2026-12-21)
 
 - QAIRT supported devices / backends (2026-12-01, 2026-11-09):

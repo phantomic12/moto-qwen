@@ -1,0 +1,8 @@
+[mem] start                  VmRSS=3308 kB VmHWM=3308 kB MemAvailable=2699088 kB
+[setup] graph=expert_b16_w4_fix in=32768 out=32768 in_scale=0.000150892796 in_off=-43737 out_scale=6.46921253e-05 out_off=-32945 weights_buffer=2097152 finalize_ms=12.939
+[routing] pairs=2048 distinct=152 toks_per_hit=13.474 max_cnt=99 Bshape=16 passes=233 overflow_experts=40
+[tokscale] off T=3.289161 (token maxabs scan 2.55 ms)
+[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=152 calls=233 read_bytes=318767104 read_MiB=304.0 read_ms=267.3 read_GB_s=1.193 copy_ms=15.2 prep_ms=11.3 exec_ms=160.9 call_ms=0.690 acc_ms=6.4 wall_ms=461.1
+[layer] wrote data/npu_fix_l11.f32 (256x2048 floats)
+[mem] end                    VmRSS=18588 kB VmHWM=20860 kB MemAvailable=2646600 kB

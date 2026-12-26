@@ -497,6 +497,48 @@ So gate 1 (fp16 execute time vs int16) and gate 2 (accuracy on real rows) were
 not reached: no W4+FP16 expert graph could be built with the current converter
 CLI. Nothing was run on the phone; no blobs were made; `/data` stays 422G free.
 
+## 9. Hidden-tensor range fix from real activations (2026-12-26, sixth test)
+
+Measured true float32 ranges of every activation tensor of the synthetic
+expert on the real 256-token layer-11 batch (`moe_l11_256.x`) and compared
+them with the graph defaults (calibrated on 128 rows of `moe_l11_x`):
+
+| Tensor | Graph default min/max | Real 256-row min/max | Changed |
+|---|---|---|---|
+| x | -6.5996 / 3.2892 | inside | no |
+| gate | -3.6720 / 3.8630 | -4.3164 / 4.4743 | **yes** |
+| up | -3.5441 / 4.2691 | -3.5372 / 3.7290 | no |
+| sig | 0.0000 / 1.0000 | 0.0132 / 0.9887 | no |
+| silu | -0.2785 / 3.7835 | -0.2785 / 4.4238 | **yes** |
+| h | -4.5582 / 3.9468 | -4.8996 / 5.5782 | **yes** |
+| y | -2.1313 / 2.1083 | -1.9397 / 2.0025 | no |
+
+Built `expert_b16_w4_fix` with the same W4A16 flags plus
+`--quantization_overrides encodings_fix.json` (AIMET format; the three changed
+tensors set to bitwidth 16 with the real min/max). `net.json` confirms only
+those three have `is_overridden=true` and the new ranges; all other tensors
+keep their defaults.
+
+Single-expert layer prototype, 256-token layer 11 (synthetic weights, real
+routing and activations), CPU reference = raw float32 NEON, 3 runs:
+
+| Version | max_abs | mean_abs | rel_L2 | worst token | row 248 | row 0 |
+|---|---:|---:|---:|---|---:|---:|
+| before (default ranges) | 0.146881 | 0.001141 | 0.026124 | 0.1469 | 0.1467 | 0.0010 |
+| **after (gate/silu/h real ranges)** | **0.001498** | **0.000232** | **0.001001** | token 28, 0.001498 | 0.001301 | 0.001039 |
+
+After the fix **0 of 256 tokens exceed 0.002** (gate passed). Separate
+single-expert row runs failed to launch because the generator lacked numpy in
+the plain shell; the per-token values above come from the full layer run.
+Layer wall time with the fix: 437-461 ms (read 243-267 ms at 1.19-1.31 GB/s,
+exec 159-161 ms, 233 calls at 0.685 ms).
+
+Step 3 (152 real-weight blobs, real-weight layer, 1,024-token double-buffer
+stream) was **not done in this turn**; it needs the IQ2XXS down-weight
+de-quantization and 152 expert contexts, plus a check that real experts share
+activation scales when blobs are swapped. Blobs made for this test were
+removed; `/data` stays 422G free.
+
 ## Files
 
 - `readbench.c`, `run_bw.sh`, `build_readbench.sh` - cold sequential read test

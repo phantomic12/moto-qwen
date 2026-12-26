@@ -1,0 +1,4 @@
+[mem] start                  VmRSS=3200 kB VmHWM=3200 kB MemAvailable=3206444 kB
+[setup] graph=expert_b16_w4_fix in=32768 out=32768 in_scale=0.000150892796 in_off=-43737 out_scale=6.46921253e-05 out_off=-32945 weights_buffer=2097152 finalize_ms=27.688
+[genblob] wrote data/blob_b16_fix.bin bytes=2097152
+[mem] end                    VmRSS=14256 kB VmHWM=14256 kB MemAvailable=3144044 kB
