@@ -1373,3 +1373,59 @@ Thermal log (5 s samples): big cluster CPU3-7, little CPU0-2. Big mean temp 34.6
 Remaining sections in the serving-equivalent chunk (`Q4_CHUNK_PROFILE=1`, all batch flags + LAST; `bench/ab_alllast.log`, total 145,802.177 ms): `norm_elementwise` 49,053.317 ms (33.64%), `dense_shared_ffn` 27,989.284 (19.20%), QKV projection 25,379.866 (17.41%), routed MoE 24,325.836 (16.68%), attention output 10,973.245 (7.53%), attention scores/softmax 4,489.606 (3.08%), router/quant/group 3,230.628 (2.22%), remainder 219.983 (0.15%), serving lm_head 93.822 (0.06%), KV write 46.590 (0.03%). The full-PPL `all` run total 180,327.119 ms includes the benchmark-only 35.25 s PPL head.
 
 `norm_elementwise` is 37,954.305 ms `hc_mix` (HC low-rank 34,951.774, HC norm 1,515.052, HC gate/mix 1,487.479) + 10,211.548 ms PLE (BF16 `ple_proj` 2,866.111, PLE lookup/norm/conv/gate 7,345.437) + `hc_combine` 207.737 + full-attn prep 550.283 + embed 129.444. Matmul part 37,817.885 ms; non-matmul 11,235.432 ms. HC low-rank: 80 calls (2 mixes x 40 layers), down Q8_0 260x8192 and up Q4_K 8192x256, B=1024 in 8 blocks of 128. Weight reads: down 260x256x34 B x 80 x 8 = 1,448,345,600 B; up 8192x144 B x 80 x 8 = 754,974,720 B; total **2,203,320,320 B (2.203 GB, 2.052 GiB)**. FLOPs: down 174,483,046,400 MAC + up 171,798,691,840 MAC = 346,281,738,240 MAC = **692,563,476,480 FLOP (692.56 GFLOP)**. At 34.951774 s that is **19.8 GFLOP/s** and **63.0 MB/s** weight traffic, 314 FLOP/weight byte: not DRAM-bandwidth-bound; it is compute/instruction-bound (unpack, q8 scaling, dot and pool overhead). PLE BF16 projections: 335,544,320 B and 42.95 GFLOP in 2.866 s -> 15.0 GFLOP/s, 117 MB/s. Whole section matmul traffic 2.539 GB / 735.51 GFLOP in 49.05 s -> 15.0 GFLOP/s, 51.8 MB/s.
+
+
+## Step 40: CPU clock control and long-run thread setting (2026-12-26)
+
+### Clock and governor files
+
+All 8 cores have `/sys/devices/system/cpu/cpuN/cpufreq` (symlinks to `policyN`). Policies: `policy0` = CPU0-2 (little), `policy3` = CPU3-6 (big), `policy7` = CPU7 (prime). Every core has `scaling_governor`, `scaling_min_freq`, `scaling_max_freq`, `scaling_cur_freq`, `cpuinfo_min_freq`, `cpuinfo_max_freq`, `scaling_available_governors`, `scaling_available_frequencies`, `scaling_boost_frequencies`, `scaling_driver` (all `qcom-cpufreq-hw`), `scaling_setspeed` (`<unsupported>`), `stats` and `walt`.
+
+- **Stock values:** governor `walt` on all 8 cores; little CPU0-2 `scaling_min_freq=556800`, `scaling_max_freq=2016000` (`cpuinfo_min_freq=307200`); big CPU3-6 `scaling_min_freq=614400`, `scaling_max_freq=2803200` (`cpuinfo_min_freq=499200`); prime CPU7 `scaling_min_freq=864000`, `scaling_max_freq=3187200` (`cpuinfo_min_freq=595200`). Available governors on every core: `walt conservative powersave performance schedutil`.
+- **Writable by adb shell:** nothing in these clock files. `scaling_governor` is `root:root` mode 644; `scaling_min_freq` and `scaling_max_freq` are `system:system` mode 664. `adb shell` is uid 2000(shell), not in group `system`; test writes of the current stock values returned `Permission denied` with rc=1. Root via `/debug_ramdisk/su` exists (Magisk) but every root write command needs device approval; `request_elevation` timed out three times, so no clock file was written by us. Pinning settings (b/c) were **not run**; whether pinning helps or gives back any of the 65 s is unproven.
+- **Thermal protection:** no thermal setting was changed and no limit above stock was requested. Under sustained load the vendor thermal engine itself lowered `scaling_max_freq` to `2188800` (CPU3-6) and `2092800` (CPU7); after cooldown it restored stock `2803200`/`3187200` (verified on all 8 cores: `walt`, 556800/2016000 little, 614400/2803200 big, 864000/3187200 prime). No pinning is left on.
+
+### Rotated 1,024-token bench (server stopped)
+
+Binary `/data/local/tmp/q4_allbatch`, same all+LAST flags as the 145.80 s chunk: `Q4_ACCEL=off Q4_PREFILL_BATCH=1024 Q4_PROFILE=0 Q4_PPL=1 Q4_KV=q8_0 Q4_CHUNK_PROFILE=1 Q4_PREFILL_BATCHED_QKV=1 Q4_PREFILL_BATCHED_HC=1 Q4_PREFILL_BATCHED_PLE=1 Q4_PREFILL_BATCHED_ATTN=1 Q4_PREFILL_LAST_LOGITS=1`; prompt `step29_ppl_text_4k.txt`, mode PPL, B=1024. Runs used the rotated order `default8,t4,t6,t4,t6,default8,t6,default8,t4`; each exited 0 and printed `ppl_done count=1024`. A 5 s phone sampler recorded CPU0-7 temperatures and `scaling_cur_freq`; big-core clock is the mean of CPU3-7 and peak temperature is the peak mean of CPU3-7. Each run's data are in `bench/thermal_clock_bench_1226.csv`.
+
+| Setting | Run (order) | Chunk s | Avg big clock GHz | Peak big temp C |
+|---|---:|---:|---:|---:|
+| default (`Q4_THREADS=8`) | 1 | 112.19 | 2.779 | 86.0 |
+| default (`Q4_THREADS=8`) | 6 | 128.71 | 1.929 | 86.4 |
+| default (`Q4_THREADS=8`) | 8 | 133.20 | 1.691 | 79.0 |
+| `Q4_THREADS=4` | 2 | 101.88 | 2.569 | 84.6 |
+| `Q4_THREADS=4` | 4 | 106.84 | 2.256 | 86.2 |
+| `Q4_THREADS=4` | 9 | 123.81 | 1.781 | 73.9 |
+| `Q4_THREADS=6` | 3 | 118.65 | 2.643 | 89.1 |
+| `Q4_THREADS=6` | 5 | 125.09 | 2.034 | 83.8 |
+| `Q4_THREADS=6` | 7 | 146.66 | 1.767 | 73.7 |
+
+| Setting | Median chunk s | Spread s (max-min) | Median avg big clock GHz | Median peak big temp C |
+|---|---:|---:|---:|---:|
+| default (`Q4_THREADS=8`) | 128.71 | 21.01 | 1.929 | 86.0 |
+| `Q4_THREADS=4` | **106.84** | 21.93 | 2.256 | 84.6 |
+| `Q4_THREADS=6` | 125.09 | 28.01 | 2.034 | 83.8 |
+| pinned 2.17 GHz / 1.90 GHz | not run | - | - | - |
+
+Little-cluster peak mean temperatures were 81.7/82.3/78.7 C (default), 80.0/81.2/70.4 C (t4), and 81.9/78.7/70.5 C (t6). Run 1 started cool; the rotated sequence heats the phone and the vendor cap steps from 2.88 GHz to 2.19 GHz and then 1.92 GHz, so average clock falls over the bench. `Q4_THREADS=4` is still fastest at every comparable position: 101.88 vs 112.19 s next to default at the cool start, 106.84 vs 118.65 s next to t6, and 123.81 vs 133.20/146.66 s at the hot end. With 4 or 6 threads some big cores idle at low clock, so their big-core mean clock is lower even when active cores run at cap; the win is fewer slow/little-core stragglers, not a higher peak clock.
+
+- **Best setting:** `Q4_THREADS=4`, median **106.84 s**. That is **-21.87 s (-17.0%, 1.205x)** vs default 8-thread 128.71 s, **-18.25 s (-14.6%, 1.171x)** vs `Q4_THREADS=6`, and **-38.96 s (-26.7%, 1.365x)** vs the previous all+LAST 8-thread hot-run reference 145.80 s.
+- **Pinning:** not tested (no write permission); no evidence that pinning gives back any of the 65 s, and no pinning default was added.
+
+### Real 8-turn session on the best setting
+
+Restarted the rebuilt 16k cache server with `LLAMA_CTX=16384 Q4_KV=q8_0 Q4_ACCEL=off Q4_THREADS=4 Q4_PREFILL_BATCH=1024 Q4_KV_DIR=/data/local/tmp/qwen4chat/kv_sess_1226_t4`; four batch flags unset (default on), LAST off, maxseq=16384, `/healthz` = `ok`. Phone was cool at start (CPU ~37-41 C). Files: `bench/agent_128k_batched_t4.csv`, `.json`, `.log`; client wall 250 s, turn sum **240.01 s**.
+
+| Metric | Original baseline | Batched 8-thread | Batched 4-thread |
+|---|---:|---:|---:|
+| Prefill | 183.30 s | 165.26 s | **147.35 s** |
+| Decode | 100.00 s | 91.04 s | **89.63 s** |
+| Total | 286.27 s | 259.06 s | **240.01 s** |
+| Turn 1 prefill / decode / total | 22.83 / 10.65 / 33.55 s | 18.97 / 10.32 / 29.35 s | **14.87 / 9.43 / 24.36 s** |
+
+Against the 259.06 s batched 8-thread session, 4 threads is **-19.05 s (-7.35%, 1.079x)** total, prefill **-17.91 s**, decode **-1.41 s**. Prefix reuse held on turns 2-8, replies stayed tool calls, min MemAvailable was 2,988-3,267 MiB.
+
+### Start script change
+
+`tools/qwen4-chat/start.sh` now has one added line after the prefill-batch export: `export Q4_THREADS="${Q4_THREADS:-4}"`. Aarch64 Blood already defaulted to 4 threads, so this makes the winning setting explicit. No pinning or governor setting is in the start script. The batched CPU path still needs `Q4_ACCEL=off` on the restart command because `start.sh` keeps its existing `Q4_ACCEL=gpu` default.

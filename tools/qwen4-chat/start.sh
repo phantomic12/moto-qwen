@@ -64,6 +64,8 @@ export Q4_ACCEL="${Q4_ACCEL:-gpu}"
 export Q4_GPU_TB="${Q4_GPU_TB:-4}"
 export Q4_GPU_LWS="${Q4_GPU_LWS:-64}"
 export Q4_PREFILL_BATCH="${Q4_PREFILL_BATCH:-1024}"
+# Long-run bench best: 4 threads (also the aarch64 Blood default).
+export Q4_THREADS="${Q4_THREADS:-4}"
 if [ -z "${Q4_KV+x}" ]; then
   if [ "$CTX" -le 32768 ]; then Q4_KV=q8_0; else Q4_KV=turbo4; fi
 fi
