@@ -628,3 +628,43 @@ tokens, prompt 37 tokens, 20.47 s wall).
 `f32c` at 1,024 while `q8_0` sits 0.32 above, and host turbo4 sits 8.04 above,
 so the NEON WHT or the sign table order on ARM is probably wrong. Do not fix it
 in this task and do not touch host code; keep `q8_0` as the KV default.
+
+## 10. Step 39 turbo4 ARM investigation (2026-12-26)
+
+No turbo4 NEON code defect was found, and `blood/src/q4_kv.c` was not changed.
+Host turbo4 numbers did not move. The phone gate still fails: at 1,024 tokens
+phone `turbo4` is still `2273.7934214598` against `f32c` `2276.44906006836`
+(`-2.65564`), while `q8_0` is `2276.76471166766` (`+0.31565`). The 4k PPL and
+speed runs were not done because the gate did not pass.
+
+Checks and results:
+
+- Fresh phone rebuild from local HEAD was byte-identical to `.s38` (sha256
+  `eed25d0e...`), so the deployed binary is not stale.
+- Fixed-block test `blood/tests/q4_turbo4_block_test.c` (7 seeded blocks:
+  random, 100x, 0.001x, int8 edge, sparse, alternating, zero) was run on x86
+  gcc and ARM NDK clang. Packed and scalar checksums match exactly on every
+  block (`0x0bf80efa`, `0x35cd3307`, `0xd371f2f8`, `0x4797f17d`, `0x09eaba2a`,
+  `0x95b87c27`, `0x4d7705c5`); ARM NEON dequant is bit-exact with ARM scalar
+  (`maxabs=0x0p+0`, `neon_equal=1`).
+- `blood/tests/q4_kv_test.c` on ARM matches the host metrics exactly
+  (`turbo4 real rel_l2=0.095286 max_abs=0.096979`, `dot vs scalar 0.00000000`).
+- Synthetic attention test `blood/tests/q4_turbo4_attn_test.c` on ARM differs
+  from scalar only by FMA rounding (`maxabs=0x1.bp-23`, about `2e-7`). The
+  host-vs-ARM scalar checksum also differs only from FMA contraction in scalar
+  C; first/last values are identical.
+- On the phone with `Q4_KV_VERIFY=1`, turbo4 prefill scalar-vs-NEON `maxabs` is
+  `1.8e-6..3.9e-6` (f32c `1.9e-6..5.4e-6`). Turbo4 PPL stayed
+  `704.516921082067`.
+- A diagnostic build with all NEON attention dispatch disabled (scalar C
+  fallback) gave phone 256-token `turbo4` `704.1103512338385` and `f32c`
+  `707.9042712380291`: the scalar phone path is also below `f32c`. So the
+  sign flip is not in the NEON turbo4 WHT, dequant or dot path.
+
+Note that host and phone `q8_0` are not equal (`709.078517617741` vs
+`708.2539109266949` at 256; `2276.76471166766` vs `2275.5808135425455` at
+1,024): the remaining host-vs-phone gap comes from upstream non-KV SIMD/FMA
+rounding, not from `q4_kv.c`. `q8_0` stays the default; `start.sh` was not
+changed; the old default server was restarted on :8090 with `LLAMA_CTX=16384`.
+Added `blood/tests/q4_turbo4_block_test.c`, `blood/tests/q4_turbo4_attn_test.c`
+and `blood/tests/run-kv-tests.sh`.

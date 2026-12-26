@@ -2034,3 +2034,7 @@ Same tokenized prompts, `temp = 0.2`, seed `12345` (32-bit LCG), max 64 tokens, 
 - **Third (Python sum function)**: the first 39 token ids are identical for both engines (`71093 12305 ... 52434 709 13`), giving `def sum_list(numbers): return sum(numbers)` plus the same one-sentence explanation of Python's built-in `sum()`. llama.cpp stopped there; Blood continued with an alternative implementation without `sum()` up to the 64-token cap.
 
 Conclusion: same answers in kind, no token-id gate; quality parity is the acceptance bar for Qwen4.
+
+### KV turbo4 ARM note
+
+The turbo4 rotation, sign tables, dequant and NEON attention path were checked in Step 39: the fixed-block test matches host scalar bit-for-bit and the phone NEON-vs-scalar attention difference is only FMA rounding (`~2e-7`). Phone turbo4 still sits below `f32c` in the 256/1,024-token gate even with NEON attention disabled; the remaining difference is upstream of `q4_kv.c`. See `docs/phone-boot-ai.md` section 10.
