@@ -1,0 +1,280 @@
+[mem] start                  VmRSS=3340 kB VmHWM=3340 kB MemAvailable=3182884 kB
+[setup] graph=real_blk0_e0_b64 in=131072 out=131072 in_scale=7.83025753e-05 in_off=-34656 out_scale=8.41997899e-05 out_off=-34396 weights_buffer=4194304 finalize_ms=19.944
+[routing] pairs=8192 distinct=226 toks_per_hit=36.248 max_cnt=162 Bshape=64 passes=255 overflow_experts=26
+[dense] payload=3203840 experts=226 chunks=8 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=226 calls=255 read_bytes=724067840 read_MiB=690.5 read_ms=383.2 read_GB_s=1.889 copy_ms=52.0 prep_ms=37.5 exec_ms=205.9 call_ms=0.807 acc_ms=16.6 wall_ms=426.5
+[layer] wrote data/ser_blk0_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=234016 kB VmHWM=234016 kB MemAvailable=2943048 kB
+[mem] start                  VmRSS=3320 kB VmHWM=3320 kB MemAvailable=3206420 kB
+[setup] graph=real_blk1_e0_b64 in=131072 out=131072 in_scale=0.000136162562 in_off=-43929 out_scale=0.000133228488 out_off=-24596 weights_buffer=4194304 finalize_ms=20.037
+[routing] pairs=8192 distinct=229 toks_per_hit=35.773 max_cnt=279 Bshape=64 passes=287 overflow_experts=40
+[dense] payload=3203840 experts=229 chunks=8 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=229 calls=287 read_bytes=733679360 read_MiB=699.7 read_ms=388.8 read_GB_s=1.887 copy_ms=51.6 prep_ms=36.7 exec_ms=226.6 call_ms=0.790 acc_ms=15.7 wall_ms=441.0
+[layer] wrote data/ser_blk1_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233744 kB VmHWM=233744 kB MemAvailable=2952064 kB
+[mem] start                  VmRSS=3244 kB VmHWM=3244 kB MemAvailable=3226456 kB
+[setup] graph=real_blk2_e0_b64 in=131072 out=131072 in_scale=7.98730762e-05 in_off=-24334 out_scale=9.71478803e-05 out_off=-37029 weights_buffer=4194304 finalize_ms=18.326
+[routing] pairs=8192 distinct=234 toks_per_hit=35.009 max_cnt=582 Bshape=64 passes=287 overflow_experts=40
+[dense] payload=3203840 experts=234 chunks=8 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=234 calls=287 read_bytes=749698560 read_MiB=715.0 read_ms=524.2 read_GB_s=1.430 copy_ms=89.2 prep_ms=390.8 exec_ms=270.4 call_ms=0.942 acc_ms=42.7 wall_ms=916.7
+[layer] wrote data/ser_blk2_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233808 kB VmHWM=233808 kB MemAvailable=2946580 kB
+[mem] start                  VmRSS=3300 kB VmHWM=3300 kB MemAvailable=3220688 kB
+[setup] graph=real_blk3_e101_b64 in=131072 out=131072 in_scale=8.36577892e-05 in_off=-34237 out_scale=5.65170121e-05 out_off=-27837 weights_buffer=4194304 finalize_ms=21.024
+[routing] pairs=8192 distinct=206 toks_per_hit=39.767 max_cnt=585 Bshape=64 passes=278 overflow_experts=31
+[dense] payload=3203840 experts=206 chunks=7 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=206 calls=278 read_bytes=659991040 read_MiB=629.4 read_ms=491.1 read_GB_s=1.344 copy_ms=82.8 prep_ms=358.7 exec_ms=265.9 call_ms=0.957 acc_ms=41.7 wall_ms=882.2
+[layer] wrote data/ser_blk3_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233676 kB VmHWM=233676 kB MemAvailable=2952744 kB
+[mem] start                  VmRSS=3348 kB VmHWM=3348 kB MemAvailable=3226904 kB
+[setup] graph=real_blk4_e0_b64 in=131072 out=131072 in_scale=8.79162326e-05 in_off=-38868 out_scale=6.77855569e-05 out_off=-19938 weights_buffer=4194304 finalize_ms=19.676
+[routing] pairs=8192 distinct=217 toks_per_hit=37.751 max_cnt=414 Bshape=64 passes=279 overflow_experts=40
+[dense] payload=3203840 experts=217 chunks=7 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=217 calls=279 read_bytes=695233280 read_MiB=663.0 read_ms=490.6 read_GB_s=1.417 copy_ms=83.5 prep_ms=389.1 exec_ms=266.0 call_ms=0.953 acc_ms=44.1 wall_ms=897.2
+[layer] wrote data/ser_blk4_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233840 kB VmHWM=233840 kB MemAvailable=2951692 kB
+[mem] start                  VmRSS=3212 kB VmHWM=3212 kB MemAvailable=3215192 kB
+[setup] graph=real_blk5_e0_b64 in=131072 out=131072 in_scale=9.381993e-05 in_off=-36763 out_scale=4.23149613e-05 out_off=-32169 weights_buffer=4194304 finalize_ms=14.487
+[routing] pairs=8192 distinct=207 toks_per_hit=39.575 max_cnt=482 Bshape=64 passes=274 overflow_experts=40
+[dense] payload=3203840 experts=207 chunks=7 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=207 calls=274 read_bytes=663194880 read_MiB=632.5 read_ms=561.5 read_GB_s=1.181 copy_ms=79.6 prep_ms=333.3 exec_ms=264.8 call_ms=0.966 acc_ms=40.6 wall_ms=882.1
+[layer] wrote data/ser_blk5_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233884 kB VmHWM=233884 kB MemAvailable=2947028 kB
+[mem] start                  VmRSS=3268 kB VmHWM=3268 kB MemAvailable=3223060 kB
+[setup] graph=real_blk6_e0_b64 in=131072 out=131072 in_scale=0.000158440744 in_off=-26692 out_scale=6.39861973e-05 out_off=-34284 weights_buffer=4194304 finalize_ms=17.882
+[routing] pairs=8192 distinct=208 toks_per_hit=39.385 max_cnt=467 Bshape=64 passes=281 overflow_experts=23
+[dense] payload=3203840 experts=208 chunks=7 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=208 calls=281 read_bytes=666398720 read_MiB=635.5 read_ms=492.2 read_GB_s=1.354 copy_ms=84.2 prep_ms=407.9 exec_ms=277.7 call_ms=0.988 acc_ms=43.9 wall_ms=948.0
+[layer] wrote data/ser_blk6_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=234068 kB VmHWM=234068 kB MemAvailable=2948540 kB
+[mem] start                  VmRSS=3328 kB VmHWM=3328 kB MemAvailable=3197104 kB
+[setup] graph=real_blk7_e100_b64 in=131072 out=131072 in_scale=0.000168717903 in_off=-27092 out_scale=0.000332162017 out_off=-38339 weights_buffer=4194304 finalize_ms=17.666
+[routing] pairs=8192 distinct=212 toks_per_hit=38.642 max_cnt=473 Bshape=64 passes=288 overflow_experts=29
+[dense] payload=3203840 experts=212 chunks=7 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=212 calls=288 read_bytes=679214080 read_MiB=647.7 read_ms=565.7 read_GB_s=1.201 copy_ms=79.9 prep_ms=404.4 exec_ms=276.7 call_ms=0.961 acc_ms=42.8 wall_ms=962.0
+[layer] wrote data/ser_blk7_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233680 kB VmHWM=233680 kB MemAvailable=2932840 kB
+[mem] start                  VmRSS=3256 kB VmHWM=3256 kB MemAvailable=3193104 kB
+[setup] graph=real_blk8_e100_b64 in=131072 out=131072 in_scale=9.45011634e-05 in_off=-38519 out_scale=3.21428124e-05 out_off=-32246 weights_buffer=4194304 finalize_ms=19.187
+[routing] pairs=8192 distinct=218 toks_per_hit=37.578 max_cnt=390 Bshape=64 passes=282 overflow_experts=35
+[dense] payload=3203840 experts=218 chunks=7 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=218 calls=282 read_bytes=698437120 read_MiB=666.1 read_ms=480.5 read_GB_s=1.454 copy_ms=78.3 prep_ms=367.7 exec_ms=271.9 call_ms=0.964 acc_ms=41.8 wall_ms=859.4
+[layer] wrote data/ser_blk8_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233748 kB VmHWM=233748 kB MemAvailable=2941648 kB
+[mem] start                  VmRSS=3196 kB VmHWM=3196 kB MemAvailable=3216208 kB
+[setup] graph=real_blk9_e100_b64 in=131072 out=131072 in_scale=8.43157904e-05 in_off=-36230 out_scale=8.71046868e-05 out_off=-51593 weights_buffer=4194304 finalize_ms=14.598
+[routing] pairs=8192 distinct=205 toks_per_hit=39.961 max_cnt=273 Bshape=64 passes=271 overflow_experts=42
+[dense] payload=3203840 experts=205 chunks=7 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=205 calls=271 read_bytes=656787200 read_MiB=626.4 read_ms=470.4 read_GB_s=1.396 copy_ms=76.2 prep_ms=400.8 exec_ms=259.2 call_ms=0.956 acc_ms=43.9 wall_ms=900.3
+[layer] wrote data/ser_blk9_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233780 kB VmHWM=233780 kB MemAvailable=2951860 kB
+[mem] start                  VmRSS=3296 kB VmHWM=3296 kB MemAvailable=3199644 kB
+[setup] graph=real_blk10_e0_b64 in=131072 out=131072 in_scale=0.000130680972 in_off=-47499 out_scale=9.41774633e-05 out_off=-43601 weights_buffer=4194304 finalize_ms=18.853
+[routing] pairs=8192 distinct=197 toks_per_hit=41.584 max_cnt=484 Bshape=64 passes=269 overflow_experts=46
+[dense] payload=3203840 experts=197 chunks=7 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=197 calls=269 read_bytes=631156480 read_MiB=601.9 read_ms=521.4 read_GB_s=1.210 copy_ms=76.0 prep_ms=356.3 exec_ms=257.3 call_ms=0.957 acc_ms=42.0 wall_ms=840.2
+[layer] wrote data/ser_blk10_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233720 kB VmHWM=233720 kB MemAvailable=2953552 kB
+[mem] start                  VmRSS=3184 kB VmHWM=3184 kB MemAvailable=3228248 kB
+[setup] graph=real_blk11_e0_b64 in=131072 out=131072 in_scale=0.000131159555 in_off=-47994 out_scale=0.000402540842 out_off=-32784 weights_buffer=4194304 finalize_ms=20.436
+[routing] pairs=8192 distinct=192 toks_per_hit=42.667 max_cnt=291 Bshape=64 passes=259 overflow_experts=43
+[dense] payload=3203840 experts=192 chunks=6 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=192 calls=259 read_bytes=615137280 read_MiB=586.6 read_ms=520.3 read_GB_s=1.182 copy_ms=70.6 prep_ms=378.8 exec_ms=243.8 call_ms=0.941 acc_ms=41.3 wall_ms=855.7
+[layer] wrote data/ser_blk11_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233548 kB VmHWM=233548 kB MemAvailable=2948052 kB
+[mem] start                  VmRSS=3268 kB VmHWM=3268 kB MemAvailable=3222048 kB
+[setup] graph=real_blk12_e0_b64 in=131072 out=131072 in_scale=0.000102200611 in_off=-37621 out_scale=0.000230804042 out_off=-33077 weights_buffer=4194304 finalize_ms=20.492
+[routing] pairs=8192 distinct=189 toks_per_hit=43.344 max_cnt=665 Bshape=64 passes=254 overflow_experts=38
+[dense] payload=3203840 experts=189 chunks=6 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=189 calls=254 read_bytes=605525760 read_MiB=577.5 read_ms=432.7 read_GB_s=1.399 copy_ms=73.2 prep_ms=392.0 exec_ms=245.4 call_ms=0.966 acc_ms=44.2 wall_ms=863.5
+[layer] wrote data/ser_blk12_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233624 kB VmHWM=233624 kB MemAvailable=2949156 kB
+[mem] start                  VmRSS=3332 kB VmHWM=3332 kB MemAvailable=3225308 kB
+[setup] graph=real_blk13_e100_b64 in=131072 out=131072 in_scale=8.47151896e-05 in_off=-38193 out_scale=0.000129585722 out_off=-48618 weights_buffer=4194304 finalize_ms=19.088
+[routing] pairs=8192 distinct=200 toks_per_hit=40.960 max_cnt=355 Bshape=64 passes=254 overflow_experts=37
+[dense] payload=3203840 experts=200 chunks=7 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=200 calls=254 read_bytes=640768000 read_MiB=611.1 read_ms=511.7 read_GB_s=1.252 copy_ms=76.3 prep_ms=342.9 exec_ms=242.0 call_ms=0.953 acc_ms=41.9 wall_ms=819.4
+[layer] wrote data/ser_blk13_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233848 kB VmHWM=233848 kB MemAvailable=2950180 kB
+[mem] start                  VmRSS=3236 kB VmHWM=3236 kB MemAvailable=3225536 kB
+[setup] graph=real_blk14_e0_b64 in=131072 out=131072 in_scale=0.000117924064 in_off=-37800 out_scale=0.000156124617 out_off=-46107 weights_buffer=4194304 finalize_ms=20.089
+[routing] pairs=8192 distinct=238 toks_per_hit=34.420 max_cnt=159 Bshape=64 passes=276 overflow_experts=37
+[dense] payload=3203840 experts=238 chunks=8 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=238 calls=276 read_bytes=762513920 read_MiB=727.2 read_ms=603.3 read_GB_s=1.264 copy_ms=80.1 prep_ms=342.6 exec_ms=261.4 call_ms=0.947 acc_ms=40.7 wall_ms=878.4
+[layer] wrote data/ser_blk14_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233952 kB VmHWM=233952 kB MemAvailable=2950740 kB
+[mem] start                  VmRSS=3248 kB VmHWM=3248 kB MemAvailable=3224040 kB
+[setup] graph=real_blk15_e0_b64 in=131072 out=131072 in_scale=0.000183509124 in_off=-42711 out_scale=0.000368410925 out_off=-32008 weights_buffer=4194304 finalize_ms=19.324
+[routing] pairs=8192 distinct=189 toks_per_hit=43.344 max_cnt=436 Bshape=64 passes=269 overflow_experts=33
+[dense] payload=3203840 experts=189 chunks=6 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=189 calls=269 read_bytes=605525760 read_MiB=577.5 read_ms=489.7 read_GB_s=1.237 copy_ms=82.0 prep_ms=395.8 exec_ms=267.7 call_ms=0.995 acc_ms=43.6 wall_ms=920.1
+[layer] wrote data/ser_blk15_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233688 kB VmHWM=233688 kB MemAvailable=2950464 kB
+[mem] start                  VmRSS=3292 kB VmHWM=3292 kB MemAvailable=3211104 kB
+[setup] graph=real_blk16_e0_b64 in=131072 out=131072 in_scale=0.0001855093 in_off=-44590 out_scale=4.04878556e-05 out_off=-36075 weights_buffer=4194304 finalize_ms=17.453
+[routing] pairs=8192 distinct=203 toks_per_hit=40.355 max_cnt=697 Bshape=64 passes=276 overflow_experts=36
+[dense] payload=3203840 experts=203 chunks=7 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=203 calls=276 read_bytes=650379520 read_MiB=620.3 read_ms=504.2 read_GB_s=1.290 copy_ms=77.4 prep_ms=384.0 exec_ms=264.2 call_ms=0.957 acc_ms=42.6 wall_ms=905.3
+[layer] wrote data/ser_blk16_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=234000 kB VmHWM=234000 kB MemAvailable=2945172 kB
+[mem] start                  VmRSS=3200 kB VmHWM=3200 kB MemAvailable=3207924 kB
+[setup] graph=real_blk17_e0_b64 in=131072 out=131072 in_scale=0.000161152129 in_off=-44475 out_scale=8.32014775e-05 out_off=-37069 weights_buffer=4194304 finalize_ms=19.606
+[routing] pairs=8192 distinct=203 toks_per_hit=40.355 max_cnt=521 Bshape=64 passes=268 overflow_experts=38
+[dense] payload=3203840 experts=203 chunks=7 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=203 calls=268 read_bytes=650379520 read_MiB=620.3 read_ms=500.1 read_GB_s=1.301 copy_ms=80.4 prep_ms=343.0 exec_ms=257.3 call_ms=0.960 acc_ms=41.8 wall_ms=851.4
+[layer] wrote data/ser_blk17_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233812 kB VmHWM=233812 kB MemAvailable=2940188 kB
+[mem] start                  VmRSS=3264 kB VmHWM=3264 kB MemAvailable=3215332 kB
+[setup] graph=real_blk18_e0_b64 in=131072 out=131072 in_scale=0.000131311695 in_off=-42853 out_scale=5.44403993e-05 out_off=-37218 weights_buffer=4194304 finalize_ms=24.130
+[routing] pairs=8192 distinct=224 toks_per_hit=36.571 max_cnt=419 Bshape=64 passes=271 overflow_experts=36
+[dense] payload=3203840 experts=224 chunks=7 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=224 calls=271 read_bytes=717660160 read_MiB=684.4 read_ms=520.6 read_GB_s=1.378 copy_ms=84.3 prep_ms=361.0 exec_ms=257.1 call_ms=0.949 acc_ms=42.3 wall_ms=880.1
+[layer] wrote data/ser_blk18_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233764 kB VmHWM=233764 kB MemAvailable=2944280 kB
+[mem] start                  VmRSS=3440 kB VmHWM=3440 kB MemAvailable=3220144 kB
+[setup] graph=real_blk19_e100_b64 in=131072 out=131072 in_scale=0.000125822975 in_off=-34572 out_scale=0.000167983191 out_off=-28414 weights_buffer=4194304 finalize_ms=18.743
+[routing] pairs=8192 distinct=165 toks_per_hit=49.648 max_cnt=408 Bshape=64 passes=246 overflow_experts=30
+[dense] payload=3203840 experts=165 chunks=6 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=165 calls=246 read_bytes=528633600 read_MiB=504.1 read_ms=483.0 read_GB_s=1.095 copy_ms=73.1 prep_ms=373.9 exec_ms=243.5 call_ms=0.990 acc_ms=42.7 wall_ms=864.8
+[layer] wrote data/ser_blk19_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233868 kB VmHWM=233868 kB MemAvailable=2945632 kB
+[mem] start                  VmRSS=3304 kB VmHWM=3304 kB MemAvailable=3221084 kB
+[setup] graph=real_blk20_e0_b64 in=131072 out=131072 in_scale=0.000134418311 in_off=-27256 out_scale=5.38548156e-05 out_off=-31193 weights_buffer=4194304 finalize_ms=19.230
+[routing] pairs=8192 distinct=189 toks_per_hit=43.344 max_cnt=463 Bshape=64 passes=270 overflow_experts=39
+[dense] payload=3203840 experts=189 chunks=6 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=189 calls=270 read_bytes=605525760 read_MiB=577.5 read_ms=445.9 read_GB_s=1.358 copy_ms=82.4 prep_ms=362.2 exec_ms=262.1 call_ms=0.971 acc_ms=41.7 wall_ms=874.6
+[layer] wrote data/ser_blk20_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233912 kB VmHWM=233912 kB MemAvailable=2940016 kB
+[mem] start                  VmRSS=3240 kB VmHWM=3240 kB MemAvailable=3213688 kB
+[setup] graph=real_blk21_e0_b64 in=131072 out=131072 in_scale=0.000156223687 in_off=-34518 out_scale=0.000376082637 out_off=-30668 weights_buffer=4194304 finalize_ms=21.849
+[routing] pairs=8192 distinct=201 toks_per_hit=40.756 max_cnt=334 Bshape=64 passes=260 overflow_experts=43
+[dense] payload=3203840 experts=201 chunks=7 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=201 calls=260 read_bytes=643971840 read_MiB=614.1 read_ms=528.1 read_GB_s=1.219 copy_ms=76.4 prep_ms=338.7 exec_ms=245.3 call_ms=0.944 acc_ms=39.8 wall_ms=803.2
+[layer] wrote data/ser_blk21_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=234020 kB VmHWM=234020 kB MemAvailable=2933648 kB
+[mem] start                  VmRSS=3276 kB VmHWM=3276 kB MemAvailable=3193268 kB
+[setup] graph=real_blk22_e100_b64 in=131072 out=131072 in_scale=0.000282414665 in_off=-42203 out_scale=0.0258061904 out_off=-32172 weights_buffer=4194304 finalize_ms=22.590
+[routing] pairs=8192 distinct=200 toks_per_hit=40.960 max_cnt=315 Bshape=64 passes=255 overflow_experts=41
+[dense] payload=3203840 experts=200 chunks=7 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=200 calls=255 read_bytes=640768000 read_MiB=611.1 read_ms=512.0 read_GB_s=1.251 copy_ms=76.6 prep_ms=362.7 exec_ms=245.0 call_ms=0.961 acc_ms=41.7 wall_ms=837.1
+[layer] wrote data/ser_blk22_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233792 kB VmHWM=233792 kB MemAvailable=2940772 kB
+[mem] start                  VmRSS=3260 kB VmHWM=3260 kB MemAvailable=3215472 kB
+[setup] graph=real_blk23_e100_b64 in=131072 out=131072 in_scale=0.000125334351 in_off=-32514 out_scale=0.000347797846 out_off=-41304 weights_buffer=4194304 finalize_ms=18.363
+[routing] pairs=8192 distinct=212 toks_per_hit=38.642 max_cnt=458 Bshape=64 passes=273 overflow_experts=40
+[dense] payload=3203840 experts=212 chunks=7 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=212 calls=273 read_bytes=679214080 read_MiB=647.7 read_ms=499.5 read_GB_s=1.360 copy_ms=78.4 prep_ms=392.6 exec_ms=253.9 call_ms=0.930 acc_ms=42.4 wall_ms=893.8
+[layer] wrote data/ser_blk23_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233704 kB VmHWM=233704 kB MemAvailable=2944728 kB
+[mem] start                  VmRSS=3236 kB VmHWM=3236 kB MemAvailable=3219196 kB
+[setup] graph=real_blk24_e0_b64 in=131072 out=131072 in_scale=0.000136468429 in_off=-36169 out_scale=0.00113781984 out_off=-48823 weights_buffer=4194304 finalize_ms=20.273
+[routing] pairs=8192 distinct=164 toks_per_hit=49.951 max_cnt=634 Bshape=64 passes=242 overflow_experts=34
+[dense] payload=3203840 experts=164 chunks=6 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=164 calls=242 read_bytes=525429760 read_MiB=501.1 read_ms=391.5 read_GB_s=1.342 copy_ms=68.2 prep_ms=359.4 exec_ms=246.0 call_ms=1.016 acc_ms=41.4 wall_ms=828.3
+[layer] wrote data/ser_blk24_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233812 kB VmHWM=233812 kB MemAvailable=2943456 kB
+[mem] start                  VmRSS=3244 kB VmHWM=3244 kB MemAvailable=3201976 kB
+[setup] graph=real_blk25_e0_b64 in=131072 out=131072 in_scale=0.000161849719 in_off=-37805 out_scale=0.000169263032 out_off=-28126 weights_buffer=4194304 finalize_ms=16.124
+[routing] pairs=8192 distinct=186 toks_per_hit=44.043 max_cnt=540 Bshape=64 passes=259 overflow_experts=36
+[dense] payload=3203840 experts=186 chunks=6 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=186 calls=259 read_bytes=595914240 read_MiB=568.3 read_ms=494.4 read_GB_s=1.205 copy_ms=66.6 prep_ms=363.8 exec_ms=252.4 call_ms=0.974 acc_ms=42.3 wall_ms=838.7
+[layer] wrote data/ser_blk25_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233764 kB VmHWM=233764 kB MemAvailable=2938844 kB
+[mem] start                  VmRSS=3208 kB VmHWM=3208 kB MemAvailable=3215052 kB
+[setup] graph=real_blk26_e0_b64 in=131072 out=131072 in_scale=0.000192558611 in_off=-31729 out_scale=0.000770346145 out_off=-20121 weights_buffer=4194304 finalize_ms=20.856
+[routing] pairs=8192 distinct=204 toks_per_hit=40.157 max_cnt=284 Bshape=64 passes=266 overflow_experts=39
+[dense] payload=3203840 experts=204 chunks=7 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=204 calls=266 read_bytes=653583360 read_MiB=623.3 read_ms=466.7 read_GB_s=1.400 copy_ms=77.3 prep_ms=361.3 exec_ms=251.8 call_ms=0.947 acc_ms=42.2 wall_ms=845.7
+[layer] wrote data/ser_blk26_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233576 kB VmHWM=233576 kB MemAvailable=2945112 kB
+[mem] start                  VmRSS=3276 kB VmHWM=3276 kB MemAvailable=3219624 kB
+[setup] graph=real_blk27_e0_b64 in=131072 out=131072 in_scale=0.000249309553 in_off=-36114 out_scale=0.00148303411 out_off=-30090 weights_buffer=4194304 finalize_ms=19.030
+[routing] pairs=8192 distinct=195 toks_per_hit=42.010 max_cnt=564 Bshape=64 passes=273 overflow_experts=32
+[dense] payload=3203840 experts=195 chunks=7 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=195 calls=273 read_bytes=624748800 read_MiB=595.8 read_ms=467.9 read_GB_s=1.335 copy_ms=74.5 prep_ms=378.5 exec_ms=261.8 call_ms=0.959 acc_ms=41.6 wall_ms=873.8
+[layer] wrote data/ser_blk27_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=234060 kB VmHWM=234060 kB MemAvailable=2946976 kB
+[mem] start                  VmRSS=3308 kB VmHWM=3308 kB MemAvailable=3223128 kB
+[setup] graph=real_blk28_e0_b64 in=131072 out=131072 in_scale=0.000151455242 in_off=-36630 out_scale=0.000197552872 out_off=-34490 weights_buffer=4194304 finalize_ms=16.257
+[routing] pairs=8192 distinct=198 toks_per_hit=41.374 max_cnt=504 Bshape=64 passes=271 overflow_experts=43
+[dense] payload=3203840 experts=198 chunks=7 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=198 calls=271 read_bytes=634360320 read_MiB=605.0 read_ms=518.6 read_GB_s=1.223 copy_ms=75.8 prep_ms=323.0 exec_ms=267.5 call_ms=0.987 acc_ms=40.6 wall_ms=837.2
+[layer] wrote data/ser_blk28_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233752 kB VmHWM=233752 kB MemAvailable=2945452 kB
+[mem] start                  VmRSS=3328 kB VmHWM=3328 kB MemAvailable=3219108 kB
+[setup] graph=real_blk29_e0_b64 in=131072 out=131072 in_scale=0.000223032825 in_off=-40163 out_scale=0.00183714856 out_off=-33980 weights_buffer=4194304 finalize_ms=17.143
+[routing] pairs=8192 distinct=195 toks_per_hit=42.010 max_cnt=688 Bshape=64 passes=264 overflow_experts=43
+[dense] payload=3203840 experts=195 chunks=7 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=195 calls=264 read_bytes=624748800 read_MiB=595.8 read_ms=538.4 read_GB_s=1.160 copy_ms=82.2 prep_ms=381.0 exec_ms=255.1 call_ms=0.966 acc_ms=41.8 wall_ms=886.1
+[layer] wrote data/ser_blk29_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233812 kB VmHWM=233812 kB MemAvailable=2943308 kB
+[mem] start                  VmRSS=3252 kB VmHWM=3252 kB MemAvailable=3203508 kB
+[setup] graph=real_blk30_e0_b64 in=131072 out=131072 in_scale=0.000273800862 in_off=-44000 out_scale=0.000133056121 out_off=-32025 weights_buffer=4194304 finalize_ms=19.848
+[routing] pairs=8192 distinct=212 toks_per_hit=38.642 max_cnt=466 Bshape=64 passes=289 overflow_experts=49
+[dense] payload=3203840 experts=212 chunks=7 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=212 calls=289 read_bytes=679214080 read_MiB=647.7 read_ms=481.7 read_GB_s=1.410 copy_ms=82.0 prep_ms=385.9 exec_ms=271.2 call_ms=0.938 acc_ms=44.1 wall_ms=888.7
+[layer] wrote data/ser_blk30_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233888 kB VmHWM=233888 kB MemAvailable=2947348 kB
+[mem] start                  VmRSS=3208 kB VmHWM=3208 kB MemAvailable=3222080 kB
+[setup] graph=real_blk31_e0_b64 in=131072 out=131072 in_scale=0.000173339897 in_off=-39038 out_scale=0.000283663219 out_off=-37820 weights_buffer=4194304 finalize_ms=18.559
+[routing] pairs=8192 distinct=182 toks_per_hit=45.011 max_cnt=586 Bshape=64 passes=266 overflow_experts=33
+[dense] payload=3203840 experts=182 chunks=6 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=182 calls=266 read_bytes=583098880 read_MiB=556.1 read_ms=503.0 read_GB_s=1.159 copy_ms=69.5 prep_ms=372.5 exec_ms=253.7 call_ms=0.954 acc_ms=43.1 wall_ms=862.8
+[layer] wrote data/ser_blk31_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233796 kB VmHWM=233796 kB MemAvailable=2942756 kB
+[mem] start                  VmRSS=3268 kB VmHWM=3268 kB MemAvailable=3205636 kB
+[setup] graph=real_blk32_e0_b64 in=131072 out=131072 in_scale=0.000199538306 in_off=-36816 out_scale=0.000475641747 out_off=-32082 weights_buffer=4194304 finalize_ms=19.814
+[routing] pairs=8192 distinct=189 toks_per_hit=43.344 max_cnt=521 Bshape=64 passes=268 overflow_experts=27
+[dense] payload=3203840 experts=189 chunks=6 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=189 calls=268 read_bytes=605525760 read_MiB=577.5 read_ms=446.3 read_GB_s=1.357 copy_ms=80.9 prep_ms=383.3 exec_ms=256.1 call_ms=0.956 acc_ms=41.5 wall_ms=869.9
+[layer] wrote data/ser_blk32_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233608 kB VmHWM=233608 kB MemAvailable=2932720 kB
+[mem] start                  VmRSS=3244 kB VmHWM=3244 kB MemAvailable=3200936 kB
+[setup] graph=real_blk33_e100_b64 in=131072 out=131072 in_scale=0.000274261285 in_off=-38950 out_scale=0.00463979831 out_off=-33314 weights_buffer=4194304 finalize_ms=20.384
+[routing] pairs=8192 distinct=197 toks_per_hit=41.584 max_cnt=600 Bshape=64 passes=281 overflow_experts=38
+[dense] payload=3203840 experts=197 chunks=7 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=197 calls=281 read_bytes=631156480 read_MiB=601.9 read_ms=520.8 read_GB_s=1.212 copy_ms=82.2 prep_ms=390.9 exec_ms=265.9 call_ms=0.946 acc_ms=42.3 wall_ms=897.2
+[layer] wrote data/ser_blk33_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233800 kB VmHWM=233800 kB MemAvailable=2938496 kB
+[mem] start                  VmRSS=3268 kB VmHWM=3268 kB MemAvailable=3208076 kB
+[setup] graph=real_blk34_e100_b64 in=131072 out=131072 in_scale=0.000205738179 in_off=-28606 out_scale=0.00047183322 out_off=-30314 weights_buffer=4194304 finalize_ms=20.209
+[routing] pairs=8192 distinct=199 toks_per_hit=41.166 max_cnt=540 Bshape=64 passes=278 overflow_experts=35
+[dense] payload=3203840 experts=199 chunks=7 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=199 calls=278 read_bytes=637564160 read_MiB=608.0 read_ms=482.8 read_GB_s=1.321 copy_ms=76.9 prep_ms=390.1 exec_ms=270.2 call_ms=0.972 acc_ms=42.3 wall_ms=898.7
+[layer] wrote data/ser_blk34_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233984 kB VmHWM=233984 kB MemAvailable=2927304 kB
+[mem] start                  VmRSS=3368 kB VmHWM=3368 kB MemAvailable=3186328 kB
+[setup] graph=real_blk35_e0_b64 in=131072 out=131072 in_scale=0.000215255262 in_off=-28908 out_scale=0.000702993711 out_off=-32709 weights_buffer=4194304 finalize_ms=20.763
+[routing] pairs=8192 distinct=211 toks_per_hit=38.825 max_cnt=491 Bshape=64 passes=284 overflow_experts=49
+[dense] payload=3203840 experts=211 chunks=7 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=211 calls=284 read_bytes=676010240 read_MiB=644.7 read_ms=571.2 read_GB_s=1.183 copy_ms=78.1 prep_ms=383.5 exec_ms=270.3 call_ms=0.952 acc_ms=44.5 wall_ms=894.6
+[layer] wrote data/ser_blk35_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233884 kB VmHWM=233884 kB MemAvailable=2931796 kB
+[mem] start                  VmRSS=3196 kB VmHWM=3196 kB MemAvailable=3205136 kB
+[setup] graph=real_blk36_e0_b64 in=131072 out=131072 in_scale=0.000236581938 in_off=-28820 out_scale=0.000666192907 out_off=-38363 weights_buffer=4194304 finalize_ms=22.113
+[routing] pairs=8192 distinct=202 toks_per_hit=40.554 max_cnt=547 Bshape=64 passes=282 overflow_experts=35
+[dense] payload=3203840 experts=202 chunks=7 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=202 calls=282 read_bytes=647175680 read_MiB=617.2 read_ms=503.7 read_GB_s=1.285 copy_ms=81.0 prep_ms=376.9 exec_ms=273.6 call_ms=0.970 acc_ms=43.3 wall_ms=896.2
+[layer] wrote data/ser_blk36_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233636 kB VmHWM=233636 kB MemAvailable=2933036 kB
+[mem] start                  VmRSS=3212 kB VmHWM=3212 kB MemAvailable=3209380 kB
+[setup] graph=real_blk37_e0_b64 in=131072 out=131072 in_scale=0.000257448992 in_off=-35168 out_scale=0.00737613998 out_off=-16669 weights_buffer=4194304 finalize_ms=19.072
+[routing] pairs=8192 distinct=194 toks_per_hit=42.227 max_cnt=507 Bshape=64 passes=267 overflow_experts=39
+[dense] payload=3203840 experts=194 chunks=7 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=194 calls=267 read_bytes=621544960 read_MiB=592.8 read_ms=444.5 read_GB_s=1.398 copy_ms=76.2 prep_ms=346.1 exec_ms=252.3 call_ms=0.945 acc_ms=40.8 wall_ms=823.1
+[layer] wrote data/ser_blk37_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233904 kB VmHWM=233904 kB MemAvailable=2929292 kB
+[mem] start                  VmRSS=3260 kB VmHWM=3260 kB MemAvailable=3203612 kB
+[setup] graph=real_blk38_e0_b64 in=131072 out=131072 in_scale=0.000231834463 in_off=-33314 out_scale=0.00218015467 out_off=-24032 weights_buffer=4194304 finalize_ms=18.364
+[routing] pairs=8192 distinct=203 toks_per_hit=40.355 max_cnt=452 Bshape=64 passes=271 overflow_experts=42
+[dense] payload=3203840 experts=203 chunks=7 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=203 calls=271 read_bytes=650379520 read_MiB=620.3 read_ms=553.5 read_GB_s=1.175 copy_ms=77.7 prep_ms=368.1 exec_ms=257.2 call_ms=0.949 acc_ms=43.3 wall_ms=879.9
+[layer] wrote data/ser_blk38_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233812 kB VmHWM=233812 kB MemAvailable=2937084 kB
+[mem] start                  VmRSS=3272 kB VmHWM=3272 kB MemAvailable=3209948 kB
+[setup] graph=real_blk39_e100_b64 in=131072 out=131072 in_scale=0.000296505576 in_off=-32695 out_scale=0.00137113826 out_off=-30372 weights_buffer=4194304 finalize_ms=23.138
+[routing] pairs=8192 distinct=218 toks_per_hit=37.578 max_cnt=342 Bshape=64 passes=288 overflow_experts=50
+[dense] payload=3203840 experts=218 chunks=7 chunk_bytes=102522880[wsum] bad_tokens=0 worst_diff=0.000000
+[layer] tokscale=0 distinct=218 calls=288 read_bytes=698437120 read_MiB=666.1 read_ms=495.4 read_GB_s=1.410 copy_ms=87.7 prep_ms=404.2 exec_ms=277.8 call_ms=0.964 acc_ms=46.6 wall_ms=935.1
+[layer] wrote data/ser_blk39_out.f32 (256x2048 floats)
+[mem] end                    VmRSS=233704 kB VmHWM=233704 kB MemAvailable=2930456 kB

@@ -1030,3 +1030,27 @@ Measured totals: NPU wall **35.98 s** (40 blocks, 596.0-983.0 ms per block), NPU
 Whole-chunk share (chunk about **286 s** after sdot kernels): CPU measured MoE is 21.81 s = **7.62%** of the chunk; NPU measured MoE wall is 35.98 s = **12.58%**; the NPU saving is **-14.17 s (-4.96%)**, i.e. the chunk gets about 14.2 s slower (286 -> about 300 s). The best possible saving if NPU MoE were free is 7.62%.
 
 Idle NPU read rate is **1.211 GB/s** weighted (1.216 GB/s mean, range 0.998-1.480 GB/s), vs 0.508 GB/s during build load and 0.89 GB/s earlier on block 0. Even at the idle read rate the NPU wall exceeds the CPU MoE; storage read alone (21.47 s) is about equal to the whole measured CPU MoE time. NPU spread: slowest block 7 at 983.0 ms for 679,214,080 B = 1.518 ms/MB (1.242 GB/s), fastest block 38 at 596.0 ms for 650,379,520 B = 0.961 ms/MB (1.453 GB/s); bytes 525.4-762.5 MB and read rate 0.998-1.480 GB/s differ per block. CPU measured spread: 483.7 ms (block 35) to 648.8 ms (block 28).
+
+### 11d Pipeline mode: double-buffered pread overlap, all 40 blocks, idle phone (2026-12-26)
+
+Change in `tools/npu/npu-expert/qnn_stream_dense.c` (old `run` path kept for comparison): new `runall [--pipeline] <manifest> <Btok> <Bshape>` mode. `--pipeline` uses two full-block payload buffers (slot 0 even blocks, slot 1 odd blocks; sizes 762,513,920 and 733,679,360 B) and a reader thread that `pread`s block N+1 in 8 MiB pieces (offset 4096, `posix_fadvise(DONTNEED)`) while the main thread executes block N on the NPU. Wait for the slot is logged as `starved_ms`; two block contexts are live (current and next). Math, routing and output are unchanged. The `:8090` server was stopped for the runs and restarted afterwards with the same settings (`/healthz` = ok, PID 26803). Raw logs: `sweep40_serial.log` (fresh old serial `run` loop) and `sweep40_pipeline_r1..3.log` (`runall --pipeline`, three passes); hashes `sweep40_pipeline_out_sha256.txt`.
+
+Byte-identical gate: 40/40 block outputs from the old serial path and from `--pipeline` have the same sha256 (80 hashes, 0 mismatches); all pipeline blocks report `[wsum] bad_tokens=0 worst_diff=0.000000`.
+
+Measured totals, all 40 blocks, idle phone (wall excludes setup/routing; pipeline wall = wait + execution):
+
+| Mode | Total wall_ms | read_ms | exec_ms | starved_ms |
+|---|---:|---:|---:|---:|
+| NPU serial (earlier sweep, `sweep40.log`) | 35,980.2 | 21,469.7 | 10,360.7 | n/a |
+| NPU serial fresh recheck | 34,159.0 | 19,801.1 | 10,314.0 | n/a |
+| NPU pipeline run 1 | **24,349.0** | 13,901.3 | 10,334.4 | **450.0** |
+| NPU pipeline run 2 | 25,453.6 | 13,725.6 | 10,516.1 | 522.4 |
+| NPU pipeline run 3 | 30,590.2 | 13,972.5 | 11,307.2 | 449.7 |
+
+Headline pipeline result is run 1, **24.35 s**; runs are 24.35 / 25.45 / 30.59 s (median 25.45 s), run 3 slower after several back-to-back passes. Pipeline `setup_ms` totals 1,709.4 / 1,714.4 / 1,825.5 ms and `process_wall_ms` 26,761.2 / 27,909.3 / 33,210.4 ms. Starved time in run 1 is 450.0 ms (block 0 437.1 ms, block 18 12.9 ms); the reader (1.87 GB/s weighted) is ahead of compute on almost all blocks. Pipeline 24.35 s vs serial 35.98 s saves 11.63 s (0.677x), but is still 2.54 s slower than CPU MoE 21.81 s (1.116x). Per-block pipeline table is in `sweep40_results.md`; min/median/max pipeline wall 309.5 / 694.4 / 1184.7 ms.
+
+Memory: peak RSS (`VmHWM`) in pipeline mode is **1,498,036 kB (1.50 GB, 1.43 GiB)** in run 1 (1,498,112 / 1,497,884 kB in runs 2/3), with two block contexts live and two full-block payload buffers (1,496,193,280 B) — about 21% of 7 GB, fits comfortably. `VmRSS` at end 13,624-13,848 kB; `MemAvailable` about 3.17 GB.
+
+Half-bytes projection (**PROJECTION ONLY, NOT MEASURED**): simulate the block-level pipeline with run-1 measured per-block read times halved (3,203,840 -> 1,601,920 B/expert, as ternary weights in native NPU int4 would give) and measured per-block compute work (`wall_ms - starved_ms`). The same model on full read times gives 24.68 s vs 24.35 s measured (+1.3%), validating it. Projected read total **6.95 s** (half of measured 13.90 s), projected starved 0.24 s, **projected wall 24.14 s**. The full-payload pipeline is compute-bound (work about 23.9 s), so half bytes remove only about 0.21 s; the projected wall is still above CPU MoE 21.81 s. This projected wall was not measured.
+
+Three totals for the 1,024-token chunk and shares of the about **286 s** chunk: **CPU MoE 21.81 s = 7.62%**; **NPU serial 35.98 s = 12.58%**; **NPU pipelined 24.35 s = 8.51%** (run 2 25.45 s = 8.90%, run 3 30.59 s = 10.70%; median 25.45 s = 8.90%). Pipeline saving vs serial is 11.63 s = 4.07% of the chunk; pipelined NPU is still 2.54 s = 0.89% slower than CPU MoE. Half-bytes projection (projection only) 24.14 s = 8.44% of the chunk.

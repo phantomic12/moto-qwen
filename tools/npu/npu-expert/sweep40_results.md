@@ -158,3 +158,169 @@ CPU it would replace.
   0.508 GB/s during build load and 0.89 GB/s earlier on block 0. Even at the
   idle read rate the NPU wall (35.98 s) is slower than CPU MoE (21.81 s);
   storage read alone (21.47 s) is about equal to the whole CPU MoE time.
+
+## Pipeline mode: double-buffered pread overlap (2026-12-26)
+
+Change in `tools/npu/npu-expert/qnn_stream_dense.c` (old `run` path unchanged):
+a new `runall [--pipeline] <manifest> <Btok> <Bshape>` mode. The serial
+`runall` mode reads a full block payload, then executes it, with one buffer.
+The `--pipeline` mode uses two full-block payload buffers (slot 0 = even
+blocks, slot 1 = odd blocks, each sized to the largest payload of that
+slot: 762,513,920 B and 733,679,360 B) and a reader thread. The reader uses
+`pread` in 8 MiB pieces from offset 4096 after `posix_fadvise(DONTNEED)` to
+read block N+1 while the main thread executes block N on the NPU. The main
+thread waits for the slot and counts that wait as `starved_ms`, executes the
+block, frees the old slot/context, and preloads the context for block N+2.
+Two block contexts are live at the same time (current and next). Math,
+routing and output are unchanged; `[wsum] bad_tokens=0 worst_diff=0.000000`
+on all 40 blocks in every pipeline run.
+
+Manifest per block: `<blk> <ctx> <dense> <x> <ids> <w> <out>`, with the same
+one context per block as `sweep40.sh` (first `real_blk{b}_e*_b64.htp.bin`).
+The phone had no server running (`/data/local/tmp/qwen4chat/stop.sh`, no
+`qwen4*` process) for all measurements. Raw logs: `sweep40_serial.log`
+(fresh old serial `run` loop, 40 blocks), `sweep40_pipeline_r1.log`,
+`sweep40_pipeline_r2.log`, `sweep40_pipeline_r3.log` (`runall --pipeline`,
+three passes). `[block]` lines log wall, read, exec and starved time (plus
+copy/prep/acc/calls/setup/bytes); `[total]` and `[mem]` log totals and peak
+RSS. After measurements the server was restarted with the same settings
+(`LLAMA_CTX=16384`, `qwen4_stack_16k_cache`, `kv=q8_0`, `:8090`); `/healthz`
+returned `ok` (PID 26803).
+
+### Byte-identical output gate
+
+All 40 block outputs were written by both the old serial path
+(`data/ser_blk{b}_out.f32`) and the pipeline path
+(`data/pipe_blk{b}_out.f32`) and hashed on the phone
+(`sweep40_pipeline_out_sha256.txt`): **40/40 pairs have the same sha256**
+(80 hashes, 0 mismatches).
+
+### Measured totals, all 40 blocks, idle phone
+
+| Mode | Total wall_ms | read_ms | exec_ms | starved_ms |
+|---|---:|---:|---:|---:|
+| Old serial (`sweep40.log`, 2026-12-26 earlier) | 35,980.2 | 21,469.7 | 10,360.7 | n/a |
+| Fresh serial recheck (`sweep40_serial.log`) | 34,159.0 | 19,801.1 | 10,314.0 | n/a |
+| Pipeline run 1 (`sweep40_pipeline_r1.log`) | **24,349.0** | 13,901.3 | 10,334.4 | **450.0** |
+| Pipeline run 2 (`sweep40_pipeline_r2.log`) | 25,453.6 | 13,725.6 | 10,516.1 | 522.4 |
+| Pipeline run 3 (`sweep40_pipeline_r3.log`) | 30,590.2 | 13,972.5 | 11,307.2 | 449.7 |
+
+Pipeline wall excludes setup and routing/context preload (`setup_ms` in
+`[total]` is 1,709.4 / 1,714.4 / 1,825.5 ms; `process_wall_ms` including
+them is 26,761.2 / 27,909.3 / 33,210.4 ms) and is the sum of per-block wait
+plus execution. The fresh serial recheck reports `read_ms` 19,801.1,
+`exec_ms` 10,314.0, plus copy 3,081.3, prep 14,221.9, acc 1,644.2 ms (the
+old `run` path overlaps its chunk reader with compute, so components sum to
+more than wall). The pipeline read total is 13.90 s for 25.99 GB = 1.87 GB/s
+weighted; the reader is ahead of compute on almost all blocks, so starved
+time is only 450 ms (mostly block 0, 437.1 ms; block 18, 12.9 ms).
+
+The headline pipeline result is run 1, **24.35 s**; the three measured runs
+are 24.35 / 25.45 / 30.59 s (median 25.45 s). Run 3 was slower (higher
+prep/exec times) after the phone had done several back-to-back passes and is
+reported for range, not hidden. Pipeline 24.35 s vs serial 35.98 s saves
+**11.63 s** (24.35/35.98 = 0.677), but it is still **2.54 s slower than CPU
+MoE 21.81 s** (1.116x).
+
+### Per-block pipeline results (run 1, `[block]` lines)
+
+`other_ms` is `copy_ms + prep_ms + acc_ms` (not read or execute).
+
+| block | wall_ms | read_ms | exec_ms | starved_ms | other_ms | bytes |
+|---:|---:|---:|---:|---:|---:|---:|
+| 0 | 1184.7 | 489.0 | 246.1 | 437.1 | 487 | 724067840 |
+| 1 | 335.1 | 458.3 | 227.1 | 0.0 | 104 | 733679360 |
+| 2 | 346.0 | 378.4 | 230.3 | 0.0 | 108 | 749698560 |
+| 3 | 319.1 | 344.7 | 219.8 | 0.0 | 96 | 659991040 |
+| 4 | 337.2 | 357.0 | 221.0 | 0.0 | 109 | 695233280 |
+| 5 | 318.1 | 317.7 | 217.6 | 0.0 | 97 | 663194880 |
+| 6 | 321.9 | 346.3 | 220.7 | 0.0 | 98 | 666398720 |
+| 7 | 329.3 | 319.1 | 228.5 | 0.0 | 97 | 679214080 |
+| 8 | 327.7 | 393.4 | 222.6 | 0.0 | 101 | 698437120 |
+| 9 | 321.4 | 319.1 | 213.7 | 0.0 | 99 | 656787200 |
+| 10 | 322.9 | 315.8 | 214.4 | 0.0 | 100 | 631156480 |
+| 11 | 673.4 | 297.6 | 276.7 | 0.0 | 364 | 615137280 |
+| 12 | 757.5 | 302.7 | 254.4 | 0.0 | 489 | 605525760 |
+| 13 | 682.0 | 445.6 | 275.7 | 0.0 | 392 | 640768000 |
+| 14 | 780.3 | 407.5 | 297.4 | 0.0 | 460 | 762513920 |
+| 15 | 322.2 | 306.2 | 214.4 | 0.0 | 100 | 605525760 |
+| 16 | 315.8 | 336.0 | 218.1 | 0.0 | 94 | 650379520 |
+| 17 | 309.5 | 340.7 | 210.9 | 0.0 | 95 | 650379520 |
+| 18 | 377.8 | 385.6 | 219.4 | 12.9 | 136 | 717660160 |
+| 19 | 772.1 | 258.6 | 268.8 | 0.0 | 481 | 528633600 |
+| 20 | 859.1 | 329.8 | 297.1 | 0.0 | 547 | 605525760 |
+| 21 | 801.6 | 348.0 | 257.8 | 0.0 | 529 | 643971840 |
+| 22 | 804.1 | 292.1 | 263.1 | 0.0 | 528 | 640768000 |
+| 23 | 804.5 | 319.7 | 295.6 | 0.0 | 493 | 679214080 |
+| 24 | 423.8 | 245.7 | 217.4 | 0.0 | 195 | 525429760 |
+| 25 | 873.9 | 285.0 | 274.0 | 0.0 | 585 | 595914240 |
+| 26 | 574.3 | 353.6 | 261.5 | 0.0 | 293 | 653583360 |
+| 27 | 769.5 | 353.4 | 289.9 | 0.0 | 464 | 624748800 |
+| 28 | 764.8 | 334.4 | 288.3 | 0.0 | 463 | 634360320 |
+| 29 | 767.7 | 319.2 | 270.5 | 0.0 | 485 | 624748800 |
+| 30 | 602.4 | 322.7 | 279.5 | 0.0 | 303 | 679214080 |
+| 31 | 813.6 | 292.6 | 289.3 | 0.0 | 509 | 583098880 |
+| 32 | 779.0 | 426.4 | 301.5 | 0.0 | 463 | 605525760 |
+| 33 | 706.8 | 310.2 | 283.0 | 0.0 | 402 | 631156480 |
+| 34 | 813.1 | 318.0 | 282.7 | 0.0 | 511 | 637564160 |
+| 35 | 851.0 | 391.4 | 300.5 | 0.0 | 535 | 676010240 |
+| 36 | 802.9 | 456.3 | 311.6 | 0.0 | 474 | 647175680 |
+| 37 | 547.7 | 302.6 | 241.8 | 0.0 | 282 | 621544960 |
+| 38 | 733.8 | 333.2 | 293.4 | 0.0 | 425 | 650379520 |
+| 39 | 801.4 | 447.7 | 338.3 | 0.0 | 450 | 698437120 |
+
+### Memory in pipeline mode (two contexts live)
+
+`[mem]` lines read `/proc/self/status` `VmHWM` (peak RSS):
+
+| Run | VmHWM at end | VmRSS at end |
+|---|---:|---:|
+| 1 | 1,498,036 kB (1.50 GB, 1.43 GiB) | 13,624 kB |
+| 2 | 1,498,112 kB | 13,848 kB |
+| 3 | 1,497,884 kB | 13,476 kB |
+
+Peak RSS is **1.50 GB** with two live block contexts and the two full-block
+payload buffers (1,496,193,280 B = 1.496 GB); the extra is context and QNN
+overhead. This is about **21% of 7 GB** (7,000,000 kB), so it fits
+comfortably in 7 GB. The phone reported `MemAvailable` about 3.17 GB at the
+end of each run.
+
+### Half-bytes projection (PROJECTION ONLY, NOT MEASURED)
+
+**This is a projection, not a measurement.** Simulated block-level pipeline
+with the measured run-1 per-block read times and measured per-block compute
+work (`wall_ms - starved_ms`), each read time replaced by half of itself
+(3,203,840 B payload/expert -> 1,601,920 B, as ternary weights mapped to the
+NPU native int4 would do). The same model run on the unmodified read times
+reproduces run 1 as 24.68 s vs 24.35 s measured (+0.33 s, +1.3%), and
+reproduces per-run starved time within about 0.33 s, so the model is
+validated against the measured pipeline.
+
+| Item (projection only) | Full payload (measured run 1) | Half payload (projected) |
+|---|---:|---:|
+| Read time total | 13.90 s (measured) | **6.95 s (projected)** |
+| Starved-on-storage total | 0.45 s (measured) | 0.24 s (projected) |
+| Wall total, 40 blocks | 24.35 s (measured) | **24.14 s (projected)** |
+
+The pipeline is compute-bound at full payload size (compute work is about
+23.9 s of the 24.35 s wall), so halving bytes only removes about **0.21 s**
+of wall; the projected wall is **24.14 s** (projection only, not measured).
+Even this projection remains above CPU MoE 21.81 s (about 1.11x slower).
+
+## Whole-chunk share with pipelined NPU
+
+Chunk total is about **286 s** after the sdot kernels.
+
+| Item | Time (1,024-token chunk) | Share of 286 s chunk |
+|---|---:|---:|
+| CPU measured MoE (40 blocks) | 21.81 s | 7.62% |
+| NPU serial MoE wall (40 blocks) | 35.98 s | 12.58% |
+| NPU pipelined MoE wall (40 blocks, run 1) | **24.35 s** | **8.51%** |
+| NPU pipelined run 2 / run 3 (range) | 25.45 s / 30.59 s | 8.90% / 10.70% |
+| NPU pipelined saving vs serial (35.98 - 24.35) | **11.63 s** | **4.07%** |
+| NPU pipelined vs CPU (24.35 - 21.81) | +2.54 s | +0.89% |
+
+Pipeline overlap recovers 11.63 s of the 14.17 s NPU deficit against the
+measured CPU, but the pipelined NPU is still 2.54 s slower than CPU MoE
+(1.12x). The half-bytes projection (projection only) is 24.14 s = 8.44% of
+the 286 s chunk, still 2.33 s above CPU MoE.
