@@ -419,6 +419,56 @@ Single-shape streaming wins on a 1,024-token chunk (26.2 s without overlap,
 fits RAM. Main gap: 2 MiB pread per expert drops read to 0.8 GB/s, and the
 real pass factor (1.53x at B16) raises compute above the 152-expert estimate.
 
+## 7. Per-token activation scaling test (2026-12-26, fourth test)
+
+Goal: fix the 0.147 error on 11 of 256 tokens with per-token input scaling:
+scale each token row before the graph and divide the output back. Tested on
+the layer-11 256-token prototype with the existing B16 context and synthetic
+weights (`qnn_layer ... tokscale 0|1`, reference = raw float32 NEON, no graph
+quantization).
+
+| Mode | max_abs | mean_abs | rel_L2 |
+|---|---:|---:|---:|
+| off (fixed input range) | 0.146881 | 0.001141 | 0.026124 |
+| on, row scaled so maxabs = 1.0 | 1.389292 | 0.044475 | 0.241981 |
+| on, row scaled so maxabs = T (graph positive limit 3.289) | 1.376674 | 0.222982 | 0.933248 |
+
+Cost of the scaling code: token maxabs scan 4.4 ms per layer (1.9 ms off);
+prep+acc 45.5 ms on vs 54.6 ms off (noise-dominated), so the extra arithmetic
+is under 1 ms per layer. Per call it is two multiplies per element of the row.
+
+**The proposed scaling does not work, for a mathematical reason.** The expert
+MLP is not linear: `y = Wd * (silu(Wg x) * (Wu x))`. Scaling the input row by s
+changes `silu(Wg s x)`, so `y(s x)` is not `s y(x)` and the output cannot be
+divided back by s. Measured: scaling a row by 0.5 changes the output to
+0.34x, not 0.5x. The two on-modes above are worse than no scaling for this
+reason.
+
+Where the error really comes from (isolation tests, single expert B16, row
+248 and row 0 against NEON):
+
+| Input | NPU/NEON slope | max_abs | max\|ref\| |
+|---|---:|---:|---:|
+| row 248 as is | 0.8489 | 0.1468 | 2.03 |
+| row 248 x 0.5 | 0.9996 | 0.0007 | 0.336 |
+| row 248 x 0.25 | 0.9993 | 0.0006 | 0.083 |
+| row 0 x 2.0 | 0.5802 | 4.6559 | 6.787 |
+
+The input row is not clipped: row 248 has max abs 1.44, well inside the input
+range -6.6..+3.29. Scaling the row down by 0.5 makes the NPU match NEON to
+0.0007, and scaling row 0 up by 2 makes it clip badly. So the clipping is on
+an internal activation tensor (gate/up/h reaches 5.6 on row 248 vs 3.0 on row
+0), not on the input. Per-token input scaling cannot fix an internal tensor.
+A valid fix needs either per-token range control inside the graph (scaled
+hidden tensor and scale input) or a wider activation range for that tensor
+(which the instruction rules out); broader calibration (128 rows) did not
+change the error. Steps 2-4 (152 real-weight blobs, 1,024 run, layer-file
+double buffer) were not started because the error fix did not reach 0.002;
+the 1,024-token accuracy target is not proven.
+
+Cleanup: removed `layer_blobs.bin` (512 MiB), temp blobs and test outputs from
+`/data/local/tmp/qnn-expert/data`. `/data` free after cleanup: **422G of 465G**.
+
 ## Files
 
 - `readbench.c`, `run_bw.sh`, `build_readbench.sh` - cold sequential read test

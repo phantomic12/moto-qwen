@@ -84,11 +84,9 @@ int main(int argc, char **argv) {
     f = fopen(argv[4], "rb");
     if (!f || fread(GW, sizeof(float), B * TOPK, f) != B * TOPK) { perror("w"); return 1; }
     fclose(f);
-    for (size_t i = 0; i < (size_t)B * D; ++i) {
-        long q = lround((double)x[i] / (double)in_scale - (double)in_off);
-        if (q < 0) q = 0; if (q > 65535) q = 65535;
-        XQ[i] = ((float)q + (float)in_off) * in_scale;
-    }
+    /* Reference uses the raw float32 activations (no graph quantization). */
+    memcpy(XQ, x, (size_t)B * D * sizeof(float));
+    (void)in_scale; (void)in_off;
     Wg = w; Wu = w + (size_t)H * D; Wd = w + (size_t)2 * H * D;
     pthread_t th[4];
     double t0 = now_ms();

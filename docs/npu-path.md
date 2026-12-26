@@ -691,6 +691,26 @@ Verdict: single-shape streaming still loses on a 256-token chunk and wins
 1.9-3.2x on a 1,024-token chunk. Details in section 6 of
 `tools/npu/npu-expert/STREAMING.md`.
 
+### Per-token activation scaling test (2026-12-26, fourth test)
+
+Tried the proposed fix for the 0.147 error on 11/256 tokens: scale each token
+row before the graph and divide the output back. It does not work: the expert
+MLP has silu, so y(s*x) is not s*y(x) and the output cannot be scaled back.
+Measured layer error vs raw float32 NEON: off max_abs 0.1469, rel_L2 0.0261;
+scaled to maxabs=1 max_abs 1.389, rel_L2 0.242; scaled to graph limit T=3.289
+max_abs 1.377, rel_L2 0.933. Extra cost was negligible (maxabs scan 4.4 ms per
+layer, two multiplies per element per call).
+
+Isolation showed the clip is on an internal activation, not the input: row 248
+(max abs 1.44, inside input range) reads 0.849x NEON as is, matches NEON to
+0.0007 when the row is scaled by 0.5, and row 0 scaled by 2 clips (slope 0.58,
+max_abs 4.66). The hidden activation reaches 5.6 on row 248 vs 3.0 on row 0.
+A real fix needs per-token range control inside the graph or a wider range for
+that tensor (ruled out by the instruction). Steps 2-4 (152 real-weight blobs,
+1,024-token run, sequential double-buffer streaming) were not started because
+the fix did not reach the target accuracy. Test blobs removed; /data free
+422G of 465G. Details in section 7 of `tools/npu/npu-expert/STREAMING.md`.
+
 ## Sources (all accessed 2026-12-21)
 
 - QAIRT supported devices / backends (2026-12-01, 2026-11-09):

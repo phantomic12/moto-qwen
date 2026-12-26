@@ -80,9 +80,10 @@ int main(int argc, char **argv) {
     if (argc < 2) { fprintf(stderr, "usage: %s genblob|run ...\n", argv[0]); return 2; }
     int is_gen = strcmp(argv[1], "genblob") == 0;
     if (is_gen && argc != 4) { fprintf(stderr, "genblob <ctx> <blob>\n"); return 2; }
-    if (!is_gen && argc != 9) {
-        fprintf(stderr, "run <ctx> <blobs> <x> <ids> <w> <Bshape> <out>\n"); return 2;
+    if (!is_gen && argc != 9 && argc != 10) {
+        fprintf(stderr, "run <ctx> <blobs> <x> <ids> <w> <Bshape> <out> [tokscale]\n"); return 2;
     }
+    int tokscale = argc > 9 ? atoi(argv[9]) : 0;
     const char *ctx_path = argv[2];
     memline("start");
 
@@ -250,6 +251,21 @@ int main(int argc, char **argv) {
     out_t.v2.clientBuf.data = oq; out_t.v2.clientBuf.dataSize = (uint32_t)(n_out * 2);
 
     double read_ms = 0, copy_ms = 0, prep_ms = 0, exec_ms = 0, acc_ms = 0;
+    float tokmax[256];
+    double tscale_ms = 0;
+    /* scale each token row so its maxabs lands at the graph's positive range
+     * limit T = (65535 + in_off) * in_scale; output is multiplied by maxabs/T */
+    const double TRANGE = ((double)65535.0 + (double)in_off) * (double)in_scale;
+    {
+        double a = now_ms();
+        for (size_t t = 0; t < B; ++t) {
+            float m = 0;
+            for (size_t i = 0; i < D; ++i) { float v = fabsf(x[t * D + i]); if (v > m) m = v; }
+            tokmax[t] = m > 0 ? m : 1.0f;
+        }
+        tscale_ms = now_ms() - a;
+    }
+    printf("[tokscale] %s T=%.6f (token maxabs scan %.2f ms)\n", tokscale ? "on" : "off", TRANGE, tscale_ms);
     double wall0 = now_ms();
     uint64_t read_bytes = 0, calls = 0;
     double wsum[256]; memset(wsum, 0, sizeof(wsum));
@@ -274,8 +290,9 @@ int main(int argc, char **argv) {
                 if (idx >= cnt) break;
                 uint16_t t = toks[idx];
                 const float *xt = x + (size_t)t * D;
+                double inv = tokscale ? TRANGE / (double)tokmax[t] : 1.0;
                 for (size_t i = 0; i < D; ++i) {
-                    long q = lround((double)xt[i] / (double)in_scale - (double)in_off);
+                    long q = lround((double)xt[i] * inv / (double)in_scale - (double)in_off);
                     if (q < 0) q = 0; if (q > 65535) q = 65535;
                     iq[s * D + i] = (uint16_t)q;
                     xq[s * D + i] = ((float)q + (float)in_off) * in_scale;
@@ -294,9 +311,10 @@ int main(int argc, char **argv) {
                 wsum[t] += g;
                 float *ot = out + (size_t)t * D;
                 const uint16_t *yq = oq + s * D;
+                double unscale = tokscale ? (double)tokmax[t] / TRANGE : 1.0;
                 for (size_t i = 0; i < D; ++i) {
                     float y = ((float)yq[i] + (float)out_off) * out_scale;
-                    ot[i] += g * y;
+                    ot[i] += (float)(g * unscale * (double)y);
                 }
             }
             acc_ms += now_ms() - d2;
@@ -312,9 +330,9 @@ int main(int argc, char **argv) {
         }
         printf("[wsum] bad_tokens=%d worst_diff=%.6f\n", bad, worst);
     }
-    printf("[layer] distinct=%llu calls=%llu read_bytes=%llu read_MiB=%.1f read_ms=%.1f "
+    printf("[layer] tokscale=%d distinct=%llu calls=%llu read_bytes=%llu read_MiB=%.1f read_ms=%.1f "
            "read_GB_s=%.3f copy_ms=%.1f prep_ms=%.1f exec_ms=%.1f call_ms=%.3f acc_ms=%.1f "
-           "wall_ms=%.1f\n", (unsigned long long)distinct, (unsigned long long)calls,
+           "wall_ms=%.1f\n", tokscale, (unsigned long long)distinct, (unsigned long long)calls,
            (unsigned long long)read_bytes, (double)read_bytes / 1048576.0, read_ms,
            read_ms > 0 ? (double)read_bytes / (read_ms * 1e6) : 0.0,
            copy_ms, prep_ms, exec_ms, calls ? exec_ms / (double)calls : 0.0, acc_ms,
