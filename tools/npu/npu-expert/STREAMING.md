@@ -734,3 +734,46 @@ Layer 11, 1,024 tokens, B64, 192 distinct experts, 260 passes, 1 GiB read
 
 Test layer file and output were removed; 152 B16 blobs and 192 B64 blobs are
 left on the phone.
+
+### 10d (addendum). Mixed-precision weight simulation (2026-12-26)
+
+8 real experts of layer 11 (experts 45, 0..6) on their routed rows of the
+1,024-token batch, de-quantized IQ1_S/IQ2_XXS weights, nearest symmetric
+rounding clamped to [-qmax-1, qmax], per-row scale = row absmax/qmax.
+Reference = raw float32 NEON; baseline `888` = W8 gate/up + W8 down.
+
+| gate/up/down | max_abs | mean_abs | rel_L2 |
+|---|---:|---:|---:|
+| W8 / W8 / W8 (baseline) | 0.000265 | 0.000016 | 0.012486 |
+| W4 / W8 / W8 (gate only W4) | 0.002773 | 0.000159 | 0.125733 |
+| W8 / W4 / W8 (up only W4) | 0.003242 | 0.000164 | 0.130228 |
+| W8 / W8 / W4 (down only W4) | 0.003709 | 0.000153 | 0.122814 |
+| W4 / W4 / W8 | 0.004183 | 0.000224 | 0.177353 |
+| W4 / W8 / W4 | 0.004468 | 0.000211 | 0.168026 |
+| W8 / W4 / W4 | 0.004779 | 0.000221 | 0.175481 |
+| W4 / W4 / W4 | 0.004848 | 0.000262 | 0.207755 |
+
+**All three matmuls need W8.** Making any one W4 alone takes rel_L2 from
+0.0125 to 0.123-0.130 (gate contributes 0.1257, up 0.1302, down 0.1228).
+No mixed combination is near the 0.02 target; only W8/W8/W8 passes
+(rel_L2 0.0125, max_abs 0.000265 < 0.01). W4 all is 0.208.
+
+Winner (W8/W8/W8) sizes and chunk projection (192 experts/layer, 260 B64
+calls/layer, measured read 1.48 GB/s, measured execute 0.91 ms/call):
+- payload per expert: weights 3,145,728 B + per-row scales 3,072 x 4 = 12,288 B
+  = 3,158,016 B. Prepared blob: 4,194,304 B (4 MiB).
+- layer file: 192 x 4 MiB = 805,306,368 B (768 MiB); 40 layers = 32.21 GB.
+- read 40 layers at 1.48 GB/s = 21.77 s; execute 40 x 260 x 0.91 ms = 9.46 s;
+  overlapped projection ~21.8 s vs CPU 48.8 s (2.24x faster), read-bound.
+- dense payload (no blob padding): 192 x 3,158,016 = 606,339,072 B (578.25 MiB)
+  per layer; 40 layers = 24.25 GB; read 16.39 s; overlapped ~16.4 s vs 48.8 s
+  (2.98x faster). Projection only; layer 11 measured 899-941 ms for 1 GiB file.
+
+Blob size is dominated by weights (3.146 MB of 4.194 MB), but QNN padding is
+24.7%: `weights_buffer` is exactly 2,097,152 B (W4) and 4,194,304 B (W8),
+while raw weights+scales are 1,585,152 B and 3,158,016 B. The gaps are 512,000 B
+(W4) and 1,036,288 B (W8), matching rounding of weights+scales up to the next
+1 MiB boundary. That trailing padding (1.04 MB/expert, 190 MiB/layer, 7.96 GB
+per 40-layer chunk) could be stripped from the layer file and re-added when
+copying into the 4 MiB DMA buffer, if the padding bytes are verified unused
+(not checked). Scales themselves are tiny: 12 KB/expert (0.3%).
