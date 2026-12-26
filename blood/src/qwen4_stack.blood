@@ -62,6 +62,8 @@ shareable extern service Q4Simd {
     fn q4_model_hash(a: [u8], b: [u8]) -> u64 = "q4_model_hash";
     fn q4_kv_state_save(n_tokens: u64, model_hash: u64, ids: [u64], logits: [f32], states: [f32], conv: [f32], ple: [f32]) -> u64 = "q4_kv_state_save";
     fn q4_kv_state_load(model_hash: u64, mut ids: [u64], mut logits: [f32], mut states: [f32], mut conv: [f32], mut ple: [f32]) -> u64 = "q4_kv_state_load";
+    fn q4_kv_auto_save(n_tokens: u64, model_hash: u64, ids: [u64], logits: [f32], states: [f32], conv: [f32], ple: [f32]) -> u64 = "q4_kv_auto_save";
+    fn q4_kv_auto_load(model_hash: u64, prompt_ids: [u64], mut ids: [u64], mut logits: [f32], mut states: [f32], mut conv: [f32], mut ple: [f32], min_tokens: u64) -> u64 = "q4_kv_auto_load";
     fn q4_prefill_recr_layer(B: u64, slot: u64, qa: [f32], baa: [f32], w: [u8], dt_w: u64, a_w: u64, conv_w: u64, norm_w: u64, mut states: [f32], mut conv_hist: [f32], mut final_all: [f32]) = "q4_prefill_recr_layer";
     fn q4_kv_prefill_attn_all(slot: u64, start: u64, B: u64, qn: [f32], gate: [f32], mut gated: [f32]) = "q4_kv_prefill_attn_all";
     fn q4_prefill_hc_norm(B: u64, hc: [f32], w: [u8], norm_w: u64, mut norm_batch: [f32], mut hcnorm_batch: [f32]) = "q4_prefill_hc_norm";
@@ -2179,21 +2181,24 @@ fn serve_loop(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, 
     let cached_ids: Vec<u64> = Vec.with_capacity<u64>(MAXSEQ)
     let cached_kv_n: u64 = 0u64
     let cache_valid: bool = false
-    let kv_load_path: str = match std.sys.Env.var("Q4_KV_LOAD") { .Some(v) => v, .None => "" }
-    if kv_load_path.len > 0u64 {
+    let kv_load_env: str = match std.sys.Env.var("Q4_KV_LOAD") { .Some(v) => v, .None => "" }
+    let kv_load_off: bool = kv_load_env == "0"
+    let kv_load_explicit: bool = !kv_load_off && kv_load_env.len > 0u64
+    let kv_load_auto: bool = !kv_load_off && kv_load_env.len == 0u64
+    if kv_load_explicit {
         let t_ld0: u64 = std.perf.now_ns()
         let ids_buf: Vec<u64> = Vec.filled<u64>(MAXSEQ, 0u64)
         let n_loaded: u64 = Q4Simd.q4_kv_state_load(model_hash, mut ids_buf, mut logits, mut states, mut conv_hist, mut ple_hist)
         let t_ld1: u64 = std.perf.now_ns()
         if n_loaded == 0u64 || n_loaded > MAXSEQ {
-            std.sys.Stdio.eprintln("kv_load: REFUSED path=$kv_load_path")
+            std.sys.Stdio.eprintln("kv_load: REFUSED path=$kv_load_env")
             return 1u8
         }
         for i in 0..n_loaded { cached_ids.push(ids_buf[i]) }
         cached_kv_n = n_loaded
         cache_valid = true
         let ld_ms: u64 = (t_ld1 - t_ld0) / 1000000u64
-        std.sys.Stdio.eprintln("kv_restore: ok path=$kv_load_path tokens=$n_loaded ms=$ld_ms")
+        std.sys.Stdio.eprintln("kv_restore: ok path=$kv_load_env tokens=$n_loaded ms=$ld_ms")
     }
     while true {
         let line: Vec<u8> = read_stdin_line()
@@ -2268,6 +2273,20 @@ fn serve_loop(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, 
             send_stdout(out.view_of())
             continue
         }
+        let lim0: u64 = if ids.len() < cached_ids.len() { ids.len() } else { cached_ids.len() }
+        let lcp0: u64 = 0u64
+        while lcp0 < lim0 && ids[lcp0] == cached_ids[lcp0] { lcp0 += 1u64 }
+        let inproc_best: u64 = if cache_valid && cached_kv_n > 0u64 && lcp0 >= cached_kv_n && cached_kv_n <= np { cached_kv_n } else { 0u64 }
+        if kv_load_auto && q4_kv_env_on() {
+            let ids_auto: Vec<u64> = Vec.filled<u64>(MAXSEQ, 0u64)
+            let n_auto: u64 = Q4Simd.q4_kv_auto_load(model_hash, ids.view_of(), mut ids_auto, mut logits, mut states, mut conv_hist, mut ple_hist, inproc_best)
+            if n_auto > 0u64 && n_auto <= MAXSEQ {
+                cached_ids.clear()
+                for i in 0..n_auto { cached_ids.push(ids_auto[i]) }
+                cached_kv_n = n_auto
+                cache_valid = true
+            }
+        }
         let lim: u64 = if ids.len() < cached_ids.len() { ids.len() } else { cached_ids.len() }
         let lcp: u64 = 0u64
         while lcp < lim && ids[lcp] == cached_ids[lcp] { lcp += 1u64 }
@@ -2336,13 +2355,20 @@ fn serve_loop(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, 
         for i in 0..emitted.len() { cached_ids.push(emitted[i]) }
         cached_kv_n = pos_after
         cache_valid = true
-        let kv_save_path: str = match std.sys.Env.var("Q4_KV_SAVE") { .Some(v) => v, .None => "" }
-        if kv_save_path.len > 0u64 {
+        let kv_save_env: str = match std.sys.Env.var("Q4_KV_SAVE") { .Some(v) => v, .None => "" }
+        let save_explicit: bool = kv_save_env.len > 0u64 && kv_save_env != "0"
+        let save_auto: bool = kv_save_env.len == 0u64 && q4_kv_env_on()
+        if save_explicit || save_auto {
             let t_sv0: u64 = std.perf.now_ns()
-            let saved: u64 = Q4Simd.q4_kv_state_save(pos_after, model_hash, cached_ids.view_of(), logits.view_of(), states.view_of(), conv_hist.view_of(), ple_hist.view_of())
+            let saved: u64 = if save_explicit {
+                Q4Simd.q4_kv_state_save(pos_after, model_hash, cached_ids.view_of(), logits.view_of(), states.view_of(), conv_hist.view_of(), ple_hist.view_of())
+            } else {
+                Q4Simd.q4_kv_auto_save(pos_after, model_hash, cached_ids.view_of(), logits.view_of(), states.view_of(), conv_hist.view_of(), ple_hist.view_of())
+            }
             let t_sv1: u64 = std.perf.now_ns()
             let sv_ms: u64 = (t_sv1 - t_sv0) / 1000000u64
-            std.sys.Stdio.eprintln("kv_save_turn: ok=$saved path=$kv_save_path tokens=$pos_after ms=$sv_ms")
+            let sv_path: str = if save_explicit { kv_save_env } else { "auto" }
+            std.sys.Stdio.eprintln("kv_save_turn: ok=$saved path=$sv_path tokens=$pos_after ms=$sv_ms")
         }
         let reply: Vec<u8> = bl.qwen4read.decode_ids(emitted, all, m)
         let enc_us: u64 = (t_enc - t0) / 1000u64

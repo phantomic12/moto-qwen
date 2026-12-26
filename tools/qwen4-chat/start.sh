@@ -10,6 +10,14 @@
 #             128/128 and PPL 7.2730 inside +2.0% gate)
 # Q4_KV=q4_0 remains an explicit override (720 MiB at 128k).
 # Default binary follows LLAMA_CTX: qwen4_stack_16k / qwen4_stack_64k / qwen4_stack_128k.
+# Cache-capable builds at /data/local/tmp/qwen4_stack_16k_cache and
+# /data/local/tmp/qwen4_stack_128k_cache are preferred when present.
+# Persistent KV cache is automatic for cache-capable binaries under
+# $Q4_KV_DIR (default $DIR/kv): load the longest matching token prefix and
+# save after each turn, keeping the 4 most recently used .kv files.
+# Overrides: Q4_KV_LOAD=0 / Q4_KV_SAVE=0 disable reading/writing;
+# Q4_KV_LOAD=<path> / Q4_KV_SAVE=<path> use one fixed file; Q4_KV_DIR=<dir>
+# changes the cache directory.
 # Override with QWEN4_CHAT_BLOOD and/or Q4_KV (Q4_KV= keeps f32 KV on a 16k build).
 set -eu
 DIR=/data/local/tmp/qwen4chat
@@ -17,13 +25,19 @@ PORT="${QWEN4_CHAT_PORT:-8090}"
 LISTEN="${QWEN4_CHAT_LISTEN:-0.0.0.0:$PORT}"
 BIN="$DIR/qwen4-chat-server"
 CTX="${LLAMA_CTX:-131072}"
+CACHE16=/data/local/tmp/qwen4_stack_16k_cache
+CACHE128=/data/local/tmp/qwen4_stack_128k_cache
 if [ -n "${QWEN4_CHAT_BLOOD:-}" ]; then
   BLOOD="$QWEN4_CHAT_BLOOD"
 else
-  if [ "$CTX" -le 16384 ] && [ -x "$DIR/bin/qwen4_stack_16k" ]; then
+  if [ "$CTX" -le 16384 ] && [ -x "$CACHE16" ]; then
+    BLOOD="$CACHE16"
+  elif [ "$CTX" -le 16384 ] && [ -x "$DIR/bin/qwen4_stack_16k" ]; then
     BLOOD="$DIR/bin/qwen4_stack_16k"
   elif [ "$CTX" -le 65536 ] && [ -x "$DIR/bin/qwen4_stack_64k" ]; then
     BLOOD="$DIR/bin/qwen4_stack_64k"
+  elif [ "$CTX" -gt 65536 ] && [ -x "$CACHE128" ]; then
+    BLOOD="$CACHE128"
   else
     BLOOD="$DIR/bin/qwen4_stack_128k"
   fi
@@ -54,6 +68,9 @@ if [ -z "${Q4_KV+x}" ]; then
   if [ "$CTX" -le 32768 ]; then Q4_KV=q8_0; else Q4_KV=turbo4; fi
 fi
 export Q4_KV
+Q4_KV_DIR="${Q4_KV_DIR:-$DIR/kv}"
+export Q4_KV_DIR
+mkdir -p "$DIR" "$Q4_KV_DIR"
 export LLAMA_CTX="$CTX"
 cd "$DIR"
 nohup "$BIN" -listen "$LISTEN" -blood "$BLOOD" -shard1 "$M1" -shard2 "$M2" >"$LOG" 2>&1 </dev/null &

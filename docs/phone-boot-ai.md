@@ -547,6 +547,59 @@ default gateway on that interface (it was `10.187.184.8`, then
 internet is needed; the page and proxy are local. `adb connect <phone-ip>:5555`
 also worked over the hotspot with the already-authorized PC key.
 
+## 8. Hardware way in with no screen (and how to get back)
+
+If the phone stops answering adb and Wi-Fi, use the buttons and USB:
+
+1. **Reach the bootloader:** hold **Vol Down + Power** until the phone vibrates
+   (about 5-10 s from off; on a live phone hold both through a forced reboot).
+   The bootloader shows up on USB as `22b8:2e80` and answers `fastboot devices`
+   (serial `ZY22JH55BV fastboot`). A plain `adb reboot bootloader` from a running
+   Android also works when adb is still alive.
+2. **Check the fastboot link:** `fastboot devices` and `fastboot getvar product`
+   (expect `rtwo`). Read the USB notes in `AGENTS.md` first: the bootloader USB
+   link can be flaky; if `fastboot devices` shows `????????????`, reboot to the
+   bootloader again before blaming the cable or driver.
+3. **Back to Android without wiping:** run `fastboot reboot`. That boots the
+   current slot (`_b`) normally and does not touch `/data`. Do **not** run
+   `fastboot oem lock`, `fastboot erase userdata`, `fastboot -w`, or any
+   `flash`/`erase` command. Do **not** change the slot.
+4. **If `fastboot reboot` does not get to Android:** hold Power alone for about
+   10 s to force a power-off, then power on normally. If fastboot cannot
+   reboot, `fastboot reboot fastboot` enters fastbootd (check
+   `fastboot getvar is-userspace` shows `yes`) and `fastboot reboot` from there
+   also returns to Android.
+5. **After Android boots:** run `sh tools/phone-reconnect.sh` (or
+   `tools/phone-reconnect.ps1` on Windows) to find the phone over USB, LAN
+   `192.168.1.147:5555`, or hotspot `10.21.243.215:5555` and turn wireless adb
+   (`adb tcpip 5555`) back on. The script prints the path that worked and the
+   battery level.
+
+On Fedora the same steps work: `fastboot reboot` from the bootloader returns to
+Android with no wipe; see the Fedora facts in `AGENTS.md`.
+
+### 8.1 Battery monitor
+
+`tools/phone-battery.sh` starts and stops a small sampler for charger swaps and
+power tests. Each 15 s it finds the phone (USB, LAN `192.168.1.147:5555`, or
+hotspot `10.21.243.215:5555`) and appends one line to `bench/phone-battery.log`:
+
+    timestamp, level, status, voltage_now, current_now
+
+- Start detached: `sh tools/phone-battery.sh start` (uses `nohup`, PID in
+  `bench/phone-battery.pid`).
+- Check: `sh tools/phone-battery.sh status`.
+- Stop: `sh tools/phone-battery.sh stop`.
+- The values come from `/sys/class/power_supply/battery/` (`capacity`, `status`,
+  `voltage_now`, `current_now`), with `dumpsys battery` as a fallback. A line
+  with `no-device` means the phone did not answer at that sample.
+
+To see which charger is feeding the phone, read
+`/sys/class/power_supply/usb/online`, `/sys/class/power_supply/wireless/online`,
+and `dumpsys battery` (`USB powered`, `Wireless powered`, `AC powered`). Only
+one source is reported as powered at a time; `battery/status` is `Charging`
+when any source is charging it.
+
 **The one decision that is Yoav's:** whether the phone should be the Wi-Fi
 hotspot (portable, laptop joins the phone, hotspot must start at boot) or the
 laptop/another device should share its hotspot (fixed lab address, laptop must
@@ -810,77 +863,8 @@ Verdict: **128k turbo4 is accepted**; largest working context **128k**; turbo4
 needs `/data/local/tmp/q4_128k_s40` (build `qwen4_stack_s40_128k`) for 128k,
 `q4_64k_s40` for 64k, `q4_32k_s40` for 32k. `start.sh` is unchanged; the old
 default `qwen4_stack_16k` is running again on :8090 with `LLAMA_CTX=16384` and
-`q8_0`.
-
-## 13. Step 42 persistent KV cache (2026-12-26)
-
-**What already existed.** `serve_loop` in `blood/src/qwen4_stack.blood` keeps an
-in-memory prefix cache only: `cached_ids` (prompt plus reply tokens),
-`cached_kv_n` (valid KV positions) and `cache_valid`. In one server process a
-new prompt that starts with at least `cached_kv_n` cached tokens and is longer
-reuses the KV and recurrent state and prefills only the suffix; the log line is
-`serve_prefix: cached=$cached_kv_n lcp=$lcp reuse=$reuse start=$prefill_start np=$np`.
-`Q4_NO_PREFIX=1` disables that reuse. Killing or restarting the server spawns
-a fresh Blood child with a zeroed KV cache, so a restart prefills the whole
-prompt again. Nothing wrote KV state to disk.
-
-**What was built.** Persistent cache support was added in
-`blood/src/q4_kv.c`, `blood/src/qwen4_stack.blood` and `blood/package.blood`.
-Two environment variables control it (passed through `start.sh`, which was not
-changed):
-
-- `Q4_KV_LOAD=/data/local/tmp/qwen4chat/kv/<name>.kv`: at child startup load
-  the cache before serving. The normal `serve_prefix` logic then sees the
-  loaded token IDs and reuses the loaded prefix (including the exact case
-  where the new prompt equals the cached prefix, with zero prefill).
-- `Q4_KV_SAVE=/data/local/tmp/qwen4chat/kv/<name>.kv`: after each chat turn
-  write the state to that path through a `.tmp` file and rename.
-- `Q4_DUMP_LOGITS=<path>` (diagnostic): dump the `nv=248320` next-token logits
-  as f32 after the turn's prefill, to compare runs byte for byte.
-
-Cache file format (little-endian, 128-byte header): magic `QW4KVC01`, version,
-model hash, KV-settings hash, `n_tokens`, `maxseq`, `nslots`, `nv`, recurrent
-`states` / `conv` / `ple` lengths, KV payload size, header size; then
-`ids[n_tokens]` (u64), the raw packed KV bytes in the engine's current format
-for each slot, K and V, both KV heads, positions `0..n_tokens-1`, then the
-next-token logits (f32), recurrent `states` (f32), `conv_hist` (f32) and
-`ple_hist` (f32). The packed KV bytes are copied unchanged, so turbo4 stays
-K q8_0 + V turbo4 and q8_0 stays q8_0; no dequantize/re-quantize happens on
-save or load. `model_hash` is FNV-1a 64 over the two GGUF shard sizes and the
-first 1 MiB of each shard. The settings hash covers the `Q4_KV` name, `maxseq`,
-`nslots`, and each slot's K/V format and vector bytes. On any mismatch the
-loader prints `kv_load: REFUSED path=... reason=model_mismatch`,
-`reason=kv_settings_mismatch`, `reason=shape_mismatch`, `reason=bad_header` or
-`reason=short_read` and the child exits 1 instead of loading. Example refusal:
-a cache saved with `Q4_KV=turbo4` loaded with `Q4_KV=q8_0` gave
-`reason=kv_settings_mismatch file=ae604c50c8f2b59b current=757a64364b092301`.
-
-New binary: `/data/local/tmp/q4_64k_s40cache` (build
-`qwen4_stack_64k_s40cache`, MAXSEQ 65536). It was built from the same source
-as `q4_64k_s40` plus the cache support. `start.sh` and the default 16k binary
-are unchanged. Cache support works for the packed KV formats; the measured gate
-below uses turbo4 on the 64k build, which is the format for contexts above
-32k.
-
-**Smoke gate (37-token prompt, 64k build, turbo4, max_tokens=1).**
-No-cache save run: prefill 14,620.3 ms, first token 14,665.9 ms, reply `2`;
-`kv_save: ok ... tokens=37 bytes=67451256 model_hash=abbc233b93a56fed
-cfg_hash=ae604c50c8f2b59b`. Fresh-process restore: `kv_restore: ok ... tokens=37
-ms=28`; same prompt request returned reply `2` with `first_token_ms=45.9` and
-`prefill_ms=16.3`. `Q4_DUMP_LOGITS` files before and after restore were
-byte-identical (sha256
-`ecd00e43ff2143d654402926265c1923ac24110450537baff966bbd25c874848`,
-`cmp` exit 0). This was bit-exact on the smoke prompt; logits matched exactly.
-
-**32k-token prompt cache build.** `bench/s42/prompt_32k.json` contains the first
-83,320 bytes of `docs/*.md` plus the chat template and a question; the phone
-tokenizer counted 32,725 docs tokens and the engine reported `np=32768`.
-The build runs on the 64k turbo4 cache binary with `Q4_THREADS=8` and
-`Q4_FULL_BATCH=8` and `Q4_KV_SAVE=/data/local/tmp/qwen4chat/kv/docs32.kv`.
-At 1 h 49 min it was still prefilling (position about 29k of 32,768), so the
-cache file did not exist yet at that check. The 32k restore gate, cache size and
-follow-up turn numbers are to be recorded here after the prefill finishes; no
-restart or re-prefill was started.
+`q8_0`. The 109k-token long prompt is parked as not run; it would take about a
+day of phone prefill and is not worth testing after the measured 4k scaling.
 
 ## 13. Step 42 persistent KV cache (2026-12-26)
 
@@ -994,3 +978,81 @@ server was restarted on :8090 with `LLAMA_CTX=16384` after the cache tests;
 "What is 2 + 2? Answer in one short sentence." returned `2 + 2 = 4.` (8 tokens,
 18,200.7 ms) and the server processes were `qwen4-chat-server` PID 20713 and
 `qwen4_stack_16k` PID 20720.
+
+## 14. Step 43 automatic KV cache and cache binaries (2026-12-26)
+
+**Automatic cache in the server.** For a packed KV mode (`Q4_KV` set) the server
+now caches without env paths. Before every prefill `serve_loop` asks the C
+cache code to find the longest cached token prefix in `Q4_KV_DIR` (default
+`kv`, in `start.sh` `$DIR/kv` = `/data/local/tmp/qwen4chat/kv`). Each `.kv`
+file is named `<prompt-prefix-hash>.kv`, where the hash is FNV-1a 64 over the
+cached token IDs (u64 little-endian); the file is the Step 42 format. The scan
+checks version, model hash, KV-settings hash and shape, reads the stored token
+IDs and picks the longest stored prefix that is a prefix of the new prompt and
+is longer than the in-process prefix. That cache is loaded (log `kv_load: ok ...`
+and `kv_restore: ok ... ms=...`) and the existing `serve_prefix` logic reuses
+it. If the in-process cache already covers the same or a longer prefix, the disk
+file is not reloaded. If nothing matches, the full prompt is prefilled. After
+every turn the state is written through `.tmp` and rename to
+`<ctx>/kv/<hash>.kv` (log `kv_save: ok path=...` and
+`kv_save_turn: ok=1 path=auto ...`). Loads and saves touch the file mtime; after
+each save/load the directory is capped at **4 `.kv` files**, deleting the least
+recently used (log `kv_cache: evict path=...`). Incompatible cache files in the
+directory are skipped with `kv_cache: skip path=... reason=model_mismatch` or
+`kv_settings_mismatch` and do not stop the turn.
+
+**Overrides and refusals.** `Q4_KV_LOAD=0` disables loading; `Q4_KV_SAVE=0`
+disables writing. `Q4_KV_LOAD=<path>` and `Q4_KV_SAVE=<path>` keep the old
+fixed-file behaviour and override the automatic cache. `Q4_KV_DIR=<dir>`
+changes the cache directory. The Step 42 refusal rule is unchanged for an
+explicit load path: wrong model (`reason=model_mismatch`), wrong KV settings
+(`reason=kv_settings_mismatch`), bad header or shape prints
+`kv_load: REFUSED path=... reason=...` and the child exits 1. Test on the new
+128k binary with the 64k `docs32.kv` cache:
+`kv_load: REFUSED path=/data/local/tmp/qwen4chat/kv/docs32.kv reason=kv_settings_mismatch file=ae604c50c8f2b59b current=eabb6f2185e6e263`
+then `blood child exited: exit status 1`.
+
+**start.sh and binaries.** `tools/qwen4-chat/start.sh` now exports
+`Q4_KV_DIR="${Q4_KV_DIR:-$DIR/kv}"`, creates it, and prefers the cache builds at
+`/data/local/tmp/qwen4_stack_16k_cache` (for `LLAMA_CTX <= 16384`) and
+`/data/local/tmp/qwen4_stack_128k_cache` (for `LLAMA_CTX > 65536`) when present;
+otherwise it uses the old `$DIR/bin/...` binaries. `QWEN4_CHAT_BLOOD` still
+overrides the binary choice. Both cache builds were built on Fedora from current
+source with `build_maxseq.sh`:
+
+- `/data/local/tmp/qwen4_stack_16k_cache`: MAXSEQ 16384, 877,248 bytes, sha256
+  `86c61be03821fe8057ca82c4911e0cd6d995ec8a73c855a3c7877ade93203130`
+- `/data/local/tmp/qwen4_stack_128k_cache`: MAXSEQ 131072, 877,312 bytes,
+  sha256 `d0bfe1edfd3bb764328586ed3e3933b75ef80702d6709d8c754537bde217a0ce`
+
+**Short phone smoke (37-token prompt, max_tokens=1, automatic mode).** Host unit
+test `bench/s42_cache_auto_test.c` passed: longest prefix selected, 4-file LRU
+cap, incompatible skip, disable override. Phone, fresh process each run:
+
+- 16k cache binary, q8_0: run 1 wrote
+  `/data/local/tmp/qwen4chat/kv_smoke_16k/fb79bf67fcfe1898.kv` (67,554,856
+  bytes, save 95 ms), reply `2`, prefill 13,423.4 ms; run 2 auto-loaded in
+  **23 ms**, `serve_prefix: cached=37 lcp=37 reuse=true start=37 np=37`, reply
+  `2`, prefill 19.5 ms / first token 81.6 ms; logits sha256
+  `47e1bc84e36bbc630f2f7325171d48f03eb06afef4e60a2fb788be5cd5e19484` matched
+  exactly (`cmp` exit 0).
+- 128k cache binary, turbo4: run 1 wrote
+  `/data/local/tmp/qwen4chat/kv_smoke_128k/fb79bf67fcfe1898.kv` (67,451,256
+  bytes, save 87 ms), reply `2`, prefill 14,425.0 ms; run 2 auto-loaded in
+  **37 ms**, reuse 37 tokens, reply `2`, prefill 19.9 ms / first token 89.7 ms;
+  logits sha256 `ecd00e43ff2143d654402926265c1923ac24110450537baff966bbd25c874848`
+  matched exactly.
+
+**Real cost of an agent turn at 32k context (Step 42 follow-up).** The cache
+does not make decode faster and does not remove suffix prefill. At 32k context
+the measured decode rate is **0.628 tokens/s** (about 1.6 s per generated
+token), and a **28-token suffix still costs 32.9 s of prefill** (32,852.1 ms at
+32,768 cached tokens). So a practical 32k agent turn still costs about 45 s to
+first token (12.4 s prompt encode + 32.9 s suffix prefill, plus 0.5 s restore)
+and about 49 s to generate the next 31 tokens; a 64-token reply is about 100 s
+of decode. The cache only removes the repeated full 32k prefill (2 h 17 min).
+
+After the smoke tests the default `LLAMA_CTX=16384` server was restarted with
+the updated `start.sh`; it selected `/data/local/tmp/qwen4_stack_16k_cache`
+(PID 26684/26691) and `/healthz` returned `ok`. Existing `.kv` files in
+`/data/local/tmp/qwen4chat/kv` were not touched during the smoke tests.

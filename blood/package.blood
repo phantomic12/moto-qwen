@@ -52,6 +52,8 @@ Package {
             "q4_model_hash",
             "q4_kv_state_save",
             "q4_kv_state_load",
+            "q4_kv_auto_save",
+            "q4_kv_auto_load",
             "q4_prefill_recr_layer",
             "q4_prefill_hc_norm",
             "q4_prefill_hc_lo",

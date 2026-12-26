@@ -1,0 +1,10 @@
+2026/12/26 05:33:11 blood child started pid=26165
+2026/12/26 05:33:11 qwen4-chat listening on 127.0.0.1:8092
+chat_template: loaded 11373 bytes from model
+qwen4_stack SERVE ready maxseq=16384
+kv_cache: miss dir=/data/local/tmp/qwen4chat/kv_smoke_16k prompt_tokens=37 inproc=0
+serve_prefix: cached=0 lcp=0 reuse=false start=0 np=37
+q4_gpu: ready build_ms=1343.5 cache_max_mb=1408 verify=0 tb_force=4 lws_force=64 lws_dim=-1
+kv_save: ok path=/data/local/tmp/qwen4chat/kv_smoke_16k/fb79bf67fcfe1898.kv tokens=37 bytes=67554856 model_hash=abbc233b93a56fed cfg_hash=8154cd3fda0f1581
+kv_save_turn: ok=1 path=auto tokens=37 ms=95
+2026/12/26 05:34:10 POST /chat max_tokens=1 prompt_bytes=42 -> prompt_tokens=37 tokens=1 ms=13467.4 first_token_ms=13466.6 http_ms=13570.8

@@ -6,6 +6,11 @@
 #include <stdlib.h>
 #include <time.h>
 #include <stdio.h>
+#include <dirent.h>
+#include <sys/stat.h>
+#include <fcntl.h>
+#include <unistd.h>
+#include <errno.h>
 
 extern void q4_prof_add(uint64_t slot, uint64_t ns);
 static int q4kv_prof_on(void) {
@@ -1720,14 +1725,12 @@ static uint64_t q4kv_kv_payload_bytes(uint64_t n_tokens) {
     return total;
 }
 
-uint64_t q4_kv_state_save(uint64_t n_tokens, uint64_t model_hash,
+static uint64_t q4_kv_state_save_to(const char *path, uint64_t n_tokens, uint64_t model_hash,
                           const uint64_t *ids, size_t ids_len,
                           const float *logits, size_t logits_len,
                           const float *states, size_t states_len,
                           const float *conv, size_t conv_len,
                           const float *ple, size_t ple_len) {
-    const char *path = getenv("Q4_KV_SAVE");
-    if (!path || !*path) return 0ULL;
     if (g_kv_nslots == 0ULL || !g_kq[0] || !g_vq[0]) {
         fprintf(stderr, "kv_save: ERROR no packed KV cache allocated\n");
         return 0ULL;
@@ -1803,14 +1806,12 @@ uint64_t q4_kv_state_save(uint64_t n_tokens, uint64_t model_hash,
     return 1ULL;
 }
 
-uint64_t q4_kv_state_load(uint64_t model_hash,
+static uint64_t q4_kv_state_load_path(const char *path, uint64_t model_hash,
                           uint64_t *ids, size_t ids_len,
                           float *logits, size_t logits_len,
                           float *states, size_t states_len,
                           float *conv, size_t conv_len,
                           float *ple, size_t ple_len) {
-    const char *path = getenv("Q4_KV_LOAD");
-    if (!path || !*path) return 0ULL;
     FILE *f = fopen(path, "rb");
     if (!f) {
         fprintf(stderr, "kv_load: REFUSED path=%s reason=cannot_open\n", path);
@@ -1885,4 +1886,216 @@ uint64_t q4_kv_state_load(uint64_t model_hash,
     fprintf(stderr, "kv_load: ok path=%s tokens=%llu model_hash=%016llx cfg_hash=%016llx\n",
             path, (unsigned long long)n_tokens, (unsigned long long)model_hash, (unsigned long long)cfg_hash);
     return n_tokens;
+}
+
+static void q4kv_touch_path(const char *path);
+
+/* Explicit env overrides keep their original behaviour; "0" disables. */
+uint64_t q4_kv_state_save(uint64_t n_tokens, uint64_t model_hash,
+                          const uint64_t *ids, size_t ids_len,
+                          const float *logits, size_t logits_len,
+                          const float *states, size_t states_len,
+                          const float *conv, size_t conv_len,
+                          const float *ple, size_t ple_len) {
+    const char *path = getenv("Q4_KV_SAVE");
+    if (!path || !*path || strcmp(path, "0") == 0) return 0ULL;
+    uint64_t r = q4_kv_state_save_to(path, n_tokens, model_hash, ids, ids_len, logits, logits_len, states, states_len, conv, conv_len, ple, ple_len);
+    if (r) q4kv_touch_path(path);
+    return r;
+}
+
+uint64_t q4_kv_state_load(uint64_t model_hash,
+                          uint64_t *ids, size_t ids_len,
+                          float *logits, size_t logits_len,
+                          float *states, size_t states_len,
+                          float *conv, size_t conv_len,
+                          float *ple, size_t ple_len) {
+    const char *path = getenv("Q4_KV_LOAD");
+    if (!path || !*path || strcmp(path, "0") == 0) return 0ULL;
+    uint64_t r = q4_kv_state_load_path(path, model_hash, ids, ids_len, logits, logits_len, states, states_len, conv, conv_len, ple, ple_len);
+    if (r) q4kv_touch_path(path);
+    return r;
+}
+
+/* Automatic persistent cache: files live in Q4_KV_DIR (default "kv"), named
+ * by FNV-1a 64 of the cached token prefix.  The directory keeps the 4 most
+ * recently used .kv files; load and save touch mtime so LRU is by use. */
+#define Q4KV_CACHE_MAX_FILES 4ULL
+
+static void q4kv_touch_path(const char *path) {
+    if (utimensat(AT_FDCWD, path, NULL, 0) != 0) { /* best effort */ }
+}
+
+static void q4kv_prune_dir(const char *dir, const char *keep, uint64_t max_files) {
+    DIR *dp = opendir(dir);
+    if (!dp) return;
+    typedef struct { char name[256]; struct timespec mt; } Q4KvEnt;
+    Q4KvEnt ents[512];
+    size_t n = 0;
+    struct dirent *de;
+    while ((de = readdir(dp)) != NULL && n < 512) {
+        const char *nm = de->d_name;
+        size_t l = strlen(nm);
+        if (l < 4 || strcmp(nm + l - 3, ".kv") != 0) continue;
+        char full[1024];
+        snprintf(full, sizeof(full), "%s/%s", dir, nm);
+        struct stat st;
+        if (stat(full, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+        snprintf(ents[n].name, sizeof(ents[n].name), "%s", nm);
+        ents[n].mt = st.st_mtim;
+        n++;
+    }
+    closedir(dp);
+    while (n > max_files) {
+        size_t oldest = n;
+        for (size_t i = 0; i < n; i++) {
+            char full[1024];
+            snprintf(full, sizeof(full), "%s/%s", dir, ents[i].name);
+            if (keep && strcmp(full, keep) == 0) continue;
+            if (oldest == n || ents[i].mt.tv_sec < ents[oldest].mt.tv_sec ||
+                (ents[i].mt.tv_sec == ents[oldest].mt.tv_sec && ents[i].mt.tv_nsec < ents[oldest].mt.tv_nsec)) oldest = i;
+        }
+        if (oldest == n) break;
+        char full[1024];
+        snprintf(full, sizeof(full), "%s/%s", dir, ents[oldest].name);
+        if (unlink(full) == 0) fprintf(stderr, "kv_cache: evict path=%s\n", full);
+        ents[oldest] = ents[n - 1];
+        n--;
+    }
+}
+
+typedef struct {
+    uint64_t ver, model_hash, cfg_hash, n_tokens, maxseq, nslots, nv, states, conv, ple, kv_bytes, hdr;
+} Q4KvHdrInfo;
+
+static int q4kv_parse_header(const uint8_t *hdr, Q4KvHdrInfo *h) {
+    if (memcmp(hdr, Q4KV_CACHE_MAGIC, 8) != 0) return 0;
+    h->ver = q4kv_get_u64(hdr + 8);
+    h->model_hash = q4kv_get_u64(hdr + 16);
+    h->cfg_hash = q4kv_get_u64(hdr + 24);
+    h->n_tokens = q4kv_get_u64(hdr + 32);
+    h->maxseq = q4kv_get_u64(hdr + 40);
+    h->nslots = q4kv_get_u64(hdr + 48);
+    h->nv = q4kv_get_u64(hdr + 56);
+    h->states = q4kv_get_u64(hdr + 64);
+    h->conv = q4kv_get_u64(hdr + 72);
+    h->ple = q4kv_get_u64(hdr + 80);
+    h->kv_bytes = q4kv_get_u64(hdr + 88);
+    h->hdr = q4kv_get_u64(hdr + 96);
+    return 1;
+}
+
+static uint64_t q4kv_ids_hash(const uint64_t *ids, uint64_t n_tokens) {
+    uint64_t h = 14695981039346656037ULL;
+    for (uint64_t i = 0; i < n_tokens; i++) {
+        uint8_t b[8];
+        q4kv_put_u64(b, ids[i]);
+        h = q4kv_fnv64_update(h, b, 8);
+    }
+    return h;
+}
+
+uint64_t q4_kv_auto_save(uint64_t n_tokens, uint64_t model_hash,
+                         const uint64_t *ids, size_t ids_len,
+                         const float *logits, size_t logits_len,
+                         const float *states, size_t states_len,
+                         const float *conv, size_t conv_len,
+                         const float *ple, size_t ple_len) {
+    const char *dir = getenv("Q4_KV_DIR");
+    if (!dir || !*dir) dir = "kv";
+    if (strlen(dir) > 850 || n_tokens == 0ULL || ids_len < (size_t)n_tokens) return 0ULL;
+    if (mkdir(dir, 0777) != 0 && errno != EEXIST) {
+        fprintf(stderr, "kv_save: ERROR cannot mkdir %s\n", dir);
+        return 0ULL;
+    }
+    uint64_t h = q4kv_ids_hash(ids, n_tokens);
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/%016llx.kv", dir, (unsigned long long)h);
+    uint64_t r = q4_kv_state_save_to(path, n_tokens, model_hash, ids, ids_len, logits, logits_len, states, states_len, conv, conv_len, ple, ple_len);
+    if (r) {
+        q4kv_touch_path(path);
+        q4kv_prune_dir(dir, path, Q4KV_CACHE_MAX_FILES);
+    }
+    return r;
+}
+
+uint64_t q4_kv_auto_load(uint64_t model_hash,
+                         const uint64_t *prompt_ids, size_t prompt_len,
+                         uint64_t *ids, size_t ids_len,
+                         float *logits, size_t logits_len,
+                         float *states, size_t states_len,
+                         float *conv, size_t conv_len,
+                         float *ple, size_t ple_len,
+                         uint64_t min_tokens) {
+    const char *dir = getenv("Q4_KV_DIR");
+    if (!dir || !*dir) dir = "kv";
+    if (strlen(dir) > 800) return 0ULL;
+    DIR *dp = opendir(dir);
+    if (!dp) {
+        fprintf(stderr, "kv_cache: miss dir=%s prompt_tokens=%zu reason=no_dir\n", dir, prompt_len);
+        return 0ULL;
+    }
+    uint64_t cfg_hash = q4kv_cfg_hash();
+    uint64_t best = min_tokens;
+    char best_path[1024];
+    best_path[0] = 0;
+    struct dirent *de;
+    while ((de = readdir(dp)) != NULL) {
+        const char *nm = de->d_name;
+        size_t l = strlen(nm);
+        if (l < 4 || strcmp(nm + l - 3, ".kv") != 0) continue;
+        char path[1024];
+        snprintf(path, sizeof(path), "%s/%s", dir, nm);
+        FILE *f = fopen(path, "rb");
+        if (!f) continue;
+        uint8_t hdr[Q4KV_CACHE_HDR];
+        if (fread(hdr, 1, sizeof(hdr), f) != sizeof(hdr)) { fclose(f); continue; }
+        Q4KvHdrInfo h;
+        if (!q4kv_parse_header(hdr, &h)) { fclose(f); continue; }
+        if (h.ver != Q4KV_CACHE_VERSION || h.hdr != Q4KV_CACHE_HDR) {
+            fprintf(stderr, "kv_cache: skip path=%s reason=version_or_header\n", path);
+            fclose(f); continue;
+        }
+        if (h.model_hash != model_hash) {
+            fprintf(stderr, "kv_cache: skip path=%s reason=model_mismatch file=%016llx current=%016llx\n", path, (unsigned long long)h.model_hash, (unsigned long long)model_hash);
+            fclose(f); continue;
+        }
+        if (h.cfg_hash != cfg_hash) {
+            fprintf(stderr, "kv_cache: skip path=%s reason=kv_settings_mismatch file=%016llx current=%016llx\n", path, (unsigned long long)h.cfg_hash, (unsigned long long)cfg_hash);
+            fclose(f); continue;
+        }
+        if (h.n_tokens == 0ULL || h.n_tokens > g_maxseq || h.maxseq != g_maxseq || h.nslots != g_kv_nslots
+            || h.nv != (uint64_t)logits_len || h.states != (uint64_t)states_len
+            || h.conv != (uint64_t)conv_len || h.ple != (uint64_t)ple_len
+            || ids_len < h.n_tokens || h.kv_bytes != q4kv_kv_payload_bytes(h.n_tokens)) {
+            fprintf(stderr, "kv_cache: skip path=%s reason=shape_mismatch\n", path);
+            fclose(f); continue;
+        }
+        if (h.n_tokens <= best || h.n_tokens > prompt_len) { fclose(f); continue; }
+        uint64_t *file_ids = (uint64_t *)malloc((size_t)h.n_tokens * sizeof(uint64_t));
+        if (!file_ids) { fclose(f); continue; }
+        int ok = (fread(file_ids, sizeof(uint64_t), (size_t)h.n_tokens, f) == (size_t)h.n_tokens);
+        fclose(f);
+        if (!ok) { free(file_ids); continue; }
+        uint64_t lcp = 0;
+        while (lcp < h.n_tokens && file_ids[lcp] == prompt_ids[lcp]) lcp++;
+        free(file_ids);
+        if (lcp >= h.n_tokens) {
+            best = h.n_tokens;
+            snprintf(best_path, sizeof(best_path), "%s", path);
+        }
+    }
+    closedir(dp);
+    if (!best_path[0]) {
+        fprintf(stderr, "kv_cache: miss dir=%s prompt_tokens=%zu inproc=%llu\n", dir, prompt_len, (unsigned long long)min_tokens);
+        return 0ULL;
+    }
+    uint64_t t0 = q4kv_now_ns();
+    uint64_t n_loaded = q4_kv_state_load_path(best_path, model_hash, ids, ids_len, logits, logits_len, states, states_len, conv, conv_len, ple, ple_len);
+    if (n_loaded == 0ULL) return 0ULL;
+    q4kv_touch_path(best_path);
+    q4kv_prune_dir(dir, best_path, Q4KV_CACHE_MAX_FILES);
+    uint64_t ms = (q4kv_now_ns() - t0) / 1000000ULL;
+    fprintf(stderr, "kv_restore: ok path=%s tokens=%llu ms=%llu\n", best_path, (unsigned long long)n_loaded, (unsigned long long)ms);
+    return n_loaded;
 }
