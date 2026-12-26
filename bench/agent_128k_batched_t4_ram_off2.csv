@@ -1,0 +1,9 @@
+turn,added,prompt_tokens,reused,new_tokens,reuse,lcp,prefill_s,decode_s,total_s,min_memavailable_mib,reply_tokens,reply_head
+1,user,108,0,108,no,0,16.29,10.92,27.31,3053,24,<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b>
+2,tool,316,131,185,yes,132,23.21,10.51,33.92,3167,24,<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b>
+3,user,376,339,37,yes,340,7.96,10.88,19.06,3246,24,<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b>
+4,tool,584,399,185,yes,400,23.07,12.57,35.98,3223,24,<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b>
+5,user,644,607,37,yes,608,9.25,13.41,23.1,3236,24,<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b>
+6,tool,852,667,185,yes,668,26.86,12.41,39.85,3173,24,<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b>
+7,user,912,875,37,yes,876,9.56,12.28,22.47,3253,24,<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b>
+8,tool,1120,935,185,yes,936,26.81,12.35,39.94,3190,24,<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b>

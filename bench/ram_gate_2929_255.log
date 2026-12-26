@@ -1,0 +1,4 @@
+expert_ram: memory guard clamp requested_mb=2929 MemAvailable_kb=3442180 reserve_mb=1280 safe_mb=2081.5
+expert_ram: enabled requested_mb=2929 effective_mb=2081 clamped=1 slots=3044 bytes=2182283264 spans=9132 requests=6413 load_ms=4515.4 read_ms_per_byte=2.069 memavail_kb=1325652
+ppl_result: count=255 sum_nll=708.2320104637785 nll_per_token=2.777380433191288 ppl=16.076851352913444
+ppl_done count=255

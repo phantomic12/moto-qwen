@@ -1,0 +1,57 @@
+2026/12/26 18:27:41 blood child started pid=12352
+2026/12/26 18:27:41 qwen4-chat listening on 0.0.0.0:8090
+expert_ram: enabled requested_mb=512 effective_mb=511 clamped=0 slots=737 bytes=536420352 spans=2211 requests=2058 load_ms=2134.5 read_ms_per_byte=3.979 memavail_kb=2569332
+chat_template: loaded 11373 bytes from model
+qwen4_stack SERVE ready maxseq=16384
+kv_cache: miss dir=/data/local/tmp/qwen4chat/kv_ram_512 prompt_tokens=108 inproc=0
+serve_prefix: cached=0 lcp=0 reuse=false start=0 np=108
+decode_expert_ram tokens=23 slots=737 bytes=536420352 hits=479 misses=6881 hit_rate_pct=6.508 bytes_from_ram_per_token=14736696 bytes_selected_per_token=231211008 hit_bytes_pct=6.374
+kv_save: ok path=/data/local/tmp/qwen4chat/kv_ram_512/3d7a8c6785832ad6.kv tokens=131 bytes=68578328 model_hash=abbc233b93a56fed cfg_hash=8154cd3fda0f1581
+kv_save_turn: ok=1 path=auto tokens=131 ms=26
+2026/12/26 18:28:08 POST /chat max_tokens=24 prompt_bytes=395 -> prompt_tokens=108 tokens=24 ms=24294.3 first_token_ms=14134.7 http_ms=24333.0
+kv_cache: miss dir=/data/local/tmp/qwen4chat/kv_ram_512 prompt_tokens=316 inproc=131
+serve_prefix: cached=131 lcp=132 reuse=true start=131 np=316
+decode_expert_ram tokens=23 slots=737 bytes=536420352 hits=548 misses=6812 hit_rate_pct=7.446 bytes_from_ram_per_token=17213173 bytes_selected_per_token=231211008 hit_bytes_pct=7.445
+kv_save: ok path=/data/local/tmp/qwen4chat/kv_ram_512/7775c4f73e90ef8d.kv tokens=339 bytes=70843032 model_hash=abbc233b93a56fed cfg_hash=8154cd3fda0f1581
+kv_save_turn: ok=1 path=auto tokens=339 ms=50
+2026/12/26 18:28:38 POST /chat max_tokens=24 prompt_bytes=1472 -> prompt_tokens=316 tokens=24 ms=29461.5 first_token_ms=19655.4 http_ms=29522.3
+kv_cache: miss dir=/data/local/tmp/qwen4chat/kv_ram_512 prompt_tokens=376 inproc=339
+serve_prefix: cached=339 lcp=340 reuse=true start=339 np=376
+decode_expert_ram tokens=23 slots=737 bytes=536420352 hits=528 misses=6832 hit_rate_pct=7.174 bytes_from_ram_per_token=16671076 bytes_selected_per_token=231211008 hit_bytes_pct=7.210
+kv_save: ok path=/data/local/tmp/qwen4chat/kv_ram_512/2864bd942f832f06.kv tokens=399 bytes=71496312 model_hash=abbc233b93a56fed cfg_hash=8154cd3fda0f1581
+kv_save_turn: ok=1 path=auto tokens=399 ms=37
+2026/12/26 18:28:58 POST /chat max_tokens=24 prompt_bytes=1728 -> prompt_tokens=376 tokens=24 ms=18185.7 first_token_ms=7652.7 http_ms=18236.2
+kv_cache: miss dir=/data/local/tmp/qwen4chat/kv_ram_512 prompt_tokens=584 inproc=399
+serve_prefix: cached=399 lcp=400 reuse=true start=399 np=584
+decode_expert_ram tokens=23 slots=737 bytes=536420352 hits=409 misses=6951 hit_rate_pct=5.557 bytes_from_ram_per_token=12856810 bytes_selected_per_token=231211008 hit_bytes_pct=5.561
+kv_save: ok path=/data/local/tmp/qwen4chat/kv_ram_512/9c4d4badef877289.kv tokens=607 bytes=73761016 model_hash=abbc233b93a56fed cfg_hash=8154cd3fda0f1581
+kv_save_turn: ok=1 path=auto tokens=607 ms=52
+2026/12/26 18:29:31 POST /chat max_tokens=24 prompt_bytes=2805 -> prompt_tokens=584 tokens=24 ms=32352.8 first_token_ms=21276.7 http_ms=32421.3
+kv_cache: miss dir=/data/local/tmp/qwen4chat/kv_ram_512 prompt_tokens=644 inproc=607
+serve_prefix: cached=607 lcp=608 reuse=true start=607 np=644
+decode_expert_ram tokens=23 slots=737 bytes=536420352 hits=377 misses=6983 hit_rate_pct=5.122 bytes_from_ram_per_token=11906538 bytes_selected_per_token=231211008 hit_bytes_pct=5.150
+kv_save: ok path=/data/local/tmp/qwen4chat/kv_ram_512/4ee410d6f2cb0980.kv tokens=667 bytes=74414296 model_hash=abbc233b93a56fed cfg_hash=8154cd3fda0f1581
+kv_cache: evict path=/data/local/tmp/qwen4chat/kv_ram_512/3d7a8c6785832ad6.kv
+kv_save_turn: ok=1 path=auto tokens=667 ms=51
+2026/12/26 18:29:52 POST /chat max_tokens=24 prompt_bytes=3061 -> prompt_tokens=644 tokens=24 ms=19419.2 first_token_ms=8206.5 http_ms=19483.2
+kv_cache: miss dir=/data/local/tmp/qwen4chat/kv_ram_512 prompt_tokens=852 inproc=667
+serve_prefix: cached=667 lcp=668 reuse=true start=667 np=852
+decode_expert_ram tokens=23 slots=737 bytes=536420352 hits=316 misses=7044 hit_rate_pct=4.293 bytes_from_ram_per_token=9942951 bytes_selected_per_token=231211008 hit_bytes_pct=4.300
+kv_save: ok path=/data/local/tmp/qwen4chat/kv_ram_512/615c388e883d1817.kv tokens=875 bytes=76679000 model_hash=abbc233b93a56fed cfg_hash=8154cd3fda0f1581
+kv_cache: evict path=/data/local/tmp/qwen4chat/kv_ram_512/7775c4f73e90ef8d.kv
+kv_save_turn: ok=1 path=auto tokens=875 ms=48
+2026/12/26 18:30:30 POST /chat max_tokens=24 prompt_bytes=4138 -> prompt_tokens=852 tokens=24 ms=36974.9 first_token_ms=24443.6 http_ms=37042.3
+kv_cache: miss dir=/data/local/tmp/qwen4chat/kv_ram_512 prompt_tokens=912 inproc=875
+serve_prefix: cached=875 lcp=876 reuse=true start=875 np=912
+decode_expert_ram tokens=23 slots=737 bytes=536420352 hits=304 misses=7056 hit_rate_pct=4.130 bytes_from_ram_per_token=9570393 bytes_selected_per_token=231211008 hit_bytes_pct=4.139
+kv_save: ok path=/data/local/tmp/qwen4chat/kv_ram_512/686401ab74500d10.kv tokens=935 bytes=77332280 model_hash=abbc233b93a56fed cfg_hash=8154cd3fda0f1581
+kv_cache: evict path=/data/local/tmp/qwen4chat/kv_ram_512/2864bd942f832f06.kv
+kv_save_turn: ok=1 path=auto tokens=935 ms=61
+2026/12/26 18:30:52 POST /chat max_tokens=24 prompt_bytes=4394 -> prompt_tokens=912 tokens=24 ms=21104.4 first_token_ms=8857.3 http_ms=21178.1
+kv_cache: miss dir=/data/local/tmp/qwen4chat/kv_ram_512 prompt_tokens=1120 inproc=935
+serve_prefix: cached=935 lcp=936 reuse=true start=935 np=1120
+decode_expert_ram tokens=23 slots=737 bytes=536420352 hits=261 misses=7099 hit_rate_pct=3.546 bytes_from_ram_per_token=8121121 bytes_selected_per_token=231211008 hit_bytes_pct=3.512
+kv_save: ok path=/data/local/tmp/qwen4chat/kv_ram_512/223c8d50f48acf0a.kv tokens=1143 bytes=79596984 model_hash=abbc233b93a56fed cfg_hash=8154cd3fda0f1581
+kv_cache: evict path=/data/local/tmp/qwen4chat/kv_ram_512/9c4d4badef877289.kv
+kv_save_turn: ok=1 path=auto tokens=1143 ms=77
+2026/12/26 18:31:34 POST /chat max_tokens=24 prompt_bytes=5471 -> prompt_tokens=1120 tokens=24 ms=39962.2 first_token_ms=25247.5 http_ms=40060.6

@@ -1,0 +1,172 @@
+waiting cool: 58.4C
+cooled 36.4C after 10s
+start 512 rc=0 started pid=12345 listen=0.0.0.0:8090 blood=/data/local/tmp/qwen4_stack_ram_test ctx=16384 kv=q8_0 log=/data/local/tmp/qwen4chat/qwen4-chat.log
+turn 1 user: prompt=108 reused=0 new=108 reuse=no lcp=0 prefill=14.07s decode=10.16s total=24.29s min_mem=2488MiB reply_tok=24
+turn 2 tool: prompt=316 reused=131 new=185 reuse=yes lcp=132 prefill=19.48s decode=9.81s total=29.46s min_mem=2693MiB reply_tok=24
+turn 3 user: prompt=376 reused=339 new=37 reuse=yes lcp=340 prefill=7.45s decode=10.53s total=18.19s min_mem=2794MiB reply_tok=24
+turn 4 tool: prompt=584 reused=399 new=185 reuse=yes lcp=400 prefill=21.02s decode=11.08s total=32.35s min_mem=2564MiB reply_tok=24
+turn 5 user: prompt=644 reused=607 new=37 reuse=yes lcp=608 prefill=7.91s decode=11.21s total=19.42s min_mem=2711MiB reply_tok=24
+turn 6 tool: prompt=852 reused=667 new=185 reuse=yes lcp=668 prefill=23.96s decode=12.53s total=36.97s min_mem=2693MiB reply_tok=24
+turn 7 user: prompt=912 reused=875 new=37 reuse=yes lcp=876 prefill=8.32s decode=12.25s total=21.1s min_mem=2757MiB reply_tok=24
+turn 8 tool: prompt=1120 reused=935 new=185 reuse=yes lcp=936 prefill=24.61s decode=14.71s total=39.96s min_mem=2694MiB reply_tok=24
+
+  startup: expert_ram: enabled requested_mb=512 effective_mb=511 clamped=0 slots=737 bytes=536420352 spans=2211 requests=2058 load_ms=2134.5 read_ms_per_byte=3.979 memavail_kb=2569332
+SUMMARY {"avg_big_mhz": 2403.2, "avg_cpu7_mhz": 2215.1, "bytes_from_ram_per_token": 12627344.75, "bytes_selected_per_token": 231211008.0, "cache_bytes": 536420352, "cache_slots": 737, "decode_ms_per_token": 480.6, "decode_s": 92.28, "decode_tok_s": 2.081, "end_temp_c": 58.8, "hit_bytes_pct": 5.461394273234603, "hit_rate_pct": 5.472146739130435, "hits": 3222, "min_memavailable_mib": 2488, "misses": 55658, "prefill_s": 126.82, "ram_tokens": 184, "requested_mb": 512, "rows": 8, "start_temp_c": 36.4, "storage_wait_ms_est": 143.4, "tag": "512", "tokens": 192, "total_s": 221.74, "wall_s": 231.9}
+waiting cool: 62.8C
+waiting cool: 62.8C
+waiting cool: 47.6C
+waiting cool: 45.2C
+waiting cool: 44.4C
+waiting cool: 44.8C
+waiting cool: 44.8C
+waiting cool: 42.8C
+waiting cool: 42.4C
+waiting cool: 41.6C
+cooled 40.8C after 102s
+start off1 rc=0 started pid=15475 listen=0.0.0.0:8090 blood=/data/local/tmp/qwen4_stack_ram_test ctx=16384 kv=q8_0 log=/data/local/tmp/qwen4chat/qwen4-chat.log
+turn 1 user: prompt=108 reused=0 new=108 reuse=no lcp=0 prefill=13.81s decode=9.24s total=23.13s min_mem=3000MiB reply_tok=24
+turn 2 tool: prompt=316 reused=131 new=185 reuse=yes lcp=132 prefill=22.05s decode=10.37s total=32.55s min_mem=3186MiB reply_tok=24
+turn 3 user: prompt=376 reused=339 new=37 reuse=yes lcp=340 prefill=7.8s decode=11.3s total=19.34s min_mem=3258MiB reply_tok=24
+turn 4 tool: prompt=584 reused=399 new=185 reuse=yes lcp=400 prefill=23.7s decode=11.35s total=35.4s min_mem=3176MiB reply_tok=24
+turn 5 user: prompt=644 reused=607 new=37 reuse=yes lcp=608 prefill=8.34s decode=11.24s total=19.95s min_mem=3256MiB reply_tok=24
+turn 6 tool: prompt=852 reused=667 new=185 reuse=yes lcp=668 prefill=23.38s decode=12.14s total=36.02s min_mem=2965MiB reply_tok=24
+turn 7 user: prompt=912 reused=875 new=37 reuse=yes lcp=876 prefill=8.23s decode=10.97s total=19.74s min_mem=3228MiB reply_tok=24
+turn 8 tool: prompt=1120 reused=935 new=185 reuse=yes lcp=936 prefill=27.01s decode=12.33s total=40.16s min_mem=3188MiB reply_tok=24
+
+SUMMARY {"avg_big_mhz": 2051.2, "avg_cpu7_mhz": 1806.0, "bytes_from_ram_per_token": 0.0, "bytes_selected_per_token": 0.0, "cache_bytes": -1, "cache_slots": -1, "decode_ms_per_token": 463.2, "decode_s": 88.94, "decode_tok_s": 2.159, "end_temp_c": 57.6, "hit_bytes_pct": 0.0, "hit_rate_pct": 0.0, "hits": 0, "min_memavailable_mib": 2965, "misses": 0, "prefill_s": 134.32, "ram_tokens": 0, "requested_mb": 0, "rows": 8, "start_temp_c": 40.8, "storage_wait_ms_est": 151.7, "tag": "off1", "tokens": 192, "total_s": 226.29, "wall_s": 236.7}
+waiting cool: 57.6C
+waiting cool: 56.0C
+waiting cool: 48.0C
+waiting cool: 46.8C
+waiting cool: 45.2C
+waiting cool: 45.2C
+waiting cool: 45.2C
+waiting cool: 44.0C
+waiting cool: 43.6C
+waiting cool: 43.6C
+waiting cool: 42.4C
+waiting cool: 42.4C
+waiting cool: 41.6C
+waiting cool: 41.6C
+waiting cool: 41.6C
+waiting cool: 41.6C
+cooled 41.2C after 162s
+start 1536 rc=0 started pid=18320 listen=0.0.0.0:8090 blood=/data/local/tmp/qwen4_stack_ram_test ctx=16384 kv=q8_0 log=/data/local/tmp/qwen4chat/qwen4-chat.log
+turn 1 user: prompt=108 reused=0 new=108 reuse=no lcp=0 prefill=15.76s decode=24.84s total=40.68s min_mem=1628MiB reply_tok=24
+turn 2 tool: prompt=316 reused=131 new=185 reuse=yes lcp=132 prefill=22.95s decode=27.03s total=50.15s min_mem=1629MiB reply_tok=24
+turn 3 user: prompt=376 reused=339 new=37 reuse=yes lcp=340 prefill=8.5s decode=26.92s total=35.64s min_mem=1746MiB reply_tok=24
+turn 4 tool: prompt=584 reused=399 new=185 reuse=yes lcp=400 prefill=26.19s decode=34.04s total=60.61s min_mem=1690MiB reply_tok=24
+turn 5 user: prompt=644 reused=607 new=37 reuse=yes lcp=608 prefill=9.1s decode=33.38s total=42.9s min_mem=1709MiB reply_tok=24
+turn 6 tool: prompt=852 reused=667 new=185 reuse=yes lcp=668 prefill=26.43s decode=44.23s total=71.26s min_mem=1603MiB reply_tok=24
+turn 7 user: prompt=912 reused=875 new=37 reuse=yes lcp=876 prefill=9.22s decode=43.26s total=53.09s min_mem=1708MiB reply_tok=24
+turn 8 tool: prompt=1120 reused=935 new=185 reuse=yes lcp=936 prefill=26.35s decode=47.16s total=74.3s min_mem=1648MiB reply_tok=24
+
+  startup: expert_ram: enabled requested_mb=1536 effective_mb=1535 clamped=0 slots=2237 bytes=1610244096 spans=6711 requests=5343 load_ms=3353.6 read_ms_per_byte=2.083 memavail_kb=1739836
+SUMMARY {"avg_big_mhz": 1863.0, "avg_cpu7_mhz": 1637.0, "bytes_from_ram_per_token": 36056108.625, "bytes_selected_per_token": 231211008.0, "cache_bytes": 1610244096, "cache_slots": 2237, "decode_ms_per_token": 1462.8, "decode_s": 280.86, "decode_tok_s": 0.684, "end_temp_c": 58.0, "hit_bytes_pct": 15.594460201912186, "hit_rate_pct": 15.560461956521738, "hits": 9162, "min_memavailable_mib": 1603, "misses": 49718, "prefill_s": 144.5, "ram_tokens": 184, "requested_mb": 1536, "rows": 8, "start_temp_c": 41.2, "storage_wait_ms_est": 128.0, "tag": "1536", "tokens": 192, "total_s": 428.63, "wall_s": 440.3}
+waiting cool: 60.4C
+waiting cool: 60.4C
+waiting cool: 50.0C
+waiting cool: 48.4C
+waiting cool: 46.8C
+waiting cool: 46.0C
+waiting cool: 46.0C
+waiting cool: 45.6C
+waiting cool: 45.2C
+waiting cool: 45.2C
+waiting cool: 44.0C
+waiting cool: 43.6C
+waiting cool: 44.4C
+waiting cool: 44.4C
+waiting cool: 44.0C
+waiting cool: 43.2C
+waiting cool: 43.2C
+waiting cool: 42.4C
+waiting cool: 42.4C
+waiting cool: 43.2C
+waiting cool: 43.2C
+waiting cool: 42.0C
+waiting cool: 42.0C
+waiting cool: 41.6C
+start off2 rc=0 started pid=22904 listen=0.0.0.0:8090 blood=/data/local/tmp/qwen4_stack_ram_test ctx=16384 kv=q8_0 log=/data/local/tmp/qwen4chat/qwen4-chat.log
+turn 1 user: prompt=108 reused=0 new=108 reuse=no lcp=0 prefill=16.29s decode=10.92s total=27.31s min_mem=3053MiB reply_tok=24
+turn 2 tool: prompt=316 reused=131 new=185 reuse=yes lcp=132 prefill=23.21s decode=10.51s total=33.92s min_mem=3167MiB reply_tok=24
+turn 3 user: prompt=376 reused=339 new=37 reuse=yes lcp=340 prefill=7.96s decode=10.88s total=19.06s min_mem=3246MiB reply_tok=24
+turn 4 tool: prompt=584 reused=399 new=185 reuse=yes lcp=400 prefill=23.07s decode=12.57s total=35.98s min_mem=3223MiB reply_tok=24
+turn 5 user: prompt=644 reused=607 new=37 reuse=yes lcp=608 prefill=9.25s decode=13.41s total=23.1s min_mem=3236MiB reply_tok=24
+turn 6 tool: prompt=852 reused=667 new=185 reuse=yes lcp=668 prefill=26.86s decode=12.41s total=39.85s min_mem=3173MiB reply_tok=24
+turn 7 user: prompt=912 reused=875 new=37 reuse=yes lcp=876 prefill=9.56s decode=12.28s total=22.47s min_mem=3253MiB reply_tok=24
+turn 8 tool: prompt=1120 reused=935 new=185 reuse=yes lcp=936 prefill=26.81s decode=12.35s total=39.94s min_mem=3190MiB reply_tok=24
+
+SUMMARY {"avg_big_mhz": 1867.1, "avg_cpu7_mhz": 1616.7, "bytes_from_ram_per_token": 0.0, "bytes_selected_per_token": 0.0, "cache_bytes": -1, "cache_slots": -1, "decode_ms_per_token": 496.5, "decode_s": 95.33, "decode_tok_s": 2.014, "end_temp_c": 59.6, "hit_bytes_pct": 0.0, "hit_rate_pct": 0.0, "hits": 0, "min_memavailable_mib": 3053, "misses": 0, "prefill_s": 143.01, "ram_tokens": 0, "requested_mb": 0, "rows": 8, "start_temp_c": 41.6, "storage_wait_ms_est": 151.7, "tag": "off2", "tokens": 192, "total_s": 241.63, "wall_s": 251.9}
+waiting cool: 59.6C
+waiting cool: 56.0C
+waiting cool: 52.0C
+waiting cool: 52.0C
+waiting cool: 46.0C
+waiting cool: 44.8C
+waiting cool: 45.2C
+waiting cool: 45.2C
+waiting cool: 44.4C
+waiting cool: 44.0C
+waiting cool: 44.0C
+waiting cool: 43.6C
+waiting cool: 43.2C
+waiting cool: 43.2C
+waiting cool: 42.4C
+waiting cool: 42.8C
+waiting cool: 42.8C
+waiting cool: 42.0C
+waiting cool: 42.0C
+waiting cool: 42.0C
+waiting cool: 42.0C
+waiting cool: 42.0C
+waiting cool: 42.0C
+waiting cool: 42.0C
+start 2929 rc=0 started pid=25868 listen=0.0.0.0:8090 blood=/data/local/tmp/qwen4_stack_ram_test ctx=16384 kv=q8_0 log=/data/local/tmp/qwen4chat/qwen4-chat.log
+turn 1 user: prompt=108 reused=0 new=108 reuse=no lcp=0 prefill=16.47s decode=35.95s total=52.5s min_mem=1338MiB reply_tok=24
+turn 2 tool: prompt=316 reused=131 new=185 reuse=yes lcp=132 prefill=22.39s decode=38.04s total=60.6s min_mem=1465MiB reply_tok=24
+turn 3 user: prompt=376 reused=339 new=37 reuse=yes lcp=340 prefill=9.31s decode=45.12s total=54.72s min_mem=1528MiB reply_tok=24
+turn 4 tool: prompt=584 reused=399 new=185 reuse=yes lcp=400 prefill=26.46s decode=46.12s total=73.05s min_mem=1311MiB reply_tok=24
+turn 5 user: prompt=644 reused=607 new=37 reuse=yes lcp=608 prefill=9.26s decode=45.28s total=54.96s min_mem=1492MiB reply_tok=24
+turn 6 tool: prompt=852 reused=667 new=185 reuse=yes lcp=668 prefill=25.81s decode=45.03s total=71.51s min_mem=1420MiB reply_tok=24
+turn 7 user: prompt=912 reused=875 new=37 reuse=yes lcp=876 prefill=9.21s decode=42.44s total=52.26s min_mem=1494MiB reply_tok=24
+turn 8 tool: prompt=1120 reused=935 new=185 reuse=yes lcp=936 prefill=28.24s decode=35.95s total=65.14s min_mem=1464MiB reply_tok=24
+
+  startup: expert_ram: enabled requested_mb=2929 effective_mb=1734 clamped=1 slots=2532 bytes=1819181056 spans=7596 requests=5806 load_ms=4016.1 read_ms_per_byte=2.208 memavail_kb=1466532
+SUMMARY {"avg_big_mhz": 1850.1, "avg_cpu7_mhz": 1683.5, "bytes_from_ram_per_token": 41673371.75, "bytes_selected_per_token": 231211008.0, "cache_bytes": 1819181056, "cache_slots": 2532, "decode_ms_per_token": 1739.2, "decode_s": 333.93, "decode_tok_s": 0.575, "end_temp_c": 58.8, "hit_bytes_pct": 18.02395660590693, "hit_rate_pct": 17.977241847826086, "hits": 10585, "min_memavailable_mib": 1311, "misses": 48295, "prefill_s": 147.15, "ram_tokens": 184, "requested_mb": 2929, "rows": 8, "start_temp_c": 40.8, "storage_wait_ms_est": 124.4, "tag": "2929", "tokens": 192, "total_s": 484.74, "wall_s": 497.5}
+waiting cool: 60.4C
+waiting cool: 60.4C
+waiting cool: 52.4C
+waiting cool: 48.4C
+waiting cool: 47.2C
+waiting cool: 46.4C
+waiting cool: 46.4C
+waiting cool: 46.4C
+waiting cool: 45.6C
+waiting cool: 44.8C
+waiting cool: 44.8C
+waiting cool: 44.8C
+waiting cool: 45.2C
+waiting cool: 45.2C
+waiting cool: 44.8C
+waiting cool: 44.8C
+waiting cool: 43.6C
+waiting cool: 43.2C
+waiting cool: 43.6C
+waiting cool: 43.6C
+waiting cool: 42.8C
+waiting cool: 42.4C
+waiting cool: 42.4C
+waiting cool: 42.4C
+start off3 rc=0 started pid=31060 listen=0.0.0.0:8090 blood=/data/local/tmp/qwen4_stack_ram_test ctx=16384 kv=q8_0 log=/data/local/tmp/qwen4chat/qwen4-chat.log
+turn 1 user: prompt=108 reused=0 new=108 reuse=no lcp=0 prefill=15.51s decode=10.93s total=26.54s min_mem=2965MiB reply_tok=24
+turn 2 tool: prompt=316 reused=131 new=185 reuse=yes lcp=132 prefill=23.05s decode=10.42s total=33.67s min_mem=3178MiB reply_tok=24
+turn 3 user: prompt=376 reused=339 new=37 reuse=yes lcp=340 prefill=8.33s decode=11.83s total=20.4s min_mem=3217MiB reply_tok=24
+turn 4 tool: prompt=584 reused=399 new=185 reuse=yes lcp=400 prefill=26.16s decode=12.18s total=38.78s min_mem=3168MiB reply_tok=24
+turn 5 user: prompt=644 reused=607 new=37 reuse=yes lcp=608 prefill=8.95s decode=12.98s total=22.44s min_mem=3248MiB reply_tok=24
+turn 6 tool: prompt=852 reused=667 new=185 reuse=yes lcp=668 prefill=27.04s decode=12.52s total=40.15s min_mem=3144MiB reply_tok=24
+turn 7 user: prompt=912 reused=875 new=37 reuse=yes lcp=876 prefill=9.27s decode=12.23s total=22.14s min_mem=3238MiB reply_tok=24
+turn 8 tool: prompt=1120 reused=935 new=185 reuse=yes lcp=936 prefill=26.08s decode=12.93s total=39.86s min_mem=3160MiB reply_tok=24
+
+SUMMARY {"avg_big_mhz": 1829.9, "avg_cpu7_mhz": 1539.4, "bytes_from_ram_per_token": 0.0, "bytes_selected_per_token": 0.0, "cache_bytes": -1, "cache_slots": -1, "decode_ms_per_token": 500.1, "decode_s": 96.02, "decode_tok_s": 2.0, "end_temp_c": 56.8, "hit_bytes_pct": 0.0, "hit_rate_pct": 0.0, "hits": 0, "min_memavailable_mib": 2965, "misses": 0, "prefill_s": 144.39, "ram_tokens": 0, "requested_mb": 0, "rows": 8, "start_temp_c": 42.8, "storage_wait_ms_est": 151.7, "tag": "off3", "tokens": 192, "total_s": 243.98, "wall_s": 254.3}
+ALL DONE

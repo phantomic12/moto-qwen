@@ -1,0 +1,2 @@
+bench threads: 4 tokens: 8 total_ms: 3924.847446 ms_per_token: 490.60593075
+expert_cache: disabled matvec_ms 3338.4 matvec_calls 4280 barriers 4040 futex_sleeps 4669 futex_wakes 1817 bytes_mb 13483.9

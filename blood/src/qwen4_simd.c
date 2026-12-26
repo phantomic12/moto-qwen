@@ -775,6 +775,276 @@ void q4_eio_stats_print(uint64_t tokens) {
     fflush(stderr);
 }
 
+/* ---- Decode hot-expert RAM cache ---------------------------------------
+ * Offline hot list (blood/src/qwen4_expert_hot.bin) ranks (layer, expert)
+ * slots by dump40 routing read share.  With Q4_EXPERT_RAM_MB=N > 0 the engine
+ * allocates one arena at startup, reads the top-ranked slots' gate/up/down
+ * spans once (merging only exact contiguous file spans), and keeps a hash
+ * from file offset to arena pointer.  At decode, each selected expert uses
+ * the arena pointer when resident and the mmap pointer otherwise; no bytes
+ * are copied per token.  A 1.25 GiB MemAvailable reserve keeps the 1 GiB
+ * headroom rule; an oversized request is clamped to the largest safe prefix. */
+#define Q4_RAM_MAX_SLOTS 10240
+#define Q4_RAM_HT_SIZE 65536u
+#define Q4_RAM_GUARD_RESERVE_KB (1280u * 1024u)
+typedef struct {
+    uint64_t off;
+    uint8_t *ptr;
+    uint32_t len;
+    uint32_t slot_bytes;
+    uint32_t used;
+} Q4RamSpan;
+typedef struct {
+    int inited, enabled, loaded;
+    int requested_mb, effective_mb;
+    int nslots, nreqs;
+    uint64_t bytes, budget_bytes, load_ns, read_bytes;
+    uint8_t *arena;
+    Q4RamSpan ht[Q4_RAM_HT_SIZE];
+    uint64_t hits, misses, bytes_from_ram, bytes_selected;
+} Q4RamState;
+static Q4RamState g_ram;
+
+static long q4_ram_memavail_kb(void) {
+#if defined(__linux__)
+    FILE *f = fopen("/proc/meminfo", "r");
+    if (!f) return -1;
+    char line[256];
+    long kb = -1;
+    while (fgets(line, sizeof(line), f)) {
+        if (sscanf(line, "MemAvailable: %ld kB", &kb) == 1) break;
+    }
+    fclose(f);
+    return kb;
+#else
+    return -1;
+#endif
+}
+
+static inline uint64_t q4_ram_hash(uint64_t off) {
+    uint64_t x = off >> 8;
+    x ^= x >> 33;
+    x *= 0xff51afd7ed558ccdULL;
+    x ^= x >> 33;
+    return x;
+}
+
+static void q4_ram_ht_insert(uint64_t off, uint8_t *ptr, uint32_t len, uint32_t slot_bytes) {
+    uint64_t h = q4_ram_hash(off) & (Q4_RAM_HT_SIZE - 1u);
+    for (uint32_t n = 0; n < Q4_RAM_HT_SIZE; ++n) {
+        Q4RamSpan *e = &g_ram.ht[h];
+        if (!e->used) {
+            e->off = off; e->ptr = ptr; e->len = len; e->slot_bytes = slot_bytes; e->used = 1;
+            return;
+        }
+        h = (h + 1u) & (Q4_RAM_HT_SIZE - 1u);
+    }
+}
+
+static inline const Q4RamSpan *q4_ram_find(uint64_t off, uint32_t len) {
+    if (!g_ram.loaded) return NULL;
+    uint64_t h = q4_ram_hash(off) & (Q4_RAM_HT_SIZE - 1u);
+    for (uint32_t n = 0; n < Q4_RAM_HT_SIZE; ++n) {
+        const Q4RamSpan *e = &g_ram.ht[h];
+        if (!e->used) return NULL;
+        if (e->off == off) return e->len == len ? e : NULL;
+        h = (h + 1u) & (Q4_RAM_HT_SIZE - 1u);
+    }
+    return NULL;
+}
+
+typedef struct {
+    uint64_t off;
+    uint32_t len, dst, kind, slot_bytes;
+} Q4RamItem;
+typedef struct {
+    uint64_t off;
+    uint32_t len, dst;
+} Q4RamReq;
+
+static int q4_ram_cmp_item(const void *a, const void *b) {
+    const Q4RamItem *x = (const Q4RamItem *)a;
+    const Q4RamItem *y = (const Q4RamItem *)b;
+    if (x->off < y->off) return -1;
+    if (x->off > y->off) return 1;
+    if (x->kind < y->kind) return -1;
+    if (x->kind > y->kind) return 1;
+    return 0;
+}
+
+void q4_expert_ram_load(const uint8_t *hot, size_t hotlen,
+                        const uint64_t *gate_base, size_t gblen,
+                        const uint64_t *up_base, size_t ublen,
+                        const uint64_t *down_base, size_t dblen,
+                        const uint64_t *gate_stride, size_t gslen,
+                        const uint64_t *down_stride, size_t dslen,
+                        uint64_t nlayers) {
+    if (g_ram.inited) return;
+    g_ram.inited = 1;
+    const char *em = getenv("Q4_EXPERT_RAM_MB");
+    int mb = (em && *em) ? atoi(em) : 0;
+    if (mb < 0) mb = 0;
+    g_ram.requested_mb = mb;
+    if (mb == 0) {
+        fprintf(stderr, "expert_ram: disabled Q4_EXPERT_RAM_MB=0\n");
+        fflush(stderr);
+        return;
+    }
+    if (!hot || hotlen < 32u || memcmp(hot, "Q4HOTL1\0", 8) != 0) {
+        fprintf(stderr, "expert_ram: bad or missing hot list (len=%llu)\n", (unsigned long long)hotlen);
+        fflush(stderr);
+        return;
+    }
+    uint32_t ver = 0, count = 0;
+    memcpy(&ver, hot + 8, 4); memcpy(&count, hot + 12, 4);
+    if (ver != 1u || count == 0u || count > Q4_RAM_MAX_SLOTS || hotlen < 32u + (size_t)count * 16u) {
+        fprintf(stderr, "expert_ram: hot list version/count invalid ver=%u count=%u len=%llu\n",
+                ver, count, (unsigned long long)hotlen);
+        fflush(stderr);
+        return;
+    }
+    if (gblen < nlayers || ublen < nlayers || dblen < nlayers || gslen < nlayers || dslen < nlayers) {
+        fprintf(stderr, "expert_ram: layer tables too short\n");
+        fflush(stderr);
+        return;
+    }
+    uint64_t budget = (uint64_t)mb * 1024ull * 1024ull;
+    long avail_kb = q4_ram_memavail_kb();
+    uint64_t safe_bytes = 0u;
+    if (avail_kb > 0 && (uint64_t)avail_kb * 1024ull > (uint64_t)Q4_RAM_GUARD_RESERVE_KB * 1024ull) {
+        safe_bytes = (uint64_t)avail_kb * 1024ull - (uint64_t)Q4_RAM_GUARD_RESERVE_KB * 1024ull;
+    }
+    int clamped = 0;
+    if (avail_kb > 0 && budget > safe_bytes) {
+        fprintf(stderr, "expert_ram: memory guard clamp requested_mb=%d MemAvailable_kb=%ld reserve_mb=1280 safe_mb=%.1f\n",
+                mb, avail_kb, (double)safe_bytes / (1024.0 * 1024.0));
+        budget = safe_bytes;
+        clamped = 1;
+    }
+    uint32_t *slots = (uint32_t *)malloc((size_t)count * sizeof(uint32_t));
+    uint64_t *sbytes = (uint64_t *)malloc((size_t)count * sizeof(uint64_t));
+    if (!slots || !sbytes) { free(slots); free(sbytes); return; }
+    int nsel = 0;
+    uint64_t selected_bytes = 0u;
+    for (uint32_t i = 0; i < count; ++i) {
+        uint32_t slot = 0, rank = 0;
+        uint64_t bytes = 0;
+        memcpy(&slot, hot + 32u + (size_t)i * 16u, 4);
+        memcpy(&rank, hot + 32u + (size_t)i * 16u + 4, 4);
+        memcpy(&bytes, hot + 32u + (size_t)i * 16u + 8, 8);
+        (void)rank;
+        if (selected_bytes + bytes > budget) break;
+        uint64_t layer = slot / 256ull;
+        if (layer >= nlayers || (slot % 256ull) >= 256ull) continue;
+        slots[nsel] = slot;
+        sbytes[nsel] = bytes;
+        nsel++;
+        selected_bytes += bytes;
+    }
+    if (nsel <= 0 || selected_bytes == 0u) {
+        fprintf(stderr, "expert_ram: no slots fit budget_mb=%.1f\n", (double)budget / (1024.0 * 1024.0));
+        free(slots); free(sbytes);
+        return;
+    }
+    uint64_t t0 = q4_now_ns();
+    uint8_t *arena = (uint8_t *)malloc((size_t)selected_bytes);
+    if (!arena) {
+        fprintf(stderr, "expert_ram: malloc failed bytes=%llu\n", (unsigned long long)selected_bytes);
+        free(slots); free(sbytes);
+        return;
+    }
+    Q4RamItem *items = (Q4RamItem *)malloc((size_t)nsel * 3u * sizeof(Q4RamItem));
+    if (!items) { free(arena); free(slots); free(sbytes); return; }
+    int ni = 0;
+    for (int i = 0; i < nsel; ++i) {
+        uint64_t layer = slots[i] / 256ull;
+        uint64_t expert = slots[i] % 256ull;
+        uint64_t gs = gate_stride[layer], ds = down_stride[layer];
+        uint32_t sb = (uint32_t)sbytes[i];
+        items[ni].off = gate_base[layer] + expert * gs; items[ni].len = (uint32_t)gs; items[ni].kind = 0u; items[ni].slot_bytes = sb; ni++;
+        items[ni].off = up_base[layer] + expert * gs; items[ni].len = (uint32_t)gs; items[ni].kind = 1u; items[ni].slot_bytes = sb; ni++;
+        items[ni].off = down_base[layer] + expert * ds; items[ni].len = (uint32_t)ds; items[ni].kind = 2u; items[ni].slot_bytes = sb; ni++;
+    }
+    qsort(items, (size_t)ni, sizeof(Q4RamItem), q4_ram_cmp_item);
+    uint32_t cursor = 0u;
+    for (int i = 0; i < ni; ++i) { items[i].dst = cursor; cursor += items[i].len; }
+    if ((uint64_t)cursor != selected_bytes) {
+        fprintf(stderr, "expert_ram: span total mismatch cursor=%u selected=%llu\n", cursor, (unsigned long long)selected_bytes);
+        free(items); free(arena); free(slots); free(sbytes);
+        return;
+    }
+    Q4RamReq *reqs = (Q4RamReq *)malloc((size_t)ni * sizeof(Q4RamReq));
+    if (!reqs) { free(items); free(arena); free(slots); free(sbytes); return; }
+    int nr = 0;
+    for (int i = 0; i < ni; ++i) {
+        if (nr > 0 && reqs[nr - 1].off + reqs[nr - 1].len == items[i].off &&
+            reqs[nr - 1].dst + reqs[nr - 1].len == items[i].dst) {
+            reqs[nr - 1].len += items[i].len;
+        } else {
+            reqs[nr].off = items[i].off; reqs[nr].len = items[i].len; reqs[nr].dst = items[i].dst; nr++;
+        }
+    }
+    /* Shard 1 fd is the one opened by q4_expert_io_open. */
+    int wfd = g_eio.fd >= 0 ? g_eio.fd : -1;
+    if (wfd < 0) {
+        fprintf(stderr, "expert_ram: weight file not open; call q4_expert_io_open first\n");
+        free(reqs); free(items); free(arena); free(slots); free(sbytes);
+        return;
+    }
+    uint64_t read_bytes = 0u;
+    int ok = 1;
+    for (int i = 0; i < nr; ++i) {
+        if (q4_eio_pread_full(wfd, arena + reqs[i].dst, (size_t)reqs[i].len, reqs[i].off) != 0) {
+            fprintf(stderr, "expert_ram: pread failed req=%d off=%llu len=%u\n", i,
+                    (unsigned long long)reqs[i].off, reqs[i].len);
+            ok = 0;
+            break;
+        }
+        read_bytes += reqs[i].len;
+    }
+    if (!ok) {
+        free(reqs); free(items); free(arena); free(slots); free(sbytes);
+        return;
+    }
+    for (int i = 0; i < ni; ++i) {
+        q4_ram_ht_insert(items[i].off, arena + items[i].dst, items[i].len, items[i].slot_bytes);
+    }
+    g_ram.arena = arena;
+    g_ram.bytes = selected_bytes;
+    g_ram.budget_bytes = budget;
+    g_ram.effective_mb = (int)(selected_bytes / (1024ull * 1024ull));
+    g_ram.nslots = nsel;
+    g_ram.nreqs = nr;
+    g_ram.read_bytes = read_bytes;
+    g_ram.load_ns = q4_now_ns() - t0;
+    g_ram.loaded = 1;
+    g_ram.enabled = 1;
+    fprintf(stderr, "expert_ram: enabled requested_mb=%d effective_mb=%d clamped=%d slots=%d bytes=%llu spans=%d requests=%d load_ms=%.1f read_ms_per_byte=%.3f memavail_kb=%ld\n",
+            mb, g_ram.effective_mb, clamped, nsel, (unsigned long long)selected_bytes, ni, nr,
+            (double)g_ram.load_ns / 1e6,
+            read_bytes ? (double)g_ram.load_ns / (double)read_bytes : 0.0,
+            q4_ram_memavail_kb());
+    fflush(stderr);
+    free(reqs); free(items); free(slots); free(sbytes);
+}
+
+void q4_expert_ram_stats_reset(void) {
+    g_ram.hits = 0u; g_ram.misses = 0u; g_ram.bytes_from_ram = 0u; g_ram.bytes_selected = 0u;
+}
+
+void q4_expert_ram_stats_print(uint64_t tokens) {
+    if (!g_ram.loaded) return;
+    double tk = tokens ? (double)tokens : 1.0;
+    uint64_t sel = g_ram.hits + g_ram.misses;
+    double hr = sel ? (double)g_ram.hits * 100.0 / (double)sel : 0.0;
+    double br = g_ram.bytes_selected ? (double)g_ram.bytes_from_ram * 100.0 / (double)g_ram.bytes_selected : 0.0;
+    fprintf(stderr, "decode_expert_ram tokens=%llu slots=%d bytes=%llu hits=%llu misses=%llu hit_rate_pct=%.3f bytes_from_ram_per_token=%.0f bytes_selected_per_token=%.0f hit_bytes_pct=%.3f\n",
+            (unsigned long long)tokens, g_ram.nslots, (unsigned long long)g_ram.bytes,
+            (unsigned long long)g_ram.hits, (unsigned long long)g_ram.misses, hr,
+            (double)g_ram.bytes_from_ram / tk, (double)g_ram.bytes_selected / tk, br);
+    fflush(stderr);
+}
+
 static void q4_expert_gate_up_batch(int op, const uint8_t *w, size_t wlen,
                                     const uint64_t *gate_offs, size_t gate_len,
                                     const uint64_t *up_offs, size_t up_len,
@@ -794,6 +1064,7 @@ static void q4_expert_gate_up_batch(int op, const uint8_t *w, size_t wlen,
     }
     uint64_t tc0 = q4_now_ns();
     uint64_t rb = q4_op_rb(op, cols);
+    uint32_t span_len = (uint32_t)(rb * rows);
     b.n = 16;
     b.rows_per = rows;
     int16_t *sums = NULL;
@@ -802,12 +1073,30 @@ static void q4_expert_gate_up_batch(int op, const uint8_t *w, size_t wlen,
         q4_iq1m_sum8_fill(q8, cols, sums);
     }
     for (int k = 0; k < 8; ++k) {
+        const Q4RamSpan *rg = NULL, *ru = NULL;
+        if (!eio_used && g_ram.loaded) {
+            rg = q4_ram_find(gate_offs[k], span_len);
+            ru = q4_ram_find(up_offs[k], span_len);
+            uint32_t miss_bytes = 2u * span_len + (op == Q4_OP_IQ2XXS ? 303104u : 270336u);
+            if (rg) {
+                g_ram.hits++;
+                g_ram.bytes_from_ram += rg->slot_bytes;
+                g_ram.bytes_selected += rg->slot_bytes;
+            } else {
+                g_ram.misses++;
+                g_ram.bytes_selected += miss_bytes;
+            }
+        }
         Q4Ctx *cg = &b.c[k];
-        cg->op = op; cg->w = use_w; cg->abs_off = go[k]; cg->rows = rows; cg->cols = cols;
+        cg->op = op;
+        if (rg) { cg->w = rg->ptr; cg->abs_off = 0u; } else { cg->w = use_w; cg->abs_off = go[k]; }
+        cg->rows = rows; cg->cols = cols;
         cg->rb = rb; cg->q8 = q8; cg->qd = qd; cg->bs = bs; cg->q8sum = sums; cg->y = g + (uint64_t)k * rows;
         q4_expert_adjust(cg, use_wlen, op);
         Q4Ctx *cu = &b.c[8 + k];
-        cu->op = op; cu->w = use_w; cu->abs_off = uo[k]; cu->rows = rows; cu->cols = cols;
+        cu->op = op;
+        if (ru) { cu->w = ru->ptr; cu->abs_off = 0u; } else { cu->w = use_w; cu->abs_off = uo[k]; }
+        cu->rows = rows; cu->cols = cols;
         cu->rb = rb; cu->q8 = q8; cu->qd = qd; cu->bs = bs; cu->q8sum = sums; cu->y = u + (uint64_t)k * rows;
         q4_expert_adjust(cu, use_wlen, op);
     }
@@ -833,6 +1122,7 @@ static void q4_expert_down_batch(int op, const uint8_t *w, size_t wlen,
     }
     uint64_t tc0 = q4_now_ns();
     uint64_t rb = q4_op_rb(op, cols);
+    uint32_t span_len = (uint32_t)(rb * rows);
     uint64_t blocks = cols / 256u;
     b.n = 8;
     b.rows_per = rows;
@@ -843,8 +1133,12 @@ static void q4_expert_down_batch(int op, const uint8_t *w, size_t wlen,
         for (int k = 0; k < 8; ++k) q4_iq1m_sum8_fill(q8_all + (uint64_t)k * cols, cols, sums_all + (uint64_t)k * per);
     }
     for (int k = 0; k < 8; ++k) {
+        const Q4RamSpan *rd = NULL;
+        if (!eio_used && g_ram.loaded) rd = q4_ram_find(down_offs[k], span_len);
         Q4Ctx *c = &b.c[k];
-        c->op = op; c->w = use_w; c->abs_off = doffs[k]; c->rows = rows; c->cols = cols;
+        c->op = op;
+        if (rd) { c->w = rd->ptr; c->abs_off = 0u; } else { c->w = use_w; c->abs_off = doffs[k]; }
+        c->rows = rows; c->cols = cols;
         c->rb = rb;
         c->q8 = q8_all + (uint64_t)k * cols;
         c->qd = qd_all + (uint64_t)k * blocks;
@@ -1834,10 +2128,13 @@ extern void q4_kv_prof_reset_bytes(void);
 static uint64_t g_q4_prof_ns[Q4_PROF_SLOTS];
 void q4_eio_stats_reset(void);
 void q4_eio_stats_print(uint64_t tokens);
+void q4_expert_ram_stats_reset(void);
+void q4_expert_ram_stats_print(uint64_t tokens);
 void q4_prof_reset(void) {
     memset(g_q4_prof_ns, 0, sizeof g_q4_prof_ns);
     q4_kv_prof_reset_bytes();
     q4_eio_stats_reset();
+    q4_expert_ram_stats_reset();
 }
 void q4_prof_add(uint64_t slot, uint64_t ns) {
     if (slot < Q4_PROF_SLOTS) g_q4_prof_ns[slot] += ns;
@@ -1892,6 +2189,7 @@ void q4_chunk_prof_print(uint64_t total_ns, uint64_t B) {
 }
 void q4_prof_report(uint64_t tokens) {
     q4_eio_stats_print(tokens);
+    q4_expert_ram_stats_print(tokens);
     const char *e = getenv("Q4_PROFILE");
     if (!e || !*e || *e == '0') return;
     static const char *names[Q4_PROF_SLOTS] = {

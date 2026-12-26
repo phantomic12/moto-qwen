@@ -1,0 +1,26 @@
+=== decode BENCH 8 tokens ===
+off 8164aeecae4e2ec5f516e36ff5c24f46678ee7d5cf3f02bbdfb842f39ca3fb85  /data/local/tmp/ram_dec_off.f32
+-rw------- 1 shell shell 993280 2026-12-26 14:18 /data/local/tmp/ram_dec_off.f32
+512 8164aeecae4e2ec5f516e36ff5c24f46678ee7d5cf3f02bbdfb842f39ca3fb85  /data/local/tmp/ram_dec_512.f32
+-rw------- 1 shell shell 993280 2026-12-26 14:18 /data/local/tmp/ram_dec_512.f32
+1536 8164aeecae4e2ec5f516e36ff5c24f46678ee7d5cf3f02bbdfb842f39ca3fb85  /data/local/tmp/ram_dec_1536.f32
+-rw------- 1 shell shell 993280 2026-12-26 14:18 /data/local/tmp/ram_dec_1536.f32
+2929 8164aeecae4e2ec5f516e36ff5c24f46678ee7d5cf3f02bbdfb842f39ca3fb85  /data/local/tmp/ram_dec_2929.f32
+-rw------- 1 shell shell 993280 2026-12-26 14:18 /data/local/tmp/ram_dec_2929.f32
+=== serve prefill logits What is 2+2? ===
+start off 0 started pid=2172 listen=0.0.0.0:8090 blood=/data/local/tmp/qwen4_stack_ram_test ctx=16384 kv=q8_0 log=/data/local/tmp/qwen4chat/qwen4-chat.log
+reply off {"reply":"2","tokens":1,"ms":7710.084,"first_token_ms":7709.53,"encode_ms":51.227,"prefill_ms":7658.302,"prompt_tokens":31,"tokens_per_s":0.13,"prefill_tokens_per_s":4.048} 
+-rw------- 1 shell shell 993280 2026-12-26 14:19 /data/local/tmp/ram_logits_off.bin
+f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c  /data/local/tmp/ram_logits_off.bin
+start 512 0 started pid=2360 listen=0.0.0.0:8090 blood=/data/local/tmp/qwen4_stack_ram_test ctx=16384 kv=q8_0 log=/data/local/tmp/qwen4chat/qwen4-chat.log
+reply 512 {"reply":"2","tokens":1,"ms":7883.782,"first_token_ms":7883.067,"encode_ms":72.922,"prefill_ms":7810.145,"prompt_tokens":31,"tokens_per_s":0.127,"prefill_tokens_per_s":3.969} 
+-rw------- 1 shell shell 993280 2026-12-26 14:19 /data/local/tmp/ram_logits_512.bin
+f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c  /data/local/tmp/ram_logits_512.bin
+start 1536 0 started pid=2656 listen=0.0.0.0:8090 blood=/data/local/tmp/qwen4_stack_ram_test ctx=16384 kv=q8_0 log=/data/local/tmp/qwen4chat/qwen4-chat.log
+reply 1536 {"reply":"2","tokens":1,"ms":8800.231,"first_token_ms":8799.657,"encode_ms":48.461,"prefill_ms":8751.195,"prompt_tokens":31,"tokens_per_s":0.114,"prefill_tokens_per_s":3.542} 
+-rw------- 1 shell shell 993280 2026-12-26 14:19 /data/local/tmp/ram_logits_1536.bin
+f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c  /data/local/tmp/ram_logits_1536.bin
+start 2929 0 started pid=2808 listen=0.0.0.0:8090 blood=/data/local/tmp/qwen4_stack_ram_test ctx=16384 kv=q8_0 log=/data/local/tmp/qwen4chat/qwen4-chat.log
+reply 2929 {"reply":"2","tokens":1,"ms":9171.942,"first_token_ms":9171.303,"encode_ms":52.723,"prefill_ms":9118.579,"prompt_tokens":31,"tokens_per_s":0.109,"prefill_tokens_per_s":3.4} 
+-rw------- 1 shell shell 993280 2026-12-26 14:19 /data/local/tmp/ram_logits_2929.bin
+f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c  /data/local/tmp/ram_logits_2929.bin

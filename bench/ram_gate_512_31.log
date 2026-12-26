@@ -1,0 +1,3 @@
+expert_ram: enabled requested_mb=512 effective_mb=511 clamped=0 slots=737 bytes=536420352 spans=2211 requests=2058 load_ms=1125.7 read_ms_per_byte=2.099 memavail_kb=2938972
+ppl_result: count=31 sum_nll=148.5033031716549 nll_per_token=4.7904291345695125 ppl=120.35300521799144
+ppl_done count=31

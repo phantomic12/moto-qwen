@@ -30,6 +30,7 @@ shareable extern service Q4Simd {
     fn q4_gpu_experts_iq2xxs_iq2xs(w: [u8], gate_offs: [u64], up_offs: [u64], down_offs: [u64], gate_base: u64, gate_bytes: u64, up_base: u64, up_bytes: u64, down_base: u64, down_bytes: u64, q8: [i8], qd: [f32], bs: [i16], rows: u64, cols: u64, d_rows: u64, d_cols: u64, mut down: [f32]) = "q4_gpu_experts_iq2xxs_iq2xs";
     fn q4_expert_io_open(path: [u8]) = "q4_expert_io_open";
     fn q4_expert_io_read_layer(w: [u8], gate_offs: [u64], up_offs: [u64], down_offs: [u64], gate_stride: u64, down_stride: u64) = "q4_expert_io_read_layer";
+    fn q4_expert_ram_load(hot: [u8], gate_bases: [u64], up_bases: [u64], down_bases: [u64], gate_strides: [u64], down_strides: [u64], nlayers: u64) = "q4_expert_ram_load";
     fn q4_expert_cache_report() = "q4_expert_cache_report";
     fn q4_prof_reset() = "q4_prof_reset";
     fn q4_prof_add(slot: u64, ns: u64) = "q4_prof_add";
@@ -2595,6 +2596,28 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let pbytes: Vec<u8> = Vec.with_capacity<u8>(args[0].len)
     for i in 0..args[0].len { pbytes.push(args[0].byte(i)) }
     Q4Simd.q4_expert_io_open(pbytes.view_of())
+    let ram_env: str = match std.sys.Env.var("Q4_EXPERT_RAM_MB") { .Some(v) => v, .None => "" }
+    let ram_mb: u64 = std.num.parse_u64(ram_env) ?? 0u64
+    if ram_mb > 0u64 {
+        let hot_path: str = match std.sys.Env.var("Q4_EXPERT_HOTLIST") {
+            .Some(v) => v,
+            .None => "/data/local/tmp/qwen4chat/qwen4_expert_hot.bin",
+        }
+        let hb: Vec<u8> = read_bytes(hot_path)
+        let ram_gb: [u64; 40] = [0u64; 40]
+        let ram_ub: [u64; 40] = [0u64; 40]
+        let ram_db: [u64; 40] = [0u64; 40]
+        let ram_gs: [u64; 40] = [0u64; 40]
+        let ram_ds: [u64; 40] = [0u64; 40]
+        for el in 0..40u64 {
+            ram_gb[el] = tensor_mt(m, all, "blk.$el.ffn_gate_exps.weight").0
+            ram_ub[el] = tensor_mt(m, all, "blk.$el.ffn_up_exps.weight").0
+            ram_db[el] = tensor_mt(m, all, "blk.$el.ffn_down_exps.weight").0
+            ram_gs[el] = if el < 24u64 { 204800u64 } else if el < 32u64 { 229376u64 } else { 270336u64 }
+            ram_ds[el] = if el < 32u64 { 270336u64 } else { 303104u64 }
+        }
+        Q4Simd.q4_expert_ram_load(hb.view_of(), ram_gb, ram_ub, ram_db, ram_gs, ram_ds, 40u64)
+    }
     let t: bl.qwen4read.Tok = bl.qwen4read.build_tok(all, m)
     let prompt: str = if mode == "LONG" { LONG_PROMPT } else { SHORT_PROMPT }
     let ids64: Vec<u64> = if mode == "SERVE" {

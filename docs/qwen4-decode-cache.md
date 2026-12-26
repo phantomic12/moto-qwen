@@ -306,3 +306,105 @@ of the hotter start/prefill, not proven as a speedup. The flags therefore stay
 - The off session row above was taken before the arithmetic-identical
   shared-expert-before-experts reorder used by prefetch; the reorder does not
   change any gated output or logits.
+
+## 6. RAM-resident hot-expert cache (pointer hits, no per-token copy)
+
+### Offline hot list
+
+`tools/gen_expert_hotlist.py` reads the 40-block routing dump
+(`tools/npu/npu-expert/dump40/blk00..39.ids`) and writes
+`blood/src/qwen4_expert_hot.bin` (163,872 B): header plus 10,240 records
+`slot u32 (layer*256+expert), rank u32, bytes u64`, sorted by dump routing hits
+(descending, tie slot id ascending) to reproduce the documented prefixes:
+
+| prefix | slots | packed bytes | GiB | dump read share | dump hit share | min hits |
+|---|---:|---:|---:|---:|---:|---:|
+| top 5% | 512 | 371,539,968 | 0.346 | 38.00% | 37.66% | 132 |
+| top 10% | 1,024 | 744,243,200 | 0.693 | 54.76% | 54.29% | 87 |
+| top 20% | 2,048 | 1,476,116,480 | 1.375 | 74.79% | 74.53% | 49 |
+| top 30% | 3,072 | 2,201,321,472 | 2.050 | 86.45% | 86.42% | 29 |
+| top 42.87% | 4,390 | 3,145,580,544 | 2.930 | 94.56% | 94.59% | 13 |
+| top 50% | 5,120 | 3,673,997,312 | 3.422 | 96.93% | 96.96% | 8 |
+
+The dump touches 8,113 of 10,240 slots (327,680 route hits; 236,760,072,192 B
+of hit-weighted expert reads). The list is generated only from dump40, never
+from a live session.
+
+### Engine implementation
+
+`Q4_EXPERT_RAM_MB` (default 0 = off) enables the cache. At startup, in
+`qwen4_stack.blood:2600`, Blood passes 40 layers' gate/up/down tensor bases and
+strides once to `q4_expert_ram_load` (`q4_simd.c:875`). The loader reads the
+hot-list prefix that fits the budget, builds one arena, sorts all selected
+gate/up/down spans by file offset, merges only exact contiguous spans, and
+`pread`s each span once from the shard1 file into the arena (no per-token
+copies). It builds an offset-to-pointer hash table for the 3 spans of every
+resident slot. In decode, `q4_expert_gate_up_batch` and `q4_expert_down_batch`
+look up each selected expert's absolute file offset: a hit sets the expert's
+`Q4Ctx.w` directly to the arena pointer with `abs_off=0`; a miss keeps the mmap
+pointer and original offset. Dense and attention paths are untouched. Hit
+stats are per turn (`decode_expert_ram` line via `q4_prof_report`).
+
+Memory guard: the loader reserves 1,280 MiB of MemAvailable before loading and
+clamps an oversized request to the largest prefix that leaves that reserve; the
+existing `q4_gpu.c` 2.3/2.0 GB memory guard is unchanged. On this phone, idle
+MemAvailable is about 3.08-3.16 GiB, so a full 2,929 MiB request cannot load
+under the 1 GiB headroom rule and is clamped (effective 1,734 MiB in the run
+below).
+
+### Live 8-turn sweep (`Q4_THREADS=4`, cooled, fresh KV, interleaved off arms)
+
+Order: 512, off1, 1536, off2, 2929, off3; each arm cooled to <=41.5 C. Logs:
+`bench/agent_128k_batched_t4_ram_*`, `bench/ram_*_server.log`,
+`bench/ram_sweep_summary.json`. Storage wait is estimated from the measured
+baseline 151.7 ms/token explicit-read wait times the missed byte share
+(`151.7 * (1 - hit_bytes_pct/100)`); RAM hit bytes are counted directly.
+
+| arm | start C | avg big-core MHz (cpu3-7 / cpu7) | prefill s | decode s | ms/tok | tok/s | total s | hit rate (count / bytes) | RAM bytes/tok | wait ms/tok est | min MemAvail MiB |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| off1 | 40.8 | 2051 / 1806 | 134.32 | 88.94 | 463.2 | 2.159 | 226.29 | - | 0 | 151.7 | 2965 |
+| 512 | 36.4 | 2403 / 2215 | 126.82 | 92.28 | 480.6 | 2.081 | 221.74 | 5.47% / 5.46% | 12,627,345 | 143.4 | 2488 |
+| off2 | 41.6 | 1867 / 1617 | 143.01 | 95.33 | 496.5 | 2.014 | 241.63 | - | 0 | 151.7 | 3053 |
+| 1536 | 41.2 | 1863 / 1637 | 144.50 | 280.86 | 1462.8 | 0.684 | 428.63 | 15.56% / 15.59% | 36,056,109 | 128.0 | 1603 |
+| off3 | 42.8 | 1830 / 1539 | 144.39 | 96.02 | 500.1 | 2.000 | 243.98 | - | 0 | 151.7 | 2965 |
+| 2929* | 40.8 | 1850 / 1684 | 147.15 | 333.93 | 1739.2 | 0.575 | 484.74 | 17.98% / 18.02% | 41,673,372 | 124.4 | 1311 |
+
+`*` requested 2,929 MiB, guard-clamped to effective 1,734 MiB (2,532 slots,
+1,819,181,056 B). Effective cache bytes: 512 -> 511 MiB / 737 slots /
+536,420,352 B (2,058 startup reads); 1536 -> 1,535 MiB / 2,237 slots /
+1,610,244,096 B (5,343 reads); 2929 -> as above (5,806 reads). Startup load
+took 2.1-4.0 s. All arms kept min MemAvailable >= 1,311 MiB (> 1 GiB).
+
+### Live hit rate vs dump prediction
+
+| arm | slots | dump-predicted read share | live hit bytes | live hit count | difference |
+|---|---:|---:|---:|---:|---:|
+| 512 | 737 | 46.30% | 5.46% | 5.47% | -40.84 points |
+| 1536 | 2,237 | 77.43% | 15.59% | 15.56% | -61.84 points |
+| 2929 (clamped) | 2,532 | 81.05% | 18.02% | 17.98% | -63.03 points |
+
+Live routing is much flatter/different from the 1,024-token dump: the dump's
+hot prefix covers only 5-18% of the agent session's 231,211,008 B/token reads,
+not 46-81%. Even with those hits, 512 decode was 92.28 s vs 88.94 s for the
+adjacent (hotter, lower-clock) off1 arm: +3.34 s decode (+17.4 ms/tok), and its
+session total 221.74 s was lower only because prefill ran 7.5 s faster at a
+higher clock. 1536 and 2929 were far slower (decode +185.5 s / +237.9 s vs
+their adjacent off arms) because the arena displaced dense/attention page cache
+and caused heavy paging/swap pressure; min MemAvailable still stayed above
+1 GiB but decode collapsed. Today's off arms were 226-244 s total / 88.9-96.0 s
+decode (avg big clock 1,830-2,051 MHz), slower than the earlier 204.13 s /
+79.86 s cooled off run (start 36 C); the 512 arm started at 36.4 C and still
+did not beat off1 decode. No size is proven faster, so `Q4_EXPERT_RAM_MB` stays
+**default 0**.
+
+### Gates and logits (RAM cache)
+
+- B=31 PASS all arms (off, 512, 1536, 2929): `sum_nll=148.5033031716549`.
+- B=255 PASS all arms (off, 512, 1536, 2929): `sum_nll=708.2320104637785`.
+- Full 1,024 PASS off and 1536: `sum_nll=2276.7647116676585`.
+- Decode 8-token BENCH logits sha256 identical for off/512/1536/2929:
+  `8164aeecae4e2ec5f516e36ff5c24f46678ee7d5cf3f02bbdfb842f39ca3fb85`
+  (`bench/ram_serve_logits.log`).
+- Serve prefill logits sha256 for `What is 2+2?` (993,280 B) identical for
+  off/512/1536/2929:
+  `f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c`.

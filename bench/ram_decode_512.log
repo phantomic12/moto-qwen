@@ -1,0 +1,4 @@
+bench threads: 4 tokens: 8 total_ms: 4154.770572 ms_per_token: 519.3463215
+expert_ram: enabled requested_mb=512 effective_mb=511 clamped=0 slots=737 bytes=536420352 spans=2211 requests=2058 load_ms=2868.4 read_ms_per_byte=5.347 memavail_kb=2923776
+expert_cache: disabled matvec_ms 3527.7 matvec_calls 4280 barriers 4040 futex_sleeps 4538 futex_wakes 1763 bytes_mb 13483.9
+decode_expert_ram tokens=8 slots=737 bytes=536420352 hits=172 misses=2388 hit_rate_pct=6.719 bytes_from_ram_per_token=15298560 bytes_selected_per_token=231211008 hit_bytes_pct=6.617
