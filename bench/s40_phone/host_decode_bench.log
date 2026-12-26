@@ -1,5 +1,0 @@
-sink=-8634916.000000
-wht128_ns=160.17 signs2x128_ns=15.37 centroid128_ns=29.45 norm_sign128_ns=7.28
-unpack256_ns turbo4=427.64 q8_0=23.47 ratio=18.22 extra=404.17
-axpy256_ns turbo4=460.01 q8_0=28.02 ratio=16.42 extra=431.99
-attn1024_ms q8_0=1.664 turbo4=2.391 delta_pct=43.70
