@@ -1,0 +1,28 @@
+2026/12/26 05:12:09 blood child started pid=20311
+2026/12/26 05:12:09 qwen4-chat listening on 0.0.0.0:8090
+chat_template: loaded 11373 bytes from model
+qwen4_stack SERVE ready maxseq=65536
+kv_load: ok path=/data/local/tmp/qwen4chat/kv/docs32.kv tokens=32768 model_hash=abbc233b93a56fed cfg_hash=ae604c50c8f2b59b
+kv_restore: ok path=/data/local/tmp/qwen4chat/kv/docs32.kv tokens=32768 ms=479
+2026/12/26 05:12:09 blood child started pid=20311
+2026/12/26 05:12:09 qwen4-chat listening on 0.0.0.0:8090
+chat_template: loaded 11373 bytes from model
+qwen4_stack SERVE ready maxseq=65536
+kv_load: ok path=/data/local/tmp/qwen4chat/kv/docs32.kv tokens=32768 model_hash=abbc233b93a56fed cfg_hash=ae604c50c8f2b59b
+kv_restore: ok path=/data/local/tmp/qwen4chat/kv/docs32.kv tokens=32768 ms=479
+serve_prefix: cached=32768 lcp=32768 reuse=true start=32768 np=32768
+2026/12/26 05:12:22 POST /chat max_tokens=1 prompt_bytes=83557 -> prompt_tokens=32768 tokens=1 ms=11251.1 first_token_ms=11250.5 http_ms=11252.0
+c87e2ba8f7f6e07c420006a0967cad0ae5111fa13196abd45154dcc2e19a3215  /data/local/tmp/s42_l0.bin
+c87e2ba8f7f6e07c420006a0967cad0ae5111fa13196abd45154dcc2e19a3215  /data/local/tmp/s42_l1.bin
+LOGITS_EXACT
+2026/12/26 05:12:09 blood child started pid=20311
+2026/12/26 05:12:09 qwen4-chat listening on 0.0.0.0:8090
+chat_template: loaded 11373 bytes from model
+qwen4_stack SERVE ready maxseq=65536
+kv_load: ok path=/data/local/tmp/qwen4chat/kv/docs32.kv tokens=32768 model_hash=abbc233b93a56fed cfg_hash=ae604c50c8f2b59b
+kv_restore: ok path=/data/local/tmp/qwen4chat/kv/docs32.kv tokens=32768 ms=479
+serve_prefix: cached=32768 lcp=32768 reuse=true start=32768 np=32768
+2026/12/26 05:12:22 POST /chat max_tokens=1 prompt_bytes=83557 -> prompt_tokens=32768 tokens=1 ms=11251.1 first_token_ms=11250.5 http_ms=11252.0
+serve_prefix: cached=32768 lcp=32769 reuse=true start=32768 np=32796
+q4_gpu: ready build_ms=2414.1 cache_max_mb=1408 verify=0 tb_force=4 lws_force=64 lws_dim=-1
+2026/12/26 05:13:57 POST /chat max_tokens=32 prompt_bytes=83716 -> prompt_tokens=32796 tokens=32 ms=94551.1 first_token_ms=45210.6 http_ms=94581.2

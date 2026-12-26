@@ -1,0 +1,16 @@
+cache_build_finished 1798261724
+2026/12/26 02:51:45 blood child started pid=18533
+2026/12/26 02:51:45 qwen4-chat listening on 0.0.0.0:8090
+chat_template: loaded 11373 bytes from model
+qwen4_stack SERVE ready maxseq=65536
+serve_prefix: cached=0 lcp=0 reuse=false start=0 np=32768
+q4_gpu: ready build_ms=1396.8 cache_max_mb=1408 verify=0 tb_force=4 lws_force=64 lws_dim=-1
+kv_save: ok path=/data/local/tmp/qwen4chat/kv/docs32.kv tokens=32768 bytes=332179584 model_hash=abbc233b93a56fed cfg_hash=ae604c50c8f2b59b
+kv_save_turn: ok=1 path=/data/local/tmp/qwen4chat/kv/docs32.kv tokens=32768 ms=951
+2026/12/26 05:08:30 POST /chat max_tokens=1 prompt_bytes=83557 -> prompt_tokens=32768 tokens=1 ms=8201688.9 first_token_ms=8201688.2 http_ms=8202648.8
+-rw-rw-rw- 1 shell shell 332179584 2026-12-26 00:08 /data/local/tmp/qwen4chat/kv/docs32.kv
+-rw------- 1 shell shell    993280 2026-12-26 00:08 /data/local/tmp/s42_l0.bin
+c87e2ba8f7f6e07c420006a0967cad0ae5111fa13196abd45154dcc2e19a3215  /data/local/tmp/s42_l0.bin
+not running (no pidfile)
+DONE
+RC=0

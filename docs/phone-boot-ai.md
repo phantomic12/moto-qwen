@@ -881,3 +881,116 @@ At 1 h 49 min it was still prefilling (position about 29k of 32,768), so the
 cache file did not exist yet at that check. The 32k restore gate, cache size and
 follow-up turn numbers are to be recorded here after the prefill finishes; no
 restart or re-prefill was started.
+
+## 13. Step 42 persistent KV cache (2026-12-26)
+
+**What already existed.** `serve_loop` in `blood/src/qwen4_stack.blood` keeps an
+in-memory prefix cache only: `cached_ids` (prompt plus reply tokens),
+`cached_kv_n` (valid KV positions) and `cache_valid`. In one server process a
+new prompt that starts with at least `cached_kv_n` cached tokens and is longer
+reuses the KV and recurrent state and prefills only the suffix; the log line is
+`serve_prefix: cached=$cached_kv_n lcp=$lcp reuse=$reuse start=$prefill_start np=$np`.
+`Q4_NO_PREFIX=1` disables that reuse. Killing or restarting the server spawns
+a fresh Blood child with a zeroed KV cache, so a restart prefills the whole
+prompt again. Nothing wrote KV state to disk.
+
+**What was built.** Persistent cache support was added in
+`blood/src/q4_kv.c`, `blood/src/qwen4_stack.blood` and `blood/package.blood`.
+Two environment variables control it (passed through `start.sh`, which was not
+changed):
+
+- `Q4_KV_LOAD=/data/local/tmp/qwen4chat/kv/<name>.kv`: at child startup load
+  the cache before serving. The normal `serve_prefix` logic then sees the
+  loaded token IDs and reuses the loaded prefix (including the exact case
+  where the new prompt equals the cached prefix, with zero prefill).
+- `Q4_KV_SAVE=/data/local/tmp/qwen4chat/kv/<name>.kv`: after each chat turn
+  write the state to that path through a `.tmp` file and rename.
+- `Q4_DUMP_LOGITS=<path>` (diagnostic): dump the `nv=248320` next-token logits
+  as f32 after the turn's prefill, to compare runs byte for byte.
+
+Cache file format (little-endian, 128-byte header): magic `QW4KVC01`, version,
+model hash, KV-settings hash, `n_tokens`, `maxseq`, `nslots`, `nv`, recurrent
+`states` / `conv` / `ple` lengths, KV payload size, header size; then
+`ids[n_tokens]` (u64), the raw packed KV bytes in the engine's current format
+for each slot, K and V, both KV heads, positions `0..n_tokens-1`, then the
+next-token logits (f32), recurrent `states` (f32), `conv_hist` (f32) and
+`ple_hist` (f32). The packed KV bytes are copied unchanged, so turbo4 stays
+K q8_0 + V turbo4 and q8_0 stays q8_0; no dequantize/re-quantize happens on
+save or load. `model_hash` is FNV-1a 64 over the two GGUF shard sizes and the
+first 1 MiB of each shard. The settings hash covers the `Q4_KV` name, `maxseq`,
+`nslots`, and each slot's K/V format and vector bytes. On any mismatch the
+loader prints `kv_load: REFUSED path=... reason=model_mismatch`,
+`reason=kv_settings_mismatch`, `reason=shape_mismatch`, `reason=bad_header` or
+`reason=short_read` and the child exits 1 instead of loading. Example refusal:
+a cache saved with `Q4_KV=turbo4` loaded with `Q4_KV=q8_0` gave
+`reason=kv_settings_mismatch file=ae604c50c8f2b59b current=757a64364b092301`.
+
+New binary: `/data/local/tmp/q4_64k_s40cache` (build
+`qwen4_stack_64k_s40cache`, MAXSEQ 65536). It was built from the same source
+as `q4_64k_s40` plus the cache support. `start.sh` and the default 16k binary
+are unchanged. Cache support works for the packed KV formats; the measured gate
+below uses turbo4 on the 64k build, which is the format for contexts above
+32k.
+
+**Smoke gate (37-token prompt, 64k build, turbo4, max_tokens=1).**
+No-cache save run: prefill 14,620.3 ms, first token 14,665.9 ms, reply `2`;
+`kv_save: ok ... tokens=37 bytes=67451256 model_hash=abbc233b93a56fed
+cfg_hash=ae604c50c8f2b59b`. Fresh-process restore: `kv_restore: ok ... tokens=37
+ms=28`; same prompt request returned reply `2` with `first_token_ms=45.9` and
+`prefill_ms=16.3`. `Q4_DUMP_LOGITS` files before and after restore were
+byte-identical (sha256
+`ecd00e43ff2143d654402926265c1923ac24110450537baff966bbd25c874848`,
+`cmp` exit 0). This was bit-exact on the smoke prompt; logits matched exactly.
+
+**32k-token prompt cache build and restore gate.** `bench/s42/prompt_32k.json`
+contains the first 83,320 bytes of `docs/*.md` plus the chat template and a
+question; the phone tokenizer counted 32,725 docs tokens and the engine
+reported `np=32768`. The build ran on the 64k turbo4 cache binary with
+`Q4_THREADS=8`, `Q4_FULL_BATCH=8` and
+`Q4_KV_SAVE=/data/local/tmp/qwen4chat/kv/docs32.kv`, `max_tokens=1`. Phone log:
+
+- prefill time **8,194,202.8 ms** (2 h 16 min 34.2 s, 3.999 tok/s) for 32,768
+  prompt tokens; prompt encoding 7,485.4 ms; first token 8,201,688.2 ms
+  (2 h 16 min 41.7 s); total 8,201,688.9 ms; reply token ` thinking`
+- `kv_save: ok ... tokens=32768 bytes=332179584
+  model_hash=abbc233b93a56fed cfg_hash=ae604c50c8f2b59b`; save took 951 ms
+- cache file `/data/local/tmp/qwen4chat/kv/docs32.kv` is **332,179,584 bytes
+  (316.8 MiB)** = 252.6 MiB of used 32k turbo4 KV bytes (the 64k capacity
+  KV buffer is 505 MiB, but only positions 0..32767 are saved) plus 64.2 MiB
+  of recurrent state (60.0 MiB states + 2.81 MiB conv + 0.28 MiB ple), next-token
+  logits (0.95 MiB) and token IDs (0.25 MiB).
+
+Fresh-process restore with `Q4_KV_LOAD=/data/local/tmp/qwen4chat/kv/docs32.kv`,
+same binary/KV settings and same 32k prompt:
+
+- `kv_load: ok ... tokens=32768 model_hash=abbc233b93a56fed
+  cfg_hash=ae604c50c8f2b59b`; `kv_restore: ok ... tokens=32768 ms=479`
+- restore time **479 ms** vs **8,194,202.8 ms** build prefill time (about
+  17,100x faster); server start to restore log 2 s
+- exact same prompt turn: `serve_prefix: cached=32768 lcp=32768 reuse=true
+  start=32768 np=32768`, `first_token_ms=11250.5`, of which prompt encoding
+  `encode_ms=11228.6` and prefill `prefill_ms=21.9`; reply token ` thinking`
+  matched the original build reply ` thinking`
+- `Q4_DUMP_LOGITS` before/after restore: both sha256
+  `c87e2ba8f7f6e07c420006a0967cad0ae5111fa13196abd45154dcc2e19a3215`, `cmp`
+  exit 0 (bit-exact next-token logits)
+- practical follow-up turn from the restored 32k prefix (`prompt_32k` + reply
+  ` thinking` + follow-up question, 32,796 prompt tokens, `max_tokens=32`):
+  `serve_prefix: cached=32768 lcp=32769 reuse=true start=32768 np=32796`;
+  `first_token_ms=45210.6` (encode 12,358.5 ms + suffix prefill 32,852.1 ms),
+  total 94,551.1 ms for 32 tokens; decode phase 49,340.5 ms for 31 new tokens
+  = 0.628 tok/s. Reply (32 tokens): `The 8-turn HTTP agent session total of
+  **315.32 s** (prefill 205.10 s,` - on topic and cites a docs benchmark.
+  Without a cache this same 32k+suffix prompt would need the measured 32k
+  prefill baseline of ~8,194 s plus suffix prefill, so time to first token drops
+  from ~2 h 17 min to 45 s.
+- refusal checks: loading the smoke turbo4 cache with `Q4_KV=q8_0` gave
+  `reason=kv_settings_mismatch`; corrupting one byte of the saved model hash
+  gave `reason=model_mismatch file=abbc233b93a56fff current=abbc233b93a56fed`
+  and the child exited 1.
+
+This 32k restore gate is bit-exact. The old default `qwen4_stack_16k` q8_0
+server was restarted on :8090 with `LLAMA_CTX=16384` after the cache tests;
+"What is 2 + 2? Answer in one short sentence." returned `2 + 2 = 4.` (8 tokens,
+18,200.7 ms) and the server processes were `qwen4-chat-server` PID 20713 and
+`qwen4_stack_16k` PID 20720.
