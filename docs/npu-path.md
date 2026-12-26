@@ -806,3 +806,16 @@ rel_L2 0.019025, worst token 0.000453, 0 tokens >0.01; wall 899-941 ms
 B64 calls), peak RSS 544 MiB. 40-layer extrapolation (not measured; other
 layers not run): 35.95 s vs CPU 48.8 s, 1.36x faster. Details in section 10e
 of `tools/npu/npu-expert/STREAMING.md`.
+
+
+### Dense layer file (padding strip), layer 11 (2026-12-26)
+
+Checked 11 W8 blobs: trailing bytes above the real payload end 3,203,840 are
+all zero; bytes 3,145,728..3,203,835 are live scales/metadata (45,824 B beyond
+the raw weights). Dead padding is 990,464 B/expert (23.6%). Dense layer-11 file
+(4 KB index header + 192 payloads of 3,203,840 B): 615,141,376 B. New
+`qnn_stream_dense` with 195.6 MiB double buffer gives identical accuracy
+(max_abs 0.000453, rel_L2 0.019025), wall 377-729 ms (median 427 ms), read
+1.37-2.07 GB/s (median 1.84), peak RSS 228 MiB. Projected 40 layers: 24.61 GB
+read in ~13.4 s, overlapped total ~14-18 s vs CPU 48.8 s (2.7-3.5x faster).
+Details in section 10d of `tools/npu/npu-expert/STREAMING.md`.

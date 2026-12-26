@@ -777,3 +777,42 @@ while raw weights+scales are 1,585,152 B and 3,158,016 B. The gaps are 512,000 B
 per 40-layer chunk) could be stripped from the layer file and re-added when
 copying into the 4 MiB DMA buffer, if the padding bytes are verified unused
 (not checked). Scales themselves are tiny: 12 KB/expert (0.3%).
+
+### 10d (addendum 2). Dense layer file and padding strip (2026-12-26)
+
+Inspected 11 built B64 W8 blobs (experts 0,1,3,4,10,45,100,102,104,105,106).
+Each blob is 4,194,304 B. Bytes above 3,158,016 are **not** all zero: the
+last non-zero byte is at 3,203,834-3,203,835 in every blob, and the region
+3,145,728..3,203,835 holds 43,822 non-zero bytes of per-tensor scale/offset
+data (int32 and float32 entries) after the 3,145,728 B of weights. From
+3,203,840 to 4,194,304 all bytes are zero in all 11 blobs. So the real used
+payload is **3,203,840 B** (weights 3,145,728 + 58,112 B scales/metadata),
+and the dead padding is **4,194,304 - 3,203,840 = 990,464 B/expert (23.6%)**.
+Cutting at 3,158,016 would have removed live scale data; 3,203,840 is the
+smallest 64-byte-aligned safe cutoff seen.
+
+Dense layer-11 file built: 4,096 B header (magic "DENSE1", payload size,
+256 x uint64 expert offsets; 192 present, rest 0xFFFF...) followed by 192
+payloads of 3,203,840 B in expert-id order, back to back. File size
+**615,141,376 B** (615.1 MB; payload 615,137,280 B) vs 805,306,368 B for the
+padded 192-expert payload and 1,073,741,824 B for the 256-slot file.
+New `qnn_stream_dense` reads 6 chunks of 32 experts (chunk 102,522,880 B)
+with a 2-chunk double buffer of **195.6 MiB** (205,045,760 B); each expert
+payload is copied into the 4 MiB DMA buffer, which is zeroed at start so the
+rest stays zero padding.
+
+Layer 11, 1,024 tokens, B64, real W8 weights, dense file, 3 runs:
+- accuracy vs CPU float32 NEON: max_abs 0.000453, mean_abs 0.000013,
+  rel_L2 0.019025, worst token 0 at 0.000453, 0 tokens >0.01. Identical to
+  the 4 MiB padded run.
+- wall 376.9 / 729.3 / 427.3 ms; read 615,137,280 B in 297.5 / 447.6 /
+  335.0 ms = **2.068 / 1.374 / 1.836 GB/s** (median 1.836); copy 43.6-65.3 ms,
+  prep 40.0-200.3 ms, execute 208.4-244.8 ms (0.802-0.941 ms/call), accumulate
+  15.9-28.9 ms. Peak RSS (VmHWM) 233,324 kB (~228 MiB, incl. double buffer).
+
+Projection (not measured for other layers): dense payload 615,137,280 x 40 =
+24.61 GB; at median 1.836 GB/s read = 13.4 s (range 11.9-17.9 s using
+2.068-1.374 GB/s); execute 40 x 260 x 0.91 ms = 9.5 s; with overlap the
+projection is ~14-18 s (median layer wall 0.427 s x 40 = 17.1 s) vs CPU 48.8 s,
+about **2.7-3.5x faster** (earlier padded 40-layer projection was 21.8 s).
+Layer file and output were removed; blobs and contexts stay.
