@@ -555,3 +555,14 @@ removed; `/data` stays 422G free.
 - `density_analysis.py` - parses `moe_route` logs into per-layer counts
 - `results/routing_B*_moe_route.txt`, `results/stream*.txt`,
   `results/small_b*.txt`, `results/multi_ws*.txt`, `results/ref_small_b*.txt` - raw logs
+
+## 10. Real-weight validation: incomplete turn (2026-12-26)
+
+Started step 3: wrote `make_one_real.py` (extracts real layer-11 expert 45
+from the GGUF: IQ1_S gate/up via the existing dequant code, IQ2_XXS down via a
+new dequant matching the llama.cpp block layout with the repo's grid/sign
+tables), measured real activation ranges and built `real_e45_b16.onnx`.
+This turn ran out of room before conversion, context build, phone run,
+accuracy comparison, and the 152-expert / B64 / streamed tests. No real-weight
+accuracy number or streamed throughput exists yet. Nothing was added to the
+phone; `/data` stays 422G free.
