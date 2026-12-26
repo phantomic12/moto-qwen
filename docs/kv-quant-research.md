@@ -408,3 +408,11 @@ Numbers I could not find or that remain unproven:
   block math in `q4_kv.c` (10.625 KiB/token for 10 blocks); 20 KiB is the f16
   number. Please confirm the measured q8_0 allocation before using the 128k
   table above.
+
+Note (Step 39/40): the sign of the small phone-vs-host turbo4 NLL gap (phone
+turbo4 below `f32c` at 256/1,024 tokens while host turbo4 is above) is not a
+turbo4/NEON bug. The fixed-block test matches host scalar bit-for-bit, NEON
+attention differs only by FMA rounding (`~2e-7`), and a phone scalar-attention
+build also lands below `f32c`. The sign difference comes from upstream non-KV
+SIMD/FMA rounding, not from `q4_kv.c`. The phone gate is now 4k PPL within +2%
+of `f32c`, not cross-platform NLL sign matching.

@@ -668,3 +668,79 @@ rounding, not from `q4_kv.c`. `q8_0` stays the default; `start.sh` was not
 changed; the old default server was restarted on :8090 with `LLAMA_CTX=16384`.
 Added `blood/tests/q4_turbo4_block_test.c`, `blood/tests/q4_turbo4_attn_test.c`
 and `blood/tests/run-kv-tests.sh`.
+
+## 11. Step 40 revised turbo4 gate, 4k PPL, speed and RAM (2026-12-26)
+
+**Gate rule replaced.** The old "turbo4 must sit above f32c, near 1.5x the q8_0
+gap" rule is dropped. It compared a small NLL sign gap against cross-platform
+x86/ARM float noise; Step 39 proved the turbo4 block math is bit-exact, NEON
+attention differs only by FMA rounding, and the scalar phone path is also below
+`f32c`. The new gate is phone-against-phone only: 4k PPL with turbo4 must be
+within **+2% of f32c** on the same window/scorer, and the scored tokens must be
+sane. Nothing else compares across x86 and ARM.
+
+**4k PPL at 16k maxseq** (`Q4_THREADS=4 Q4_ACCEL=off Q4_PREFILL_BATCH=1024
+Q4_PROFILE=0 Q4_PPL=1`, binary `qwen4_stack_16k.s38`, existing 4k text and
+scorer; f32c/turbo4 run in Step 40, q8_0 is the Step 38 `.s38` run on the same
+setup). Logs: `bench/s40_phone/f32c_4k.log`, `turbo4_4k.log`, `q8_0_4k.log`.
+
+| KV | count | sum_nll | PPL | vs f32c |
+|---|---:|---:|---:|---:|
+| f32c | 4000 | 7935.142867938439 | 7.270213926090 | 0.0000% |
+| q8_0 | 4000 | 7921.502186582790 | 7.245463483800 | -0.3404% |
+| turbo4 | 4000 | 7913.224660478011 | 7.230485358591 | -0.5465% |
+
+Scored tokens are sane: four chunks of 1024/1024/1024/928 tokens, all with
+finite decreasing NLL from 9.24 to 5.69 (f32c), 9.21 to 5.62 (turbo4) and 9.24
+to 5.64 (q8_0). **Turbo4 verdict: PASS** (-0.55% vs f32c, inside +2%).
+
+**Speed at 1,024 tokens** (`.s38`, 16k context, `Q4_NO_PREFIX=1`, fixed
+1,024-token prompt, 24 reply tokens; two rounds, alternating order;
+`bench/s40_phone/speed.log`):
+
+| Round / KV | prefill ms | prefill tok/s | decode ms | decode tok/s |
+|---|---:|---:|---:|---:|
+| r1 q8_0 | 147730.1 | 6.932 | 11659.5 | 1.973 |
+| r1 turbo4 | 146943.5 | 6.969 | 12293.6 | 1.871 |
+| r2 turbo4 | 148687.3 | 6.887 | 12162.6 | 1.891 |
+| r2 q8_0 | 161966.7 | 6.322 | 15037.4 | 1.530 |
+
+Round 1 is the clean pair (q8_0 first, turbo4 second, same thermal state):
+turbo4 prefill is the same within 0.5% (6.969 vs 6.932 tok/s) and turbo4 decode
+is about 5% slower (1.871 vs 1.973 tok/s). Round 2 ran q8_0 last after three
+heavy runs and was thermally slower; turbo4's own two rounds are consistent
+(146.9/148.7 s prefill, 1.871/1.891 tok/s decode).
+
+**RAM at 32k and 64k context** (measured on the phone, not arithmetic):
+
+| Context | KV | Full-touch KV RSS (measured) | Chat server min MemAvailable | Chat server peak RSS |
+|---:|---|---:|---:|---:|
+| 32k | turbo4 | 252.6 MiB (258,660 KiB) | 2076 MiB | 3062 MiB |
+| 32k | q8_0 | 340.0 MiB (348,124 KiB) | 1807 MiB | 3006 MiB |
+| 64k | turbo4 | 505.0 MiB (517,152 KiB) | 2097 MiB | 2952 MiB |
+| 64k | q8_0 | 679.9 MiB (696,264 KiB) | 2040 MiB | 2930 MiB |
+
+Full-touch KV RSS is from `/data/local/tmp/s40_kv_rss` (`bench/s40_kv_rss.c`):
+it calls `q4_kv_cache_init(10, MAXSEQ)`, touches every 4 KiB page in all K/V
+slot buffers, and reads `VmRSS` from `/proc/self/status`. This is the real
+committed KV footprint: turbo4 saves **87.4 MiB at 32k** and **174.9 MiB at
+64k** against q8_0. The chat-server columns are the bash probe
+(`bench/s40_phone_mem.sh`, 32k/64k binaries `qwen4_stack_s40_32k/64k`, 228-token
+prompt, GPU accel) where `calloc` KV pages are lazy, so those MemAvailable/RSS
+numbers mostly reflect model/GPU working memory, not the full KV size.
+
+**Real 64k chat turn, turbo4 vs q8_0** (`qwen4_stack_s40_64k`,
+`LLAMA_CTX=65536`, same prompt and chat template, `max_tokens=128`; logs
+`bench/s40_phone/chat64_turbo4.json` and `chat64_q8_0.json`): both answers are
+coherent and near-identical in content. Turbo4 (64 tokens): "The sky is blue
+because sunlight is scattered by tiny particles in the atmosphere, a phenomenon
+known as Rayleigh scattering. Blue light has a shorter wavelength ... scatters
+much more easily ... reaches our eyes from every part of the sky." q8_0 (118
+tokens): same Rayleigh-scattering explanation, with an extra note that violet
+scatters more but our eyes are less sensitive to it. **Turbo4 accepted for
+long context.**
+
+`start.sh` was left unchanged; `q8_0` remains the default, and the old default
+binary `qwen4_stack_16k` was restarted on :8090 with `LLAMA_CTX=16384` and
+`q8_0` (reply `2 + 2 = 4.`). No upstream non-KV float work was done in this
+step.

@@ -1,0 +1,4 @@
+kv_rss kv=turbo4 maxseq=32768 before_kib=3260 after_kib=261920 delta_kib=258660
+kv_rss kv=turbo4 maxseq=65536 before_kib=3172 after_kib=520324 delta_kib=517152
+kv_rss kv=q8_0 maxseq=32768 before_kib=3192 after_kib=351316 delta_kib=348124
+kv_rss kv=q8_0 maxseq=65536 before_kib=3172 after_kib=699436 delta_kib=696264

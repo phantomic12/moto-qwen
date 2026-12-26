@@ -1,0 +1,15 @@
+not running (no pidfile)
+bench/s40_phone/prompt_1024.json: 1 file pushed, 0 skipped. 34.7 MB/s (5789 bytes in 0.000s)
+not running (no pidfile)
+SPEED round=1 kv=q8_0 {"reply":"This appears to be a corrupted or malformed input consisting of a repeated pattern of text fragments (\"tool result ok path src module","tokens":24,"ms":160135.985,"first_token_ms":148476.5,"encode_ms":746.394,"prefill_ms":147730.106,"prompt_tokens":1024,"tokens_per_s":0.15,"prefill_tokens_per_s":6.932}
+stopped pid=4041
+not running (no pidfile)
+SPEED round=1 kv=turbo4 {"reply":"The user has provided a very long, repetitive string of text that appears to be a log or output from some kind of","tokens":24,"ms":159975.802,"first_token_ms":147682.216,"encode_ms":738.743,"prefill_ms":146943.473,"prompt_tokens":1024,"tokens_per_s":0.15,"prefill_tokens_per_s":6.969}
+stopped pid=4787
+not running (no pidfile)
+SPEED round=2 kv=turbo4 {"reply":"The user has provided a very long, repetitive string of text that appears to be a log or output from some kind of","tokens":24,"ms":161585.161,"first_token_ms":149422.586,"encode_ms":735.311,"prefill_ms":148687.274,"prompt_tokens":1024,"tokens_per_s":0.149,"prefill_tokens_per_s":6.887}
+stopped pid=5388
+not running (no pidfile)
+SPEED round=2 kv=q8_0 {"reply":"This appears to be a corrupted or malformed input consisting of a repeated pattern of text fragments (\"tool result ok path src module","tokens":24,"ms":177897.691,"first_token_ms":162860.325,"encode_ms":893.659,"prefill_ms":161966.665,"prompt_tokens":1024,"tokens_per_s":0.135,"prefill_tokens_per_s":6.322}
+stopped pid=5898
+RC=0

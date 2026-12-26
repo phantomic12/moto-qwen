@@ -1,0 +1,7 @@
+not running (no pidfile)
+bench/s40_phone/prompt.json: 1 file pushed, 0 skipped. 7.8 MB/s (1177 bytes in 0.000s)
+started pid=32503 listen=0.0.0.0:8090 blood=/data/local/tmp/q4_32k_s40 ctx=32768 kv=q8_0 log=/data/local/tmp/qwen4chat/qwen4-chat.log
+ready=1
+before 3235 38
+result seq=32768 kv=q8_0 ready=1 samples=34 before="3235 38" during_min_avail_mib=1807 during_peak_rss_mib=3006 after="2916 2421" resp={"reply":"# Short Memory Probe — Results Summary\n\n**30 probes executed. All passed","tokens":16,"ms":41313.368,"first_token_ms":33578.759,"encode_ms":141.871,"prefill_ms":33436.887,"prompt_tokens":228,"tokens_per_s":0.387,"prefill_tokens_per_s":6.819}
+stopped pid=32503
