@@ -75,6 +75,7 @@ typedef struct {
     pthread_cond_t cv;
     int ready[2], freeb[2];
     double read_ms;
+    uint64_t bytes_read;
 } Reader;
 static void *reader_main(void *arg) {
     Reader *r = (Reader *)arg;
@@ -91,6 +92,7 @@ static void *reader_main(void *arg) {
             if (got <= 0) break;
             total += got;
         }
+        ssize_t actual = total;
         if (total < (ssize_t)r->chunk && total > 0 && c == r->nchunk - 1) {
             memset(r->buf[b] + total, 0, r->chunk - (size_t)total);
             total = (ssize_t)r->chunk;
@@ -99,6 +101,7 @@ static void *reader_main(void *arg) {
         pthread_mutex_lock(&r->mu);
         r->ready[b] = (total == (ssize_t)r->chunk) ? 1 : -1;
         r->read_ms += t;
+        r->bytes_read += (uint64_t)(actual > 0 ? actual : 0);
         pthread_cond_broadcast(&r->cv);
         pthread_mutex_unlock(&r->mu);
     }
@@ -315,7 +318,7 @@ int main(int argc, char **argv) {
         int ok = rd.ready[bi];
         pthread_mutex_unlock(&rd.mu);
         if (ok != 1) { printf("[error] read chunk %zu failed", c); return 1; }
-        read_bytes += CHUNK;
+        (void)0;
         size_t maxj = (c * PERCHUNK + PERCHUNK <= (size_t)nexp) ? PERCHUNK : (size_t)nexp - c * PERCHUNK;
         for (size_t j = 0; j < maxj; ++j) {
             size_t e = order[c * PERCHUNK + j];
@@ -369,6 +372,7 @@ int main(int argc, char **argv) {
     }
     pthread_join(thr, NULL);
     read_ms = rd.read_ms;
+    read_bytes = rd.bytes_read;
     double wall1 = now_ms();
     {   int bad = 0; double worst = 0;
         for (size_t t = 0; t < B; ++t) {
