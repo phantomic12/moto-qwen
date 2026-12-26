@@ -530,6 +530,82 @@ sharing does not reduce distinct expert weights and HTP cannot read the
 mapped GGUF file in place. Not worth building for prefill unless weights can
 be streamed or paged into HTP without holding all experts per layer.
 
+## Streamed expert weights on HTP (2026-12-26)
+
+Question: can streamed weights beat the CPU pager now that one expert graph
+runs 20-26x faster than NEON? Raw logs and tools: `tools/npu/npu-expert/`
+(`STREAMING.md`, `results/`).
+
+### Routing density (expert-major grouped prefill, Q4_MOE_ROUTE_STATS=1)
+
+Measured with `blood/proj/bin/step38_final_16k` on the same 1,024-token PPL
+text as `bench/step32_route.log` (`results/routing_B*_moe_route.txt`). The
+older `patches/qwen4-routing-trace.txt.gz` has only 50 tokens and was too
+short. Distinct experts out of 256 per layer, averaged over chunks:
+
+| Batch | Distinct/layer avg | min | max | Tokens per hit expert |
+|---:|---:|---:|---:|---:|
+| 256 (4 chunks) | **143.66** | 77 | 211 | 14.26 |
+| 512 (2 chunks) | **172.99** | 122 | 222 | 23.68 |
+| 1,024 (1 chunk) | **202.40** | 161 | 238 | 40.47 |
+
+Per-layer averages for 256 and 512 are in `tools/npu/npu-expert/STREAMING.md`.
+A 256-token batch touches 56% of experts per layer, 512 touches 68%, 1,024
+touches 79%.
+
+### Context load, refill, execute (W4 expert graph, 1.57 MB raw int4)
+
+Phone medians (ranges in `STREAMING.md`): plain context create (embedded
+weights) 19.6 ms at B=256 / 15.3 ms at B=512; defer create + getProperty +
+rpcmem_alloc + memRegister 0.8 / 0.4 ms; `contextFinalize` into the external
+weights buffer 36.1 / 26.1 ms for the first context and 11.3 / 8.8 ms for a
+later context in the same process; raw copy of 1.57 MB from a mapped file into
+the buffer 0.17 ms; copy of a prepared 2 MiB blob 0.21 ms; execute-only
+embedded 1.59 / 2.53 ms, external buffer 2.36 / 5.26 ms.
+
+What works: filling the external buffer with **raw int4 weights fails**
+(`rc=0x3eb`). The buffer needs QNN's prepared weight format. Swapping a
+**prepared 2 MiB blob** into a prepared graph works bit-exactly: an expert-2
+blob in the expert-1 graph gave byte-identical expert-2 output at B=256 and
+B=512 (`maxdiff=0.000`), and restoring expert-1's blob restored expert-1
+output. So one prepared graph can serve any expert if a prepared blob exists;
+making that blob costs one `contextFinalize` (8.8-36.1 ms) per expert.
+
+### Break-even with measured numbers
+
+CPU NEON float32 4 threads: B=256 39.18 ms (20.6 GMAC/s), B=512 76.16 ms
+(21.1 GMAC/s), ~0.151 ms/token.
+
+| Path | B=256 per expert | vs CPU | B=512 per expert | vs CPU |
+|---|---:|---:|---:|---:|
+| finalize (steady) + exec | 14.5 ms | 2.7x faster | 14.9 ms | 5.1x faster |
+| finalize (first) + exec | 39.3 ms | 1.0x | 32.2 ms | 2.4x faster |
+| prepared blob copy + exec | 2.74 ms | 14.3x faster | 5.53 ms | 13.8x faster |
+
+Per layer at real density (CPU grouped work = 313 ms at B=256, 610 ms at
+B=512, 1,221 ms at B=1024): with a fixed 256/512-token graph per distinct
+expert, NPU finalize path is 2,083 ms / 2,578 ms / 3,016 ms per layer (4.2-6.7x
+slower); prepared-blob path is 394 ms / 957 ms / 1,119 ms per layer (1.26x
+and 1.57x slower at 256/512, 1.09x faster at 1,024). The waste comes from
+running all 256/512 tokens through each expert when it only has 14-41 routed
+tokens (18-23x extra MACs at 256/512).
+
+Whole 1,024-token chunk (40 layers): CPU NEON 48.8 s (engine `moe_ms` 54.5 s);
+NPU finalize path 120.6 s (2.5x slower); NPU prepared-blob path 44.8 s (1.09x
+faster than NEON, 1.2x faster than engine) but needs 20.5 GB of prepared 2 MiB
+blobs and 404 MiB staged per layer, which breaks the 250 MB memory rule and
+adds ~2 s of UFS reads per chunk.
+
+### Verdict
+
+**Streamed weights do not beat the CPU pager with the measured load path.**
+Per-expert full-batch ratios win, but real layer density (14-24 tokens/expert)
+plus QNN's 8.8-36.1 ms `contextFinalize` make per-layer streaming 2.5-6.7x
+slower; the prepared-blob cache path only ties at B=512 and wins 1.09x on a
+1,024 chunk while needing 20.5 GB. Per step 4 the one-layer prototype was not
+run. Streaming needs a faster prepared-blob producer or much smaller batch
+graphs plus a blob cache before it can win.
+
 ## Sources (all accessed 2026-12-21)
 
 - QAIRT supported devices / backends (2026-12-01, 2026-11-09):

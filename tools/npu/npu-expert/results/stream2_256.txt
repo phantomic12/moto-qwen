@@ -1,0 +1,17 @@
+[mem] start                  VmRSS=3136 kB VmHWM=3136 kB MemAvailable=3178776 kB
+[plain] create_ms=22.390 retrieve_ms=0.055 first_exec_ms=4.105 exec_median_ms=1.534 rc=0x0 iters=10
+[mem] after plain exec       VmRSS=17540 kB VmHWM=17540 kB MemAvailable=3112668 kB
+[plain] freed
+[ext] defer_create_ms=0.250 prop_alloc_reg_ms=0.469 finalize_ms=37.374 retrieve_ms=0.020 weights_buffer=2097152
+[mem] after finalize         VmRSS=17596 kB VmHWM=20456 kB MemAvailable=3126876 kB
+[ext] first_exec_ms=5.521 exec_median_ms=2.111 rc=0x0
+[check] plain_vs_ext maxdiff_quant=0.000 byte_equal=1
+[mem] after ext exec         VmRSS=21492 kB VmHWM=21492 kB MemAvailable=3132652 kB
+[copy] raw_bytes=1572864 first_ms=3.069 median_ms=0.168 eff_GBps=9.347 prepared_bytes=2097152
+[copy] prepared_blob_bytes=2097152 median_ms=0.221 eff_GBps=9.472
+[mem] after copy tests       VmRSS=21896 kB VmHWM=21896 kB MemAvailable=3132364 kB
+[refill] zero_buffer rc=0x0 maxdiff=65402.000
+[refill] restore_prepared rc=0x0 maxdiff=0.000 byte_equal=1
+[refill] raw_file_bytes rc=0x3eb maxdiff=0.000
+[mem] after refill           VmRSS=21896 kB VmHWM=21896 kB MemAvailable=3113108 kB
+[error] contextFinalize

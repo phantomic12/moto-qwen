@@ -1,0 +1,15 @@
+[mem] start                  VmRSS=3236 kB VmHWM=3236 kB MemAvailable=3187368 kB
+[bin] size=1687552 bytes
+[plain] create_ms=46.983 retrieve_ms=0.073 first_exec_ms=4.638 exec_median_ms=2.011 iters=10
+[mem] after plain            VmRSS=18640 kB VmHWM=18640 kB MemAvailable=3120068 kB
+[ext] defer_create_ms=0.489 prop_alloc_reg_ms=2.826 finalize_ms=19.700 retrieve_ms=0.014 weights_buffer=2097152 align=4096
+[mem] after finalize         VmRSS=18700 kB VmHWM=18700 kB MemAvailable=3114408 kB
+[ext] first_exec_ms=5.002 exec_median_ms=3.135
+[mem] after ext exec         VmRSS=19484 kB VmHWM=19484 kB MemAvailable=3114240 kB
+[check] plain_vs_ext raw_quant_maxdiff=0.000 byte_equal=1
+[copy] raw_bytes=1572864 first_memcpy_ms=1.034 median_memcpy_ms=0.239 eff_GBps=6.569
+[mem] after raw copy         VmRSS=19736 kB VmHWM=19736 kB MemAvailable=3114240 kB
+[refill] zero_buffer_exec_rc=0x0 vs_original_maxdiff=65402.000 changed_elems=524288/524288
+[refill] raw_restore_exec_rc=0x3eb vs_original_maxdiff=65402.000 changed_elems=524288/524288
+[mem] after refill tests     VmRSS=22308 kB VmHWM=22308 kB MemAvailable=3113712 kB
+[error] fresh createFromBinary

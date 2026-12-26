@@ -1,0 +1,21 @@
+[mem] start                  VmRSS=2888 kB VmHWM=2888 kB MemAvailable=3113816 kB
+[plain] create_ms=19.642 retrieve_ms=0.041 first_exec_ms=4.243 exec_median_ms=1.416 rc=0x0 iters=10
+[mem] after plain exec       VmRSS=17452 kB VmHWM=17452 kB MemAvailable=3032124 kB
+[plain] freed
+[ext] defer_create_ms=0.352 prop_alloc_reg_ms=0.486 finalize_ms=39.774 retrieve_ms=0.024 weights_buffer=2097152
+[mem] after finalize         VmRSS=17768 kB VmHWM=20628 kB MemAvailable=3030756 kB
+[ext] first_exec_ms=6.549 exec_median_ms=2.570 rc=0x0
+[check] plain_vs_ext maxdiff_quant=0.000 byte_equal=1
+[mem] after ext exec         VmRSS=21660 kB VmHWM=21660 kB MemAvailable=3018728 kB
+[copy] raw_bytes=1572864 first_ms=0.726 median_ms=0.164 eff_GBps=9.617 prepared_bytes=2097152
+[copy] prepared_blob_bytes=2097152 median_ms=0.211 eff_GBps=9.925
+[mem] after copy tests       VmRSS=22608 kB VmHWM=22608 kB MemAvailable=3017720 kB
+[refill] zero_buffer rc=0x0 maxdiff=65402.000
+[refill] restore_prepared rc=0x0 maxdiff=0.000 byte_equal=1
+[mem] after refill           VmRSS=22608 kB VmHWM=22608 kB MemAvailable=3012944 kB
+[expert2] finalize_ms=11.074 exec_rc=0x0 wsize=2097152
+[swap] expert2_blob_in_expert1_graph rc=0x0 maxdiff_vs_expert2=0.000 byte_equal=1 maxdiff_vs_expert1=46234.000
+[swap] restore_expert1_blob rc=0x0 byte_equal_expert1=1
+[refill] raw_file_bytes rc=0x3eb maxdiff=0.000
+[mem] after raw refill       VmRSS=23444 kB VmHWM=32284 kB MemAvailable=3045392 kB
+[mem] end                    VmRSS=23444 kB VmHWM=32284 kB MemAvailable=3045392 kB
