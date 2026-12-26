@@ -1,0 +1,2 @@
+ppl_result: count=1024 sum_nll=2273.7934214598044 nll_per_token=2.2205013881443403 ppl=9.21194846992865
+ppl_done count=1024

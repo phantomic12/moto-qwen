@@ -552,3 +552,79 @@ hotspot (portable, laptop joins the phone, hotspot must start at boot) or the
 laptop/another device should share its hotspot (fixed lab address, laptop must
 stay on). This choice sets the boot script's network path and how the laptop
 finds the phone.
+
+## 9. Step 38 phone rebuild gate and speed (2026-12-25)
+
+Rebuilt the phone ARM binary from repo HEAD `5dfebc1` with the 16k maxseq
+build (`bench/build_maxseq.sh 16384 16k.s38` on the Fedora host, NDK r27c):
+
+| Binary on phone | sha256 |
+|---|---|
+| old default `/data/local/tmp/qwen4chat/bin/qwen4_stack_16k` | `376f74a78e44597c38e86aa5c2fcd49d034e5e162be17eaed561617b6a30d0ae` |
+| new candidate `/data/local/tmp/qwen4chat/bin/qwen4_stack_16k.s38` | `eed25d0e707a93330785f7da7a4ede0f9dc0d3a699e48a08fec202d86b6941e1` |
+
+**Gate rule.** The gate is phone against phone, not phone against host AVX2:
+ARM NEON and x86 AVX2 sum floats in different orders, so their float results
+are not equal. Commands used `Q4_THREADS=4 Q4_ACCEL=off Q4_PREFILL_BATCH=1024
+Q4_PROFILE=0 Q4_PPL=1 Q4_KV=<kv>`, both model shards, and the existing 4k PPL
+text on the phone (same window and scorer as the host check). Results:
+
+| Gate | Old phone binary | New binary | Result |
+|---|---:|---:|---|
+| 256 tokens, `Q4_KV=q8_0`, sum_nll | `709.078517617741` | `709.078517617741` | exact match |
+| 1,024 tokens, `Q4_KV=q8_0`, sum_nll | `2276.76471166766` | `2276.76471166766` | exact match |
+| 4,000-token PPL, `Q4_KV=q8_0`, 16k maxseq | PPL `7.24546348379984`, sum_nll `7921.50218658279` | PPL `7.24546348379984`, sum_nll `7921.50218658279` | exact match |
+| 256 tokens, `f32c` | - | sum_nll `706.847684673805` | reference |
+| 256 tokens, `turbo4` | - | sum_nll `704.516921082067` | see below |
+| 1,024 tokens, `f32c` | - | sum_nll `2276.44906006836` | reference |
+| 1,024 tokens, `turbo4` | - | sum_nll `2273.7934214598` | see below |
+
+**Turbo4 verdict: not accepted.** At 1,024 tokens, phone `q8_0` is `+0.31565`
+above phone `f32c`, while phone `turbo4` is `-2.65564` below it: 8.4x larger
+gap and opposite sign. For comparison, host `turbo4` is `+8.03517` above host
+`f32c` and host `q8_0` is `+5.32864` above it (1.5x, same sign). At 256 tokens
+phone `q8_0` is `+2.23083` above `f32c` and `turbo4` is `-2.33076` below it.
+The turbo4 NEON path is treated as suspect/wrong and was not fixed in this
+task. `q8_0` stays the KV default (the `start.sh` rule already chooses `q8_0`
+up to 64k context; at 16k the server uses `q8_0`).
+
+**Phone speed, 3 cooled rounds, medians.** Phone was stopped between rounds;
+server defaults were `LLAMA_CTX=16384 Q4_ACCEL=gpu Q4_GPU_TB=4 Q4_GPU_LWS=64
+Q4_PREFILL_BATCH=1024 Q4_KV=q8_0`. `Q4_NO_PREFIX=1` was set for fresh fixed
+prompts; cooling waited for the hottest CPU/GPU sensor <= 41.5 C and front/back
+skin <= 33 C (some always-on CPU sensors idle near 40 C; charging PMIC sensors
+stay warmer and were not the stop condition). Fixed prompts used the same chat
+template and exact 256/1,024 prompt tokens, 24 reply tokens; rates are prompt
+tokens / prefill time and reply tokens after the first / decode time.
+
+| Workload | Old phone binary | New binary | New vs old |
+|---|---:|---:|---:|
+| 256-token prefill time / rate | 50.70 s / 5.050 tok/s | 50.69 s / 5.051 tok/s | same |
+| 256-token decode time / rate | 9.23 s / 2.492 tok/s | 10.09 s / 2.279 tok/s | slower |
+| 1,024-token prefill time / rate | 144.25 s / 7.099 tok/s | 137.87 s / 7.427 tok/s | -4.4% time |
+| 1,024-token decode time / rate | 11.44 s / 2.010 tok/s | 10.61 s / 2.168 tok/s | faster |
+| 8-turn agent session total, median | 273.43 s | 274.58 s | +1.15 s |
+| session prefill / decode, median | 176.90 s / 93.90 s | 174.36 s / 97.34 s | -2.54 s / +3.44 s |
+
+Session rounds (8 turns, 24 max reply tokens, `LLAMA_CTX=16384`, `Q4_KV=q8_0`):
+old `273.43`, `277.13`, `271.51` s; new `272.97`, `274.58`, `274.71` s. Both
+beat the historical `286.27 s` baseline (old by 12.84 s, new by 11.69 s).
+`simpleperf` cycles/token was not measured (skipped to avoid another model
+round).
+
+**Default decision.** The new binary did not beat the old binary's session
+median (274.58 s vs 273.43 s; +1.15 s, +0.42%), although its 1,024-token
+prefill and session prefill were faster. Under the rule "install only if the
+session median beats the old binary and no gate regressed", the new binary is
+not installed as default. `start.sh` is unchanged and still chooses
+`/data/local/tmp/qwen4chat/bin/qwen4_stack_16k` (sha256 `376f74a7...`) for
+`LLAMA_CTX<=16384`; the new binary stays on the phone as
+`qwen4_stack_16k.s38` (sha256 `eed25d0e...`). The old default server was
+restarted on :8090 with `LLAMA_CTX=16384` and `q8_0` KV; a real `/chat` request
+(`What is 2+2? Answer in one short sentence.`) returned `2 + 2 = 4.` (8 reply
+tokens, prompt 37 tokens, 20.47 s wall).
+
+**Next host/kernel job (not fixed here):** the NEON turbo4 path sits 2.66 below
+`f32c` at 1,024 while `q8_0` sits 0.32 above, and host turbo4 sits 8.04 above,
+so the NEON WHT or the sign table order on ARM is probably wrong. Do not fix it
+in this task and do not touch host code; keep `q8_0` as the KV default.

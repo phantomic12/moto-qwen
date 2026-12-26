@@ -1,0 +1,8 @@
+turn 1 user: prompt=108 reused=0 new=108 reuse=no lcp=0 prefill=21.84s decode=10.8s total=32.73s min_mem=2227MiB reply_tok=24
+turn 2 tool: prompt=316 reused=131 new=185 reuse=yes lcp=132 prefill=25.73s decode=10.68s total=36.57s min_mem=1886MiB reply_tok=24
+turn 3 user: prompt=376 reused=339 new=37 reuse=yes lcp=340 prefill=12.78s decode=12.03s total=25.06s min_mem=1884MiB reply_tok=24
+turn 4 tool: prompt=584 reused=399 new=185 reuse=yes lcp=400 prefill=29.42s decode=12.63s total=42.39s min_mem=1820MiB reply_tok=24
+turn 5 user: prompt=644 reused=607 new=37 reuse=yes lcp=608 prefill=13.28s decode=12.56s total=26.2s min_mem=1996MiB reply_tok=24
+turn 6 tool: prompt=852 reused=667 new=185 reuse=yes lcp=668 prefill=28.4s decode=12.92s total=41.82s min_mem=1858MiB reply_tok=24
+turn 7 user: prompt=912 reused=875 new=37 reuse=yes lcp=876 prefill=13.42s decode=12.35s total=26.31s min_mem=1956MiB reply_tok=24
+turn 8 tool: prompt=1120 reused=935 new=185 reuse=yes lcp=936 prefill=29.49s decode=13.37s total=43.5s min_mem=1934MiB reply_tok=24
