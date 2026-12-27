@@ -1996,3 +1996,35 @@ chunk median is **85,056.9 ms (-1,216.2 ms, -1.4%)** with QKV 24,179.4
   (-4.7%)**. The decode path was not changed; the clock was 1.8% higher and the
   phone memory state differs, so the controlled chunk bench is the measure of
   the code change.
+
+## Step 38: IQ1_S/IQ2_XXS gate decode hoist experiment (not shipped) (2026-12-27)
+
+Goal: speed up routed expert gate kernels. Profiling showed the chunk
+`prefill_moe_types` baseline IQ1_S gate 8,533.1 ms (48.32 GMAC/s, 412.3 GMAC),
+IQ1_M gate 4,044.6 ms (33.98 GMAC/s), IQ2_XXS gate 2,411.9 ms (56.98 GMAC/s).
+Tried: decode the IQ1_S 50-byte and IQ2_XXS 66-byte block grids once per block
+into local int8 buffers and reuse them across all 4-token tiles, instead of
+re-decoding inside each tile (`Q4_PREFILL_MOE_IQ1S_HOIST`,
+`Q4_PREFILL_MOE_IQ2XXS_HOIST`, arithmetic order unchanged).
+
+Bit-exact: B=31 `sum_nll=148.5033031716549`, B=255 `sum_nll=708.2320104637785`,
+B=1024 `sum_nll=2276.7647116676585`; serve logits sha256
+`f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c` for both
+flags off and on.
+
+Rotated chunk bench (`bench/moe3_rotate.json`, both flags off/on, starts
+~46-48 C, B=1024 PPL):
+- IQ1_S gate rate median off 54.10 vs on 53.98 GMAC/s; IQ2_XXS gate 55.81 vs
+  55.73 GMAC/s. Within noise, no gain.
+- Chunk total median off 80,360.3 ms (clock 1,971.2 MHz) vs on 77,629.1 ms
+  (clock 2,063.6 MHz); the on arm had a 4.7% higher clock, so the total delta
+  is clock drift, not the kernel.
+- Fresh 8-turn session (`pref_moe2_session_moe3fresh.json`): total 178.33 s
+  (prefill 107.64 s, decode 67.58 s) at 1,942.9 MHz vs previous 175.27 s
+  (106.00 + 66.30) at 1,964.0 MHz, i.e. slightly slower.
+
+Conclusion: Hoisting the decode does not help; the compiler already schedules
+the per-tile grid lookups well and the extra stack round-trip costs as much as
+the lookups saved. This kernel change was reverted and not shipped. Separately
+committed the `tools/npu/npu-expert/make_one_real.py` uint32 shift fix
+(7f8560b).
