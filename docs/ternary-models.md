@@ -15,6 +15,15 @@ trained ternary, 2.00 GB PTQ1_0 / 2.56 GB Q2_0, MMLU-Redux 86.95, BFCL v4 Mobile
 78.02, 262K ctx; runner-up on capability is Bonsai 2.5 27B at 5.99 GB, which
 is too dense/large to run at usable speed).
 
+**Ternary MoE pointer (2026-12-27):** see `docs/ternary-moe.md` for the fresh
+search for ternary-trained sparse MoEs that fit rtwo. No ternary MoE found is
+both under 6 GB and clean for agent use. Best fitting pick: **Maple-Preview
+20B-A1B** (20.21B / 1.49B active, 256E top-8, 4.98 GB TQ1_0, MIT; ~0.39 GB
+stored / ~0.77 GB int4 per token vs 2.56 GB for dense Bonsai 2 9B; measured
+24 tok/s on rtwo but broken output control). Pruned-vocab variant is 4.69 GB
+and ~0.26-0.32 GB/token. Larger trained ternary MoEs (Millie-1.1, Nemotron
+30B-A3B, edama 31B-A3B, Millie-2, T-Qwen3.8-Flash-Next) are all over 6 GB.
+
 **Measured pointer (commit `e67ea92`):** Maple-Preview 20B-A1B ran on the rtwo at
 about **55 prompt / 24 gen tok/s up to 32k** context (q4_0 KV), got one **0-kill run
 at 98k**, and its **output control is broken** (rambles, repeats code, fake tool
