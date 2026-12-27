@@ -583,7 +583,7 @@ All changes below were done on the phone with root via `/debug_ramdisk/su`
 
 | Counter | Before (05:0x UTC idle) | After final reboot + trims (05:15 UTC) |
 |---|---:|---:|
-| `MemAvailable` | 2,737,404 kB = **2,672.7 MiB** | 5,181,952 kB = **4,941.8 MiB** |
+| `MemAvailable` | 2,737,404 kB = **2,672.7 MiB (2.61 GiB)** | 5,181,952 kB = **5,060.5 MiB (4.94 GiB)** |
 | `MemFree` | 275,100 kB | 391,272 kB |
 | `SwapFree` / used | 2,797,972 / 2,811,768 kB | 4,639,756 / 969,984 kB |
 | ZRAM physical used | 2,093,292K | 312,712K |
