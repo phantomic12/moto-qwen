@@ -1,0 +1,8 @@
+start off 0 started pid=4113 listen=0.0.0.0:8090 blood=/data/local/tmp/qwen4_stack_moe2 ctx=16384 kv=q8_0 log=/data/local/tmp/qwen4chat/qwen4-chat.log
+reply off {"reply":"2","tokens":1,"ms":7681.935,"first_token_ms":7681.382,"encode_ms":69.695,"prefill_ms":7611.686,"prompt_tokens":31,"tokens_per_s":0.13,"prefill_tokens_per_s":4.073} 
+-rw------- 1 shell shell 993280 2026-12-27 06:21 /data/local/tmp/moe2_logits_off.bin
+f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c  /data/local/tmp/moe2_logits_off.bin
+start on 0 started pid=4532 listen=0.0.0.0:8090 blood=/data/local/tmp/qwen4_stack_moe2 ctx=16384 kv=q8_0 log=/data/local/tmp/qwen4chat/qwen4-chat.log
+reply on {"reply":"2","tokens":1,"ms":7379.249,"first_token_ms":7378.695,"encode_ms":73.291,"prefill_ms":7305.403,"prompt_tokens":31,"tokens_per_s":0.136,"prefill_tokens_per_s":4.243} 
+-rw------- 1 shell shell 993280 2026-12-27 06:21 /data/local/tmp/moe2_logits_on.bin
+f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c  /data/local/tmp/moe2_logits_on.bin

@@ -1896,3 +1896,103 @@ other than norm+elemwise are the same code and stay within run noise
   **-15.84 s (-12.5%)**. The decode path was not changed; its lower time is
   clock and phone-memory state (the phone had just been rebooted and trimmed),
   so only the prefill delta is attributed to PLE.
+
+## MoE route/quant parallel path (`Q4_PREFILL_MOE_ROUTE_PAR`, default on)
+
+After the PLE work, the 1,024-token chunk profile (`Q4_CHUNK_PROFILE=1`,
+`Q4_THREADS=4`) had `routed_expert_moe` at ~22,800 ms and
+`moe_router_quant_group` at ~2,130 ms. The `prefill_moe_detail` line (log
+`bench/pref_kernel_ple_r2_on.log`) split the MoE phase as: route+quant 2,129.0
+ms, group 8.9, gather 185.9, hidden quant 564.7, gate+up 14,988.9, down
+7,023.8, gate spin 458.8, down spin 749.6. Expert types were IQ1_S gate 8,533.1
+ms (48.32 GMAC/s), IQ1_M gate 4,044.6 (33.98), IQ2_XXS gate 2,411.9 (56.98),
+IQ2_XXS down 5,412.6 (50.78), IQ2_XS down 1,611.9 (42.63); routed total 22,014.1
+ms at 46.82 GMAC/s. The expert matmuls are close to their fast-kernel rates, so
+the biggest non-kernel item was the routing/quantize block.
+
+### Changes
+
+- Routing/quantize (`q4_prefill_moe_layer` in `blood/src/qwen4_simd.c`) used a
+  serial per-token loop that called `q4_matvec_f32` (256 gate rows) for each
+  token, then did softmax/top-8, hidden q8 quantize and shared-gate output. It
+  is now parallel over 4-token tiles (`q4_moe_route_tile_row`, dynamic row
+  pool): each tile computes all 256 gate logits for 4 tokens with a new
+  `q4_dot_f32_tok4` NEON kernel that loads each f32 gate weight vector once per
+  4 tokens, then runs the same finish code (`q4_moe_route_finish`) per token.
+  The accumulation order matches `q4_dot_f32_row` (same two accumulators,
+  same lane sum and tail), so values are bit-identical.
+- `Q4_PREFILL_MOE_ROUTE_PAR=0` restores the old serial per-token
+  `q4_matvec_f32` loop.
+- Also routed the large full-attn Q5_K 8192x2048 shape in the QKV fast path
+  (`hc_fast=3`) back to the baseline `q4_matvec_batch_q5k_q8` kernel in
+  `blood/src/qwen4_gpu.c`; the earlier QKV profile showed the fast Q5_K kernel
+  was about 276 ms slower on that shape. Dense FFN (`hc_fast=2`) and the small
+  Q5_K k+v shape keep the fast kernel. Decode, read path and expert cache are
+  unchanged.
+
+### Gates (bit-exact)
+
+Both arms (`Q4_PREFILL_MOE_ROUTE_PAR=0` and `=1`) gave the same values:
+- B=31 `sum_nll=148.5033031716549`
+- B=255 `sum_nll=708.2320104637785`
+- B=1024 `sum_nll=2276.7647116676585`
+- serve prefill logits for `What is 2+2?` (993,280 B) sha256
+  `f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c`
+
+Logs `bench/moe2_gate_moe2_{off,on}_{31,255,1024}.log`,
+`bench/moe2_serve_logits.log`.
+
+### Rotated 3-run chunk bench (`Q4_THREADS=4`, server stopped)
+
+Protocol: B=1024 PPL chunk, `step29_ppl_text_4k.txt`, all batch flags =1,
+`Q4_PROFILE=1`, test binary `qwen4_stack_moe2`; start temp cooled to ~46-49 C
+before each run. Rotated order off,on,on,off,on,off. Logs
+`bench/pref_kernel_moe2_r*.log`, summary `bench/moe2_rotate.json`.
+
+| Run | Arm | Start/peak temp C | Avg big clock MHz | `moe_router_quant_group` ms | `routed_expert_moe` ms | QKV section ms | Chunk total ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| r1 | off | 46.4 / 80.8 | 1823.0 | 2,042.5 | 22,800.4 | 24,056.2 | 85,034.2 |
+| r2 | on | 47.2 / 81.2 | 1801.9 | 1,260.0 | 23,252.0 | 24,160.1 | 85,036.9 |
+| r3 | on | 47.6 / 79.6 | 1845.4 | 1,266.7 | 23,486.5 | 24,179.4 | 85,588.8 |
+| r4 | off | 46.8 / 80.4 | 1835.7 | 2,130.8 | 22,947.0 | 24,166.1 | 85,918.7 |
+| r5 | on | 46.8 / 84.0 | 1842.5 | 1,259.8 | 23,230.4 | 24,218.1 | 85,056.9 |
+| r6 | off | 48.8 / 81.6 | 1824.6 | 2,143.1 | 22,422.6 | 24,285.4 | 85,596.3 |
+| **Median** | **off** | 46.8 / 81.6 | **1824.6** | **2,130.8** | **22,800.4** | **24,166.1** | **85,596.3** |
+| **Median** | **on** | 46.8 / 81.2 | **1842.5** | **1,260.0** | **23,252.0** | **24,179.4** | **85,056.9** |
+
+`moe_router_quant_group` median **2,130.8 -> 1,260.0 ms (-870.8 ms, -40.9%)**;
+the `route_quant_ms` detail value median is **2,121.8 -> 1,251.1 ms
+(-870.7 ms)**. `routed_expert_moe` median went **22,800.4 -> 23,252.0 ms
+(+451.6 ms)** in these runs even though the on arm clock was 18 MHz higher;
+the per-type detail shows gate+up median 14,966.3 -> 15,221.3 ms (+255.0) and
+down 7,078.7 -> 7,236.3 ms (+157.6), with hidden quant 563.1 -> 575.7 and
+gather 186.9 -> 197.5. The expert kernels are the same code in both arms, so
+this looks like run-to-run power/thermal or noise, not a kernel change. Chunk
+total median **85,596.3 -> 85,056.9 ms (-539.4 ms, -0.63%)** with the on arm
+clock 18 MHz higher; the deterministic routing/quant saving is 0.87 s.
+QKV section median 24,166.1 -> 24,179.4 ms (same code in both arms; the Q5_K
+routing change is in both).
+
+Against the previous PLE-on default (chunk median 86,273.1 ms, QKV 24,454.4,
+router/quant 2,141.9 at 1828.9 MHz; `bench/ple_rotate.json`), the new default
+chunk median is **85,056.9 ms (-1,216.2 ms, -1.4%)** with QKV 24,179.4
+(-275.0 ms) and `moe_router_quant_group` 1,260.0 (-881.9 ms) at 1842.5 MHz
+(+13.6 MHz clock).
+
+### Deployment and fresh 8-turn session
+
+- Rebuilt default-on `qwen4_stack_moe2` (1,068,912 B), sha256
+  `16893eea4dcc8b20a33c87af7d97b0d5cb6237ddbd29b09cf1a67b2bcd0f6708`, deployed
+  to `/data/local/tmp/qwen4_stack_16k_cache`.
+- Restarted `:8090` with fresh KV `/data/local/tmp/qwen4chat/kv_moe2_fresh`,
+  `LLAMA_CTX=16384 Q4_KV=q8_0 Q4_ACCEL=off Q4_THREADS=4 Q4_PREFILL_BATCH=1024`
+  and no MoE or QKV flag (defaults on). `/healthz` = `ok`; server left running.
+- Fresh default-on 8-turn session (`bench/agent_128k_batched_t4_moe2_fresh.*`,
+  `bench/pref_moe2_session_fresh.json`, `bench/moe2_fresh_server.log`) start
+  40.8 C, peak 82.0 C, avg big clock 1964.0 MHz: prefill **106.00 s**, decode
+  **66.30 s** (345.3 ms/token), total **175.27 s**, min MemAvailable 5,010 MiB.
+  Against the PLE fresh run (183.30 s / prefill 111.26 s / decode 68.90 s, avg
+  clock 1930.2 MHz) that is total **-8.03 s (-4.4%)** and prefill **-5.26 s
+  (-4.7%)**. The decode path was not changed; the clock was 1.8% higher and the
+  phone memory state differs, so the controlled chunk bench is the measure of
+  the code change.

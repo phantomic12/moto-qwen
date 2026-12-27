@@ -1229,7 +1229,7 @@ static int gpu_batched_cpu(uint32_t type, const uint8_t *w, size_t wlen,
             else
                 q4_matvec_batch_q4k_q8(w, wlen, abs_off, rows, cols, aq, qd, bs, nt, yt);
         } else if (type == T_Q5_K) {
-            if (hc_fast == 2 || qkv_fast)
+            if (hc_fast == 2 || (qkv_fast && rows != 8192u))
                 q4_matvec_batch_q5k_q8_fast(w, wlen, abs_off, rows, cols, aq, qd, bs, nt, yt);
             else
                 q4_matvec_batch_q5k_q8(w, wlen, abs_off, rows, cols, aq, qd, bs, nt, yt);

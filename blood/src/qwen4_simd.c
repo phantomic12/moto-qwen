@@ -17361,6 +17361,132 @@ static void *q4_moe_reader_main(void *arg) {
     return NULL;
 }
 
+Q4_TARGET static void q4_dot_f32_tok4(const uint8_t *w, uint64_t row_off, const float *const xs[4],
+                                      uint64_t cols, float *out) {
+#if defined(Q4_USE_NEON)
+    float32x4_t a00 = vdupq_n_f32(0.0f), a01 = vdupq_n_f32(0.0f);
+    float32x4_t a10 = vdupq_n_f32(0.0f), a11 = vdupq_n_f32(0.0f);
+    float32x4_t a20 = vdupq_n_f32(0.0f), a21 = vdupq_n_f32(0.0f);
+    float32x4_t a30 = vdupq_n_f32(0.0f), a31 = vdupq_n_f32(0.0f);
+    uint64_t i = 0;
+    for (; i + 8u <= cols; i += 8u) {
+        float32x4_t w0 = vld1q_f32((const float *)(w + row_off + 4u * i));
+        float32x4_t w1 = vld1q_f32((const float *)(w + row_off + 4u * i + 16u));
+        a00 = vfmaq_f32(a00, w0, vld1q_f32(xs[0] + i));
+        a01 = vfmaq_f32(a01, w1, vld1q_f32(xs[0] + i + 4u));
+        a10 = vfmaq_f32(a10, w0, vld1q_f32(xs[1] + i));
+        a11 = vfmaq_f32(a11, w1, vld1q_f32(xs[1] + i + 4u));
+        a20 = vfmaq_f32(a20, w0, vld1q_f32(xs[2] + i));
+        a21 = vfmaq_f32(a21, w1, vld1q_f32(xs[2] + i + 4u));
+        a30 = vfmaq_f32(a30, w0, vld1q_f32(xs[3] + i));
+        a31 = vfmaq_f32(a31, w1, vld1q_f32(xs[3] + i + 4u));
+    }
+    float t0[4], t1[4], t2[4], t3[4];
+    vst1q_f32(t0, vaddq_f32(a00, a01));
+    vst1q_f32(t1, vaddq_f32(a10, a11));
+    vst1q_f32(t2, vaddq_f32(a20, a21));
+    vst1q_f32(t3, vaddq_f32(a30, a31));
+    float s0 = (t0[0] + t0[2]) + (t0[1] + t0[3]);
+    float s1 = (t1[0] + t1[2]) + (t1[1] + t1[3]);
+    float s2 = (t2[0] + t2[2]) + (t2[1] + t2[3]);
+    float s3 = (t3[0] + t3[2]) + (t3[1] + t3[3]);
+    for (; i < cols; ++i) {
+        float wv = q4_f32_bits(q4_ld32(w + row_off + 4u * i));
+        s0 += wv * xs[0][i];
+        s1 += wv * xs[1][i];
+        s2 += wv * xs[2][i];
+        s3 += wv * xs[3][i];
+    }
+    out[0] = s0; out[1] = s1; out[2] = s2; out[3] = s3;
+#else
+    for (int k = 0; k < 4; ++k) out[k] = q4_dot_f32_row(w, row_off, cols, xs[k]);
+#endif
+}
+
+typedef struct {
+    const uint8_t *w;
+    uint64_t w_ginp, w_sginp;
+    const float *x, *shx;
+    float *out;
+    int8_t *q8all;
+    float *qdall;
+    int16_t *bsall;
+    uint16_t *ids_all;
+    float *wn_all;
+    uint64_t B;
+} Q4MoeRouteCtx;
+
+static void q4_moe_route_finish(Q4MoeRouteCtx *c, uint64_t t, const float *logits) {
+    const float *xt = c->x + t * 2048u;
+    float mx = logits[0];
+    for (uint64_t e = 0; e < 256u; ++e) if (logits[e] > mx) mx = logits[e];
+    float probs[256];
+    float psum = 0.0f;
+    for (uint64_t e = 0; e < 256u; ++e) {
+        float ev = expf(logits[e] - mx);
+        probs[e] = ev;
+        psum += ev;
+    }
+    for (uint64_t e = 0; e < 256u; ++e) probs[e] = probs[e] / psum;
+    uint32_t used[256];
+    memset(used, 0, sizeof used);
+    uint16_t ids[8];
+    for (uint64_t k = 0; k < 8u; ++k) {
+        uint64_t best = 0;
+        float bestv = -1.0f;
+        for (uint64_t e = 0; e < 256u; ++e) {
+            if (used[e] == 0u && probs[e] > bestv) { bestv = probs[e]; best = e; }
+        }
+        used[best] = 1u;
+        ids[k] = (uint16_t)best;
+    }
+    float wsum = 0.0f;
+    float wsel[8];
+    for (uint64_t k = 0; k < 8u; ++k) { wsel[k] = probs[ids[k]]; wsum += wsel[k]; }
+    float wclamp = wsum < 6.103515625e-5f ? 6.103515625e-5f : wsum;
+    for (uint64_t k = 0; k < 8u; ++k) {
+        c->ids_all[t * 8u + k] = ids[k];
+        c->wn_all[t * 8u + k] = wsel[k] / wclamp;
+    }
+    q4_c_quant_q8_k(xt, 2048u, c->q8all + t * 2048u, c->qdall + t * 8u, c->bsall + t * 128u);
+    const float *wsg = (const float *)(c->w + c->w_sginp);
+    float dot = 0.0f;
+    for (uint64_t i = 0; i < 2048u; ++i) dot += wsg[i] * xt[i];
+    float ssig = 1.0f / (1.0f + expf(-dot));
+    const float *sht = c->shx + t * 2048u;
+    float *ot = c->out + t * 2048u;
+    for (uint64_t i = 0; i < 2048u; ++i) ot[i] = sht[i] * ssig;
+}
+
+static void q4_moe_route_tile_row(void *vc, uint64_t ti) {
+    Q4MoeRouteCtx *c = (Q4MoeRouteCtx *)vc;
+    uint64_t t0 = ti * 4u;
+    if (t0 >= c->B) return;
+    uint64_t nt = c->B - t0;
+    if (nt > 4u) nt = 4u;
+    const float *xs[4];
+    for (int k = 0; k < 4; ++k)
+        xs[k] = c->x + (t0 + (uint64_t)(k < (int)nt ? k : 0)) * 2048u;
+    float logits[4][256];
+    for (uint64_t r = 0; r < 256u; ++r) {
+        float v[4];
+        q4_dot_f32_tok4(c->w, c->w_ginp + r * 8192u, xs, 2048u, v);
+        logits[0][r] = v[0]; logits[1][r] = v[1];
+        logits[2][r] = v[2]; logits[3][r] = v[3];
+    }
+    for (uint64_t k = 0; k < nt; ++k)
+        q4_moe_route_finish(c, t0 + k, logits[k]);
+}
+
+static int q4_moe_route_par_enabled(void) {
+    static int mode = -1;
+    if (mode < 0) {
+        const char *e = getenv("Q4_PREFILL_MOE_ROUTE_PAR");
+        mode = (e && e[0] == '0') ? 0 : 1;
+    }
+    return mode;
+}
+
 void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen,
                           uint64_t w_ginp, uint64_t w_sginp,
                           uint64_t w_gate, uint64_t w_up, uint64_t w_down,
@@ -17374,48 +17500,21 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
     int16_t *bsall = (int16_t *)malloc(B * 128u * sizeof(int16_t));
     uint16_t *ids_all = (uint16_t *)malloc(B * 8u * sizeof(uint16_t));
     float *wn_all = (float *)malloc(B * 8u * sizeof(float));
-    float logits[256];
-    for (uint64_t t = 0; t < B; ++t) {
-        const float *xt = x + t * 2048u;
-        q4_matvec_f32(w, 0u, w_ginp, 256u, 2048u, xt, 2048u, logits, 256u);
-        float mx = logits[0];
-        for (uint64_t e = 0; e < 256u; ++e) if (logits[e] > mx) mx = logits[e];
-        float probs[256];
-        float psum = 0.0f;
-        for (uint64_t e = 0; e < 256u; ++e) {
-            float ev = expf(logits[e] - mx);
-            probs[e] = ev;
-            psum += ev;
-        }
-        for (uint64_t e = 0; e < 256u; ++e) probs[e] = probs[e] / psum;
-        uint32_t used[256];
-        memset(used, 0, sizeof used);
-        uint16_t ids[8];
-        for (uint64_t k = 0; k < 8u; ++k) {
-            uint64_t best = 0;
-            float bestv = -1.0f;
-            for (uint64_t e = 0; e < 256u; ++e) {
-                if (used[e] == 0u && probs[e] > bestv) { bestv = probs[e]; best = e; }
+    {
+        Q4MoeRouteCtx rc;
+        rc.w = w; rc.w_ginp = w_ginp; rc.w_sginp = w_sginp;
+        rc.x = x; rc.shx = shx; rc.out = out;
+        rc.q8all = q8all; rc.qdall = qdall; rc.bsall = bsall;
+        rc.ids_all = ids_all; rc.wn_all = wn_all; rc.B = B;
+        if (q4_moe_route_par_enabled()) {
+            q4_parallel_rows_force_dyn(q4_moe_route_tile_row, &rc, (B + 3u) / 4u);
+        } else {
+            for (uint64_t t = 0; t < B; ++t) {
+                float logits[256];
+                q4_matvec_f32(w, 0u, w_ginp, 256u, 2048u, x + t * 2048u, 2048u, logits, 256u);
+                q4_moe_route_finish(&rc, t, logits);
             }
-            used[best] = 1u;
-            ids[k] = (uint16_t)best;
         }
-        float wsum = 0.0f;
-        float wsel[8];
-        for (uint64_t k = 0; k < 8u; ++k) { wsel[k] = probs[ids[k]]; wsum += wsel[k]; }
-        float wclamp = wsum < 6.103515625e-5f ? 6.103515625e-5f : wsum;
-        for (uint64_t k = 0; k < 8u; ++k) {
-            ids_all[t * 8u + k] = ids[k];
-            wn_all[t * 8u + k] = wsel[k] / wclamp;
-        }
-        q4_c_quant_q8_k(xt, 2048u, q8all + t * 2048u, qdall + t * 8u, bsall + t * 128u);
-        const float *wsg = (const float *)(w + w_sginp);
-        float dot = 0.0f;
-        for (uint64_t i = 0; i < 2048u; ++i) dot += wsg[i] * xt[i];
-        float ssig = 1.0f / (1.0f + expf(-dot));
-        const float *sht = shx + t * 2048u;
-        float *ot = out + t * 2048u;
-        for (uint64_t i = 0; i < 2048u; ++i) ot[i] = sht[i] * ssig;
     }
     uint64_t t_quant_end = q4_now_ns();
     g_moe_quant_ns += t_quant_end - t_moe0;
