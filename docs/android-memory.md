@@ -570,3 +570,77 @@ adb -s ZY22JH55BV shell 'cat /proc/6848/status; cat /proc/6848/smaps_rollup'
 adb -s ZY22JH55BV shell 'cat /proc/21247/status; cat /proc/21247/smaps_rollup'
 adb -s ZY22JH55BV shell 'cat /proc/net/tcp /proc/net/tcp6'
 ```
+
+---
+
+## 9. Applied 2026-12-27 (Yoav approved full trim)
+
+All changes below were done on the phone with root via `/debug_ramdisk/su`
+(no screen tap). The phone was rebooted once at the end and checked over
+`192.168.1.147:5555`.
+
+### 9.1 Measured before / after
+
+| Counter | Before (05:0x UTC idle) | After final reboot + trims (05:15 UTC) |
+|---|---:|---:|
+| `MemAvailable` | 2,737,404 kB = **2,672.7 MiB** | 5,181,952 kB = **4,941.8 MiB** |
+| `MemFree` | 275,100 kB | 391,272 kB |
+| `SwapFree` / used | 2,797,972 / 2,811,768 kB | 4,639,756 / 969,984 kB |
+| ZRAM physical used | 2,093,292K | 312,712K |
+| `dumpsys` Free RAM | 2,133,565K | 5,744,613K |
+| `dumpsys` Used PSS | 4,565,786K | 980,777K |
+
+Net gain: **+2,444,548 kB = +2,386.7 MiB (~2.33 GiB)** `MemAvailable`.
+ZRAM physical use fell by 1,780,580K (~1.70 GiB).
+
+### 9.2 What changed
+
+1. **Old `:8080` / `:8000` stack removed for good.**
+   `tools/boot-ai/boot/boot-ai.sh` (installed as `/data/adb/service.d/91-boot-ai.sh`
+   and copied to `/data/local/tmp/boot-ai/boot-ai.sh`) no longer calls
+   `start_model` or `start_proxy`; the model watchdog restart was removed. Live
+   `llama-server-pager`, `boot-ai-proxy` and the old watchdog were killed. The
+   hotspot, `wlan2` watchdog and `adb tcp 5555` remain. The script now also
+   starts `/data/local/tmp/qwen4chat/start.sh` as shell uid 2000 with
+   `LLAMA_CTX=16384 Q4_KV=q8_0` so `:8090` comes back after reboot.
+2. **Camera HAL and cellular native daemons stopped at boot** (`trim_services`
+   in the same script: `vendor.camera-provider`, `vendor.camera-provider-2-4-ext`,
+   `cameraserver`, camera desktop HAL, `vendor.qcrild*`, `vendor.ims*`,
+   `vendor.modemManager`; also kills any `llama-server-pager`/`boot-ai-proxy`).
+   Verified after reboot: those processes are gone while `wlan0`, `wlan2`,
+   `adbd :5555` and `:8090 /healthz` (`ok`) work.
+3. **Safe app trims applied:** disabled-user for `com.google.android.apps.messaging`,
+   `com.google.android.dialer`, `com.google.android.healthconnect.controller`,
+   `com.thundercomm.ar.core`, `com.qualcomm.location`, `com.motorola.sstservice`,
+   `com.motorola.hce`, `com.motorola.coresettingsext`, `com.motorola.msimsettings`,
+   `com.google.android.carrier`, `com.android.printspooler`,
+   `com.google.android.printservice.recommendation`, `com.android.calllogbackup`,
+   `com.android.sharedstoragebackup`, `com.android.backupconfirm`,
+   `com.android.wallpaperbackup`, `com.android.bookmarkprovider`, `com.qti.qcc`.
+   Disabled package count: 83 -> 101.
+4. **Cached-process cap:** `device_config put activity_manager max_cached_processes 6`
+   (verified `CUR_MAX_CACHED_PROCESSES=6` in `dumpsys activity settings`).
+   The legacy `settings put global activity_manager_constants` key is still
+   written but Android 16 ignores it (`dumpsys` still shows 32); DeviceConfig is
+   the effective one. `wifi_scan_always_enabled=0`, `ble_scan_always_enabled=0`,
+   `am force-stop` on Messaging/Dialer/Gboard and `am kill-all` were run.
+5. **Gboard** (`com.google.android.inputmethod.latin`) is a protected package:
+   both `pm disable-user` and `pm uninstall --user 0` return
+   `Failure: package is non-disable`. It was force-stopped and killed; it can
+   respawn if something asks for an IME.
+
+### 9.3 Not applied (boot safety)
+
+Disabling `com.android.phone`, `com.android.settings`, `com.motorola.launcher3`,
+`com.google.android.ext.services`, `com.android.providers.calendar`,
+`com.android.bluetooth`, `com.android.nfc`, `com.android.se` in one batch made
+the next boot stall at user 0 `BOOTING` (no `sys.boot_completed`, Wi-Fi/hotspot
+not up). Two such failed boots also triggered Magisk safe mode (bootloop count
+>= 2), which skips `service.d` for one boot; the counter reset on a successful
+boot. Those packages were restored to their pre-trim state so the phone boots
+cleanly. Messaging, Dialer and the background apps above stay disabled.
+
+Also found and killed a leftover PC-side `adb shell` PPL benchmark
+(`qwen4_stack_plefast`, 4.69 GB RSS on the phone) from an earlier test; its
+adb client process on the PC was stopped. If it reappears, check for a stale
+`adb.exe shell` process on the PC.

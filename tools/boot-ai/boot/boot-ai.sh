@@ -264,6 +264,37 @@ enable_adb_tcp() {
   return 0
 }
 
+trim_services() {
+  # Headless node trim (2026-12-27): stop camera HAL and cellular daemons.
+  # Wi-Fi, hotspot, adb-tcp and the :8090 server are not touched.
+  for svc in vendor.camera-provider vendor.camera-provider-2-4-ext cameraserver \
+             motorola.hardware.camera.desktop@2.0-service \
+             vendor.mot.camera.desktop-hal-2-0 \
+             vendor.qcrild vendor.qcrild2 vendor.qcrild3 vendor.imsdaemon \
+             vendor.ims-dataservice-daemon vendor.ims_rtp_daemon vendor.modemManager; do
+    setprop ctl.stop "$svc" 2>/dev/null
+  done
+  for pat in llama-server-pager boot-ai-proxy; do
+    pkill -9 -f "$pat" 2>/dev/null
+    pkill -9 -x "$pat" 2>/dev/null
+  done
+  rm -f "$LLAMA_PIDFILE" "$PROXY_PIDFILE" 2>/dev/null
+  log "trim: stopped camera/cellular daemons; old llama/proxy kept off"
+  return 0
+}
+
+start_qwen_server() {
+  if [ -x /data/local/tmp/qwen4chat/start.sh ]; then
+    SU_BIN=/debug_ramdisk/su
+    [ -x "$SU_BIN" ] || SU_BIN=su
+    out=$($SU_BIN 2000 -c 'LLAMA_CTX=16384 Q4_KV=q8_0 /data/local/tmp/qwen4chat/start.sh' 2>&1)
+    log "qwen4: start.sh rc=$? out=$(printf '%s' "$out" | tr '\n' ' ')"
+  else
+    log "qwen4: SKIP, start.sh missing"
+  fi
+  return 0
+}
+
 start_agent() {
   if [ "$AGENT_SSH" != "1" ]; then
     log "agent-ssh: off (AGENT_SSH=$AGENT_SSH)"
@@ -367,32 +398,9 @@ watchdog_loop() {
         start_hotspot
       fi
     fi
-    pid=$(cat "$LLAMA_PIDFILE" 2>/dev/null)
-    if [ -n "$pid" ] && kill -0 "$pid" 2>/dev/null; then
-      limited_logged=0
-      continue
-    fi
-    kept=""
-    for ts in $(cat "$WATCHDOG_STATE" 2>/dev/null); do
-      case "$ts" in ''|*[!0-9]*) continue ;; esac
-      if [ $((now - ts)) -lt "$WATCHDOG_WINDOW" ]; then kept="$kept $ts"; fi
-    done
-    count=0
-    if [ -n "$kept" ]; then count=$(echo $kept | wc -w | tr -d ' '); fi
-    if [ "$count" -ge "$WATCHDOG_MAX" ]; then
-      if [ "$limited_logged" != "1" ]; then
-        log "watchdog: model pid $pid is gone but restart limit reached (${count}/${WATCHDOG_MAX} in ${WATCHDOG_WINDOW}s); not restarting"
-        limited_logged=1
-      fi
-      continue
-    fi
-    limited_logged=0
-    n=$((count + 1))
-    log "watchdog: model pid $pid is gone; restart ${n}/${WATCHDOG_MAX} in ${WATCHDOG_WINDOW}s"
-    # Save the timestamp before starting so skipped starts count toward the limit too.
-    echo $kept $now > "$WATCHDOG_STATE" 2>/dev/null
-    start_model
-    write_summary
+    # Model watchdog disabled (2026-12-27 memory trim): the old :8080
+    # llama-server-pager and boot-ai-proxy must never start again.
+    # Hotspot watchdog above stays active.
   done
 }
 
@@ -402,18 +410,20 @@ if [ "$1" = "--watchdog" ]; then
   exit 0
 fi
 
-# --- main: order is model, proxy, hotspot; every step is fail-safe ---
+# --- main: hotspot, adb-tcp, qwen4 :8090 and hotspot watchdog; fail-safe ---
+# The old :8080 llama-server-pager and :8000 boot-ai-proxy are intentionally
+# never started again (2026-12-27 memory trim).
 WAIT_START=$(date +%s 2>/dev/null)
 wait_boot
 stop_old "$WATCHDOG_PIDFILE" ""
 stop_old "$LLAMA_PIDFILE" "llama-server"
 stop_old "$PROXY_PIDFILE" "boot-ai-proxy"
 stop_old "$AGENT_PIDFILE" "dropbear"
-start_model || log "model: start returned error (continuing)"
-start_proxy || log "proxy: start returned error (continuing)"
 start_hotspot || log "hotspot: start returned error (continuing)"
 enable_adb_tcp || log "adb-tcp: start returned error (continuing)"
 start_agent || log "agent-ssh: start returned error (continuing)"
+start_qwen_server || log "qwen4: start returned error (continuing)"
+trim_services || log "trim: returned error (continuing)"
 rm -f "$WATCHDOG_STATE" 2>/dev/null
 start_watchdog || log "watchdog: start returned error (continuing)"
 
