@@ -78,6 +78,8 @@ shareable extern service Q4Simd {
     fn q4_prefill_hc_lo(B: u64, lo: [f32], mut inject: [f32], mut lo_batch: [f32]) = "q4_prefill_hc_lo";
     fn q4_prefill_hc_gate(B: u64, hnb: [f32], ga: [f32], mut mixed: [f32]) = "q4_prefill_hc_gate";
     fn q4_prefill_hc_combine(B: u64, mut hc: [f32], lin: [f32], inject: [f32]) = "q4_prefill_hc_combine";
+    fn q4_prefill_ple_emb(B: u64, ids: [u64], start: u64, w: [u8], ple_base: u64, mut out: [f32]) = "q4_prefill_ple_emb";
+    fn q4_prefill_ple_post(B: u64, pka: [f32], pva: [f32], mut hc: [f32], w: [u8], w_nk: u64, w_nq: u64, w_nc: u64, w_pc: u64, mut ple_hist: [f32]) = "q4_prefill_ple_post";
     fn q4_prefill_moe_layer(B: u64, il: u64, w: [u8], w_ginp: u64, w_sginp: u64, w_gate: u64, w_up: u64, w_down: u64, x: [f32], shx: [f32], mut out: [f32]) = "q4_prefill_moe_layer";
     fn q4_moe_pref_stats_reset() = "q4_moe_pref_stats_reset";
     fn q4_pref_prof_reset() = "q4_pref_prof_reset";
@@ -1114,20 +1116,25 @@ fn prefill_ple_batch(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, id
     let ple_ml0: u64 = 23703573157769u64
     let ple_ml1: u64 = 20109073645365u64
     let ple_ml2: u64 = 8052911324071u64
+    let pfast: bool = prefill_ple_fast_env()
     let emb_all: Vec<f32> = Vec.filled<f32>(B * 2048u64, 0.0f32)
-    for t in 0..B {
-        let gpos: u64 = start + t
-        let curtok: u64 = ids[gpos]
-        let ctx1: u64 = if gpos == 0u64 { eos } else { ids[gpos - 1u64] }
-        let ctx2: u64 = if gpos < 2u64 { eos } else { ids[gpos - 2u64] }
-        let mixed2: u64 = (curtok * ple_ml0) ^ (ctx1 * ple_ml1)
-        let mixed3: u64 = mixed2 ^ (ctx2 * ple_ml2)
-        for h in 0..16u64 {
-            let mixed: u64 = if h < 8u64 { mixed2 } else { mixed3 }
-            let row: u64 = (mixed % ple_vocab(h)) + ple_offset(h)
-            let tmp_row: [f32; 128] = [0.0f32; 128]
-            dequant_row_iq4nl(all2, ple_base + row * 72u64, 4u64, mut tmp_row)
-            for j in 0..128u64 { emb_all[t * 2048u64 + h * 128u64 + j] = tmp_row[j] }
+    if pfast {
+        Q4Simd.q4_prefill_ple_emb(B, ids, start, all2, ple_base, mut emb_all)
+    } else {
+        for t in 0..B {
+            let gpos: u64 = start + t
+            let curtok: u64 = ids[gpos]
+            let ctx1: u64 = if gpos == 0u64 { eos } else { ids[gpos - 1u64] }
+            let ctx2: u64 = if gpos < 2u64 { eos } else { ids[gpos - 2u64] }
+            let mixed2: u64 = (curtok * ple_ml0) ^ (ctx1 * ple_ml1)
+            let mixed3: u64 = mixed2 ^ (ctx2 * ple_ml2)
+            for h in 0..16u64 {
+                let mixed: u64 = if h < 8u64 { mixed2 } else { mixed3 }
+                let row: u64 = (mixed % ple_vocab(h)) + ple_offset(h)
+                let tmp_row: [f32; 128] = [0.0f32; 128]
+                dequant_row_iq4nl(all2, ple_base + row * 72u64, 4u64, mut tmp_row)
+                for j in 0..128u64 { emb_all[t * 2048u64 + h * 128u64 + j] = tmp_row[j] }
+            }
         }
     }
     let embv: [f32] = emb_all.view_of()
@@ -1151,6 +1158,9 @@ fn prefill_ple_batch(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, id
     let w_nq: u64 = tensor_mt(m, all, "blk.1.ple_norm_query.weight").0
     let w_nc: u64 = tensor_mt(m, all, "blk.1.ple_norm_conv.weight").0
     let w_pc: u64 = tensor_mt(m, all, "blk.1.ple_conv1d.weight").0
+    if pfast {
+        Q4Simd.q4_prefill_ple_post(B, pka, pva, mut hc_batch, all, w_nk, w_nq, w_nc, w_pc, mut ple_hist)
+    } else {
     let ple_inv_sqrt: f32 = 1.0f32 / std.f32.sqrt(2048.0f32)
     for t in 0..B {
         let hoff: u64 = t * 8192u64
@@ -1205,6 +1215,14 @@ fn prefill_ple_batch(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, id
         }
         for c in 0..8192u64 { ple_hist[8u64 * 8192u64 + c] = ple_norm_conv[c] }
         for idx in 0..8192u64 { hc_batch[hoff + idx] = hc_batch[hoff + idx] + ple_gated[idx] + ple_conv[idx] }
+    }
+    }
+}
+
+fn prefill_ple_fast_env() -> bool needs { std.sys.Env } {
+    match std.sys.Env.var("Q4_PREFILL_PLE_FAST") {
+        .Some(v) => v != "0",
+        .None => true,
     }
 }
 

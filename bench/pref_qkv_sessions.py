@@ -2,7 +2,7 @@
 """Cooled fresh 8-turn session measurement for the default-on QKV fast path."""
 import csv, json, os, re, statistics, subprocess, sys, threading, time
 
-SERIAL = "192.168.1.147:5555"
+SERIAL = os.environ.get("Q4_ADB_SERIAL", "192.168.1.147:5555")
 ADB = ["adb", "-s", SERIAL]
 ENV = dict(os.environ, MSYS_NO_PATHCONV="1")
 QQ = "/data/local/tmp/qwen4chat"

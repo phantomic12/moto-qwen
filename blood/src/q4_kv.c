@@ -1656,6 +1656,239 @@ void q4_prefill_hc_combine(uint64_t B, float *hc, size_t hc_len,
     g_pref_hc_comb_ns += q4kv_now_ns() - thc0;
 }
 
+/* ---------- Batched PLE fast path (Q4_PREFILL_PLE_FAST) ---------- */
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+static uint64_t q4_ple_vocab(uint64_t h) {
+    static const uint64_t v[16] = {
+        10000019ULL, 10000079ULL, 10000103ULL, 10000121ULL,
+        10000139ULL, 10000141ULL, 10000169ULL, 10000189ULL,
+        10000223ULL, 10000229ULL, 10000247ULL, 10000253ULL,
+        10000261ULL, 10000271ULL, 10000303ULL, 10000339ULL
+    };
+    return v[h & 15u];
+}
+static uint64_t q4_ple_offset(uint64_t h) {
+    static const uint64_t v[16] = {
+        0ULL, 10000019ULL, 20000098ULL, 30000201ULL,
+        40000322ULL, 50000461ULL, 60000602ULL, 70000771ULL,
+        80000960ULL, 90001183ULL, 100001412ULL, 110001659ULL,
+        120001912ULL, 130002173ULL, 140002444ULL, 150002747ULL
+    };
+    return v[h & 15u];
+}
+static const float q4_ple_iq4nl[16] = {
+    -127.0f, -104.0f, -83.0f, -65.0f, -49.0f, -35.0f, -22.0f, -10.0f,
+    1.0f, 13.0f, 25.0f, 38.0f, 53.0f, 69.0f, 89.0f, 113.0f
+};
+
+typedef struct {
+    uint64_t B, start, ple_base;
+    const uint64_t *ids;
+    const uint8_t *w;
+    float *out;
+} Q4PleEmbCtx;
+
+static void q4_prefill_ple_emb_row(void *vc, uint64_t t) {
+    Q4PleEmbCtx *c = (Q4PleEmbCtx *)vc;
+    uint64_t gpos = c->start + t;
+    uint64_t curtok = c->ids[gpos];
+    uint64_t ctx1 = gpos == 0ULL ? 248044ULL : c->ids[gpos - 1ULL];
+    uint64_t ctx2 = gpos < 2ULL ? 248044ULL : c->ids[gpos - 2ULL];
+    uint64_t mixed2 = (curtok * 23703573157769ULL) ^ (ctx1 * 20109073645365ULL);
+    uint64_t mixed3 = mixed2 ^ (ctx2 * 8052911324071ULL);
+    float *dst = c->out + t * 2048ULL;
+    for (uint64_t h = 0; h < 16ULL; ++h) {
+        uint64_t mixed = h < 8ULL ? mixed2 : mixed3;
+        uint64_t row = (mixed % q4_ple_vocab(h)) + q4_ple_offset(h);
+        const uint8_t *blk = c->w + c->ple_base + row * 72ULL;
+        float *o = dst + h * 128ULL;
+        for (int bi = 0; bi < 4; ++bi) {
+            const uint8_t *b = blk + bi * 18;
+            uint16_t dh = (uint16_t)(b[0] | ((uint16_t)b[1] << 8));
+            float d = fp16_to_f32(dh);
+            const uint8_t *qs = b + 2;
+            for (int j = 0; j < 16; ++j) {
+                uint8_t q = qs[j];
+                o[bi * 32 + j] = d * q4_ple_iq4nl[q & 15u];
+                o[bi * 32 + j + 16] = d * q4_ple_iq4nl[q >> 4];
+            }
+        }
+    }
+}
+
+void q4_prefill_ple_emb(uint64_t B, const uint64_t *ids, size_t ids_len,
+                        uint64_t start, const uint8_t *w, size_t wlen,
+                        uint64_t ple_base, float *out, size_t out_len) {
+    (void)ids_len; (void)wlen; (void)out_len;
+    if (B == 0ULL) return;
+    Q4PleEmbCtx c;
+    c.B = B; c.start = start; c.ple_base = ple_base;
+    c.ids = ids; c.w = w; c.out = out;
+    if (B >= 8ULL) q4_parallel_rows_force(q4_prefill_ple_emb_row, &c, B);
+    else for (uint64_t t = 0; t < B; ++t) q4_prefill_ple_emb_row(&c, t);
+}
+
+/* Blood std.f32.exp (std/math/exp.blood): Estrin degree-7 Taylor with 2^k scaling. */
+static inline float q4_blood_expf(float x) {
+    uint32_t ax;
+    memcpy(&ax, &x, 4);
+    ax &= 0x7fffffffu;
+    if (ax - 0x00800000u >= 0x422c0000u) {
+        if (ax < 0x00800000u) return 1.0f;
+        if (ax > 0x7f800000u) return x;
+        if (x <= -87.336545f) return 0.0f;
+        if (x > 88.72284f) { uint32_t ib = 0x7f800000u; float inf; memcpy(&inf, &ib, 4); return inf; }
+    }
+    float y = x * 1.44269502f;
+    int32_t k = (int32_t)(y < 0.0f ? y - 0.5f : y + 0.5f);
+    float kf = (float)k;
+    float r = (x - kf * 0.693145751953125f) - kf * 1.428606765330187e-6f;
+    float r2 = r * r;
+    float a = 1.0f + r;
+    float b = r * 0.16666667f + 0.5f;
+    float c = r * 0.0083333333f + 0.041666668f;
+    float d = r * 0.0001984127f + 0.0013888889f;
+    float p = r2 * (r2 * (r2 * d + c) + b) + a;
+    if (k > 127) {
+        uint32_t tb = 0x7f000000u; float t; memcpy(&t, &tb, 4);
+        return (p * t) * 2.0f;
+    }
+    uint32_t sb = (uint32_t)(k + 127) << 23;
+    float s; memcpy(&s, &sb, 4);
+    return p * s;
+}
+static inline float q4_blood_sigmoid(float x) { return 1.0f / (1.0f + q4_blood_expf(-x)); }
+static inline float q4_blood_silu(float x) { return x / (1.0f + q4_blood_expf(-x)); }
+
+static void q4_ple_rms_norm_f32(const float *x, uint64_t n, float eps, float *out) {
+    double ss = 0.0;
+    for (uint64_t i = 0; i < n; ++i) {
+        float v = x[i];
+        float vv = v * v;
+        ss += (double)vv;
+    }
+    float mean = (float)(ss / (double)n);
+    float scale = 1.0f / sqrtf(mean + eps);
+    for (uint64_t i = 0; i < n; ++i) out[i] = x[i] * scale;
+}
+
+typedef struct {
+    uint64_t t0, nt;
+    const float *pka, *pva;
+    float *hc;
+    const uint8_t *w;
+    uint64_t w_nk, w_nq, w_nc, w_pc;
+    float *nc;
+    const float *hist;
+} Q4PlePostCtx;
+
+static void q4_prefill_ple_post_row1(void *vc, uint64_t lt) {
+    Q4PlePostCtx *c = (Q4PlePostCtx *)vc;
+    uint64_t t = c->t0 + lt;
+    const float *pk = c->pka + t * 8192ULL;
+    const float *pv = c->pva + t * 2048ULL;
+    float *hcp = c->hc + t * 8192ULL;
+    float kbuf[2048];
+    float qbuf[2048];
+    float gbuf[8192];
+    const float *wnk = (const float *)(c->w + c->w_nk);
+    const float *wnq = (const float *)(c->w + c->w_nq);
+    const float *wnc = (const float *)(c->w + c->w_nc);
+    const float eps = 0.000001f;
+    const float inv_sqrt = 1.0f / sqrtf(2048.0f);
+    float gates[4];
+    for (int st = 0; st < 4; ++st) {
+        q4_ple_rms_norm_f32(pk + st * 2048, 2048, eps, kbuf);
+        for (int j = 0; j < 2048; ++j) kbuf[j] = kbuf[j] * wnk[st * 2048 + j];
+        q4_ple_rms_norm_f32(hcp + st * 2048, 2048, eps, qbuf);
+        for (int j = 0; j < 2048; ++j) qbuf[j] = qbuf[j] * wnq[st * 2048 + j];
+        float dot = 0.0f;
+        for (int j = 0; j < 2048; ++j) dot += kbuf[j] * qbuf[j];
+        float sv = dot * inv_sqrt;
+        float av = fabsf(sv);
+        float clamped = av < 1e-6f ? 1e-6f : av;
+        float mag = sqrtf(clamped);
+        float sign = sv > 0.0f ? 1.0f : (sv < 0.0f ? -1.0f : 0.0f);
+        gates[st] = q4_blood_sigmoid(sign * mag);
+    }
+    for (int st = 0; st < 4; ++st) {
+        float g = gates[st];
+        for (int j = 0; j < 2048; ++j) gbuf[st * 2048 + j] = pv[j] * g;
+    }
+    float *ncp = c->nc + lt * 8192ULL;
+    for (int st = 0; st < 4; ++st) {
+        q4_ple_rms_norm_f32(gbuf + st * 2048, 2048, eps, ncp + st * 2048);
+        for (int j = 0; j < 2048; ++j) {
+            int idx = st * 2048 + j;
+            ncp[idx] = ncp[idx] * wnc[idx];
+        }
+    }
+    for (int i = 0; i < 8192; ++i) hcp[i] = hcp[i] + gbuf[i];
+}
+
+static void q4_prefill_ple_post_row2(void *vc, uint64_t lt) {
+    Q4PlePostCtx *c = (Q4PlePostCtx *)vc;
+    uint64_t t = c->t0 + lt;
+    const float *hist = c->hist;
+    uint64_t i0 = lt, i1 = lt + 3ULL, i2 = lt + 6ULL;
+    const float *r0 = i0 < 9ULL ? hist + i0 * 8192ULL : c->nc + (i0 - 9ULL) * 8192ULL;
+    const float *r1 = i1 < 9ULL ? hist + i1 * 8192ULL : c->nc + (i1 - 9ULL) * 8192ULL;
+    const float *r2 = i2 < 9ULL ? hist + i2 * 8192ULL : c->nc + (i2 - 9ULL) * 8192ULL;
+    const float *nc = c->nc + lt * 8192ULL;
+    float *hcp = c->hc + t * 8192ULL;
+    const uint8_t *w = c->w;
+    for (int ch = 0; ch < 8192; ++ch) {
+        uint64_t wc = c->w_pc + 8ULL * (uint64_t)ch;
+        float w0 = fp16_to_f32((uint16_t)(w[wc] | ((uint16_t)w[wc + 1] << 8)));
+        float w1 = fp16_to_f32((uint16_t)(w[wc + 2] | ((uint16_t)w[wc + 3] << 8)));
+        float w2 = fp16_to_f32((uint16_t)(w[wc + 4] | ((uint16_t)w[wc + 5] << 8)));
+        float w3 = fp16_to_f32((uint16_t)(w[wc + 6] | ((uint16_t)w[wc + 7] << 8)));
+        float v = w0 * r0[ch] + w1 * r1[ch] + w2 * r2[ch] + w3 * nc[ch];
+        float conv = q4_blood_silu(v);
+        hcp[ch] = hcp[ch] + conv;
+    }
+}
+
+void q4_prefill_ple_post(uint64_t B, const float *pka, size_t pka_len,
+                         const float *pva, size_t pva_len,
+                         float *hc, size_t hc_len,
+                         const uint8_t *w, size_t wlen,
+                         uint64_t w_nk, uint64_t w_nq, uint64_t w_nc, uint64_t w_pc,
+                         float *ple_hist, size_t hist_len) {
+    (void)pka_len; (void)pva_len; (void)hc_len; (void)wlen; (void)hist_len;
+    if (B == 0ULL) return;
+    uint64_t chunk = B < 128ULL ? B : 128ULL;
+    float *nc = (float *)malloc((size_t)chunk * 8192u * sizeof(float));
+    float *tmp_hist = (float *)malloc(9u * 8192u * sizeof(float));
+    if (!nc || !tmp_hist) { free(nc); free(tmp_hist); return; }
+    Q4PlePostCtx c;
+    c.pka = pka; c.pva = pva; c.hc = hc; c.w = w;
+    c.w_nk = w_nk; c.w_nq = w_nq; c.w_nc = w_nc; c.w_pc = w_pc;
+    c.nc = nc;
+    for (uint64_t t0 = 0; t0 < B; t0 += chunk) {
+        uint64_t nt = B - t0;
+        if (nt > chunk) nt = chunk;
+        c.t0 = t0; c.nt = nt; c.hist = ple_hist;
+        if (nt >= 8ULL) q4_parallel_rows_force(q4_prefill_ple_post_row1, &c, nt);
+        else for (uint64_t lt = 0; lt < nt; ++lt) q4_prefill_ple_post_row1(&c, lt);
+        if (nt >= 8ULL) q4_parallel_rows_force(q4_prefill_ple_post_row2, &c, nt);
+        else for (uint64_t lt = 0; lt < nt; ++lt) q4_prefill_ple_post_row2(&c, lt);
+        for (uint64_t sh = 0; sh < 9ULL; ++sh) {
+            uint64_t idx = nt + sh;
+            const float *src = idx < 9ULL ? ple_hist + idx * 8192ULL
+                                          : nc + (idx - 9ULL) * 8192ULL;
+            memcpy(tmp_hist + sh * 8192ULL, src, 8192u * sizeof(float));
+        }
+        memcpy(ple_hist, tmp_hist, 9u * 8192u * sizeof(float));
+    }
+    free(nc); free(tmp_hist);
+}
+#if defined(__clang__)
+#pragma clang fp contract(on)
+#endif
+
 /* ---------- Persistent KV cache (Step 42) ----------
  * File layout (little-endian):
  *   128-byte header: magic "QW4KVC01", version, model_hash, cfg_hash,

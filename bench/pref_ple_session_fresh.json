@@ -1,0 +1,15 @@
+{
+  "tag": "fresh",
+  "start_temp_c": 41.2,
+  "peak_temp_c": 82.8,
+  "avg_temp_c": 72.5,
+  "avg_big_mhz": 1930.2,
+  "rows": 8,
+  "tokens": 192,
+  "prefill_s": 111.26,
+  "decode_s": 68.9,
+  "total_s": 183.3,
+  "decode_ms_per_token": 358.9,
+  "min_memavailable_mib": 5062,
+  "wall_s": 197.9
+}

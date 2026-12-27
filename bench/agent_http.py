@@ -7,7 +7,7 @@ MemAvailable on the phone. Stops if prefix reuse fails or the server fails.
 """
 import argparse, csv, json, os, re, subprocess, threading, time, urllib.request, urllib.error
 
-SERIAL = "192.168.1.147:5555"
+SERIAL = os.environ.get("Q4_ADB_SERIAL", "192.168.1.147:5555")
 ADB = ["adb", "-s", SERIAL]
 ENV = dict(os.environ, MSYS_NO_PATHCONV="1")
 

@@ -68,6 +68,8 @@ Package {
             "q4_prefill_hc_lo",
             "q4_prefill_hc_gate",
             "q4_prefill_hc_combine",
+            "q4_prefill_ple_emb",
+            "q4_prefill_ple_post",
             "q4_gpu_cache_entries",
             "q4_gpu_cache_bytes",
             "q4_gpu_cache_hits",

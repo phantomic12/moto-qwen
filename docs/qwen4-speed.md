@@ -1805,3 +1805,94 @@ shape is a follow-up candidate if another ~0.2 s is wanted.
   prior default-on MoE fresh run 228.37 s / prefill 131.37 s / decode 93.69 s
   that is total **-4.92 s (-2.2%)**, prefill **-4.27 s (-3.2%)**, decode
   **-0.68 s** (unchanged path, run noise).
+
+## Step: PLE prefill fast path (`Q4_PREFILL_PLE_FAST`, default on)
+
+After the QKV work, the 1,024-token chunk profile (`Q4_CHUNK_PROFILE=1`,
+`Q4_THREADS=4`) had `norm_elementwise` at ~22,600 ms of ~92,400 ms. The
+`q4_chunk_detail` line split the PLE part out: `ple_ms` ~10,700 ms with
+`ple_proj_ms` ~3,670 ms, so the PLE embedding lookup and per-token
+norm/gate/conv post-processing cost ~7,000 ms in Blood scalar code. The
+embedding dequant and post-processing were the largest remaining non-matmul
+items inside `norm_elementwise`.
+
+### Changes
+
+- Added `q4_prefill_ple_emb` and `q4_prefill_ple_post` in `blood/src/q4_kv.c`:
+  - `q4_prefill_ple_emb` dequantizes the PLE embedding rows for each token,
+    parallel over tokens through the row pool (`q4_parallel_rows_force`).
+  - `q4_prefill_ple_post` runs the PLE post-processing in 128-token chunks and
+    two passes (pass 1: key/query RMS norm, gate, gated value, `norm_conv`,
+    `hc += gated`; pass 2: conv from the 9 history rows, `hc += conv`; then the
+    history shift). Scratch is one `chunk*8192` float buffer plus a `9*8192`
+    history copy.
+  - The PLE float math ports Blood semantics exactly: `q4_blood_expf` is the
+    Blood `std.f32.exp` Estrin degree-7 implementation (libm `expf` differs in
+    ~10% of silu values), and the PLE section is wrapped in
+    `#pragma clang fp contract(off)` because Blood does not contract multiply-add.
+- `prefill_ple_batch` in `blood/src/qwen4_stack.blood` uses the C functions
+  when `Q4_PREFILL_PLE_FAST` is not `0` (default on). The old Blood per-token
+  loop is the off path. Decode, read path, expert cache and MoE kernels are
+  untouched.
+
+### Gates (bit-exact)
+
+Both arms (`Q4_PREFILL_PLE_FAST=0` and `=1`) gave the same values as before:
+- B=31 `sum_nll=148.5033031716549`
+- B=255 `sum_nll=708.2320104637785`
+- B=1024 `sum_nll=2276.7647116676585`
+- serve prefill logits for `What is 2+2?` (993,280 B) sha256
+  `f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c`
+
+Logs `bench/ple_gate_ple_{off,on}_{31,255,1024}.log`,
+`bench/ple_serve_logits.log`.
+
+### Rotated 3-run chunk bench (`Q4_THREADS=4`, server stopped)
+
+Protocol: B=1024 PPL chunk, `step29_ppl_text_4k.txt`, all batch flags =1,
+`Q4_PROFILE=1`, test binary `qwen4_stack_plefast`; start temp cooled to ~46-49 C
+before each run. Rotated order off,on,on,off,on,off. Logs
+`bench/pref_kernel_ple_r*.log`, summary `bench/ple_rotate.json`.
+
+| Run | Arm | Start/peak temp C | Avg big clock MHz | `ple_ms` | `norm_elementwise` ms | Chunk total ms |
+|---|---|---:|---:|---:|---:|---:|
+| r1 | off | 45.2 / 86.8 | 1828.5 | 10,374.195 | 20,973.171 | 86,714.046 |
+| r2 | on | 46.0 / 80.8 | 1832.2 | 6,248.586 | 17,744.624 | 86,969.292 |
+| r3 | on | 48.8 / 81.2 | 1815.9 | 5,152.559 | 16,665.667 | 85,804.304 |
+| r4 | off | 46.8 / 80.0 | 1724.1 | 11,159.502 | 22,628.174 | 91,332.193 |
+| r5 | on | 47.6 / 81.2 | 1828.9 | 5,178.325 | 16,631.799 | 86,273.070 |
+| r6 | off | 46.8 / 81.6 | 1786.3 | 10,700.616 | 22,227.433 | 91,720.152 |
+| **Median** | **off** | 46.8 / 81.6 | **1786.3** | **10,700.616** | **22,227.433** | **91,332.193** |
+| **Median** | **on** | 46.0 / 81.2 | **1828.9** | **5,178.325** | **16,631.799** | **86,273.070** |
+
+PLE `ple_ms` median **10,700.6 -> 5,178.3 ms (-5,522.3 ms)**; `ple_proj_ms` is
+unchanged (~3,820 ms on, ~3,665 ms off), so the PLE post-processing and
+embedding part drops from ~7,026 ms to ~1,356 ms (-5,670 ms, -81%).
+`norm_elementwise` median **22,227.4 -> 16,631.8 ms (-5,595.6 ms, -25.2%)**.
+Chunk total median **91,332.2 -> 86,273.1 ms (-5,059.1 ms, -5.5%)**. The on arm
+median clock was 43 MHz higher, so the gain is not from clock.
+
+Per-section medians off -> on (ms): QKV 24,438.3 -> 24,454.4, attention scores
+5,363.1 -> 5,349.8, attention oproj 10,296.6 -> 10,627.6, MoE 22,516.1 ->
+22,768.9, router quant/group 2,142.7 -> 2,141.9, dense FFN 3,581.7 -> 3,631.1,
+norm+elemwise 22,227.4 -> 16,665.7, remainder 191.3 -> 196.9. All sections
+other than norm+elemwise are the same code and stay within run noise
+(about +/-0.3 s), so the PLE change accounts for the norm+elemwise drop.
+
+### Deployment and fresh 8-turn session
+
+- Rebuilt default-on `qwen4_stack_plefast` (1,067,856 B), sha256
+  `af3585012fd9d526d332793f57c855859ff989c5e1e9d68d167925cb80df335a`, deployed
+  to `/data/local/tmp/qwen4_stack_16k_cache`.
+- Restarted `:8090` with fresh KV `/data/local/tmp/qwen4chat/kv_ple_fresh`,
+  `LLAMA_CTX=16384 Q4_KV=q8_0 Q4_ACCEL=off Q4_THREADS=4 Q4_PREFILL_BATCH=1024`
+  and no PLE flag (default on). `/healthz` = `ok`; server left running.
+- Fresh default-on 8-turn session (`bench/agent_128k_batched_t4_ple_fresh.*`,
+  `bench/pref_ple_session_fresh.json`, `bench/ple_fresh_server.log`) start 41.2 C,
+  peak 82.8 C, avg big clock 1930.2 MHz: prefill **111.26 s**, decode **68.90 s**
+  (358.9 ms/token), total **183.30 s**, min MemAvailable 5,062 MiB. Against the
+  prior default-on QKV fresh run (223.45 s / prefill 127.10 s / decode 93.01 s,
+  avg clock 1856.7 MHz) that is total **-40.15 s (-18.0%)** and prefill
+  **-15.84 s (-12.5%)**. The decode path was not changed; its lower time is
+  clock and phone-memory state (the phone had just been rebooted and trimmed),
+  so only the prefill delta is attributed to PLE.
