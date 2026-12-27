@@ -43,8 +43,9 @@ def dequant_iq2xxs(raw, rows, cols, grid, sign):
     out = np.empty((nb, 8, 32), dtype=np.float32)
     for ib in range(8):
         seg = qs[:, 8 * ib:8 * ib + 8]
-        a0 = seg[:, 0] | (seg[:, 1] << 8) | (seg[:, 2] << 16) | (seg[:, 3] << 24)
-        a1 = seg[:, 4] | (seg[:, 5] << 8) | (seg[:, 6] << 16) | (seg[:, 7] << 24)
+        s32 = seg.astype(np.uint32)
+        a0 = s32[:, 0] | (s32[:, 1] << 8) | (s32[:, 2] << 16) | (s32[:, 3] << 24)
+        a1 = s32[:, 4] | (s32[:, 5] << 8) | (s32[:, 6] << 16) | (s32[:, 7] << 24)
         db = d * (0.5 + (a1 >> 28).astype(np.float32)) * 0.25
         for l in range(4):
             idx = ((a0 >> (8 * l)) & 0xFF).astype(np.int32)
