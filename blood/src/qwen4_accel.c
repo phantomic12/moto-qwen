@@ -11,6 +11,7 @@
 #include <string.h>
 #include <time.h>
 #include <dlfcn.h>
+#include <unistd.h>
 
 // Existing CPU kernel from qwen4_simd.c; used as fallback and verify reference.
 extern void q4_matvec_q4k_q8(const uint8_t *w, size_t wlen, uint64_t abs_off,
@@ -31,6 +32,7 @@ extern void q4_gpu_warmup(void);
 #define Q4_QNN_IFACE_OFF_contextCreateFromBinary  144
 #define Q4_QNN_IFACE_OFF_graphRetrieve            200
 #define Q4_QNN_IFACE_OFF_graphExecute             208
+#define Q4_QNN_IFACE_OFF_contextFree              152
 
 #define Q4_QNN_SYSIFACE_OFF_systemContextCreate           32
 #define Q4_QNN_SYSIFACE_OFF_systemContextGetBinaryInfo    40
@@ -852,4 +854,242 @@ int q4_accel_moe_gate_up(const float *x, uint64_t B, float *out) {
     }
     (void)total;
     return 0;
+}
+// ---------------------------------------------------------------------------
+// One routed MoE block on the NPU: CPU does routing, NPU runs gate+up+down
+// for the selected experts. Enabled with Q4_MOE_NPU_BLOCK=<layer>, currently
+// only layer 11 with the prebuilt B64 W8 block contexts.
+typedef struct {
+    int state; // 0 uninit, 1 ready, -1 failed
+    void *lib_htp, *lib_sys;
+    void *backend_create, *device_create, *context_from_bin, *context_free;
+    void *graph_retrieve, *graph_execute, *sys_ctx_create, *sys_binary_info;
+    void *sysctx, *backend, *device;
+    char graph_name[128];
+    uint64_t in_t[Q4_QNN_TENSOR_SIZE / 8];
+    uint64_t out_t[Q4_QNN_TENSOR_SIZE / 8];
+    size_t n_in, n_out, bg;
+    float in_scale, out_scale;
+    int32_t in_off, out_off;
+    uint16_t *iq;
+    uint16_t *oq;
+} BlkState;
+static BlkState g_blk;
+
+static int blk_qnn_init(void) {
+    if (g_blk.state != 0) return g_blk.state == 1 ? 0 : -1;
+    const char *npudir = getenv("Q4_ACCEL_NPU_DIR");
+    if (!npudir || !*npudir) npudir = "/data/local/tmp/qnn-poc";
+    char htplib[512], syslib[512];
+    snprintf(htplib, sizeof(htplib), "%s/lib/libQnnHtp.so", npudir);
+    snprintf(syslib, sizeof(syslib), "%s/lib/libQnnSystem.so", npudir);
+    g_blk.lib_htp = dlopen(htplib, RTLD_NOW | RTLD_LOCAL);
+    if (!g_blk.lib_htp) { fprintf(stderr, "moe_npu_block: dlopen %s failed: %s\n", htplib, dlerror()); g_blk.state = -1; return -1; }
+    typedef uint64_t (*get_providers_fn)(const void ***, uint32_t *);
+    get_providers_fn get_prov = (get_providers_fn)dlsym(g_blk.lib_htp, "QnnInterface_getProviders");
+    const void **provs = NULL; uint32_t nprov = 0;
+    if (!get_prov || get_prov(&provs, &nprov) != 0 || !provs || nprov == 0 || !provs[0]) { g_blk.state = -1; return -1; }
+    g_blk.backend_create = load_ptr(provs[0], Q4_QNN_IFACE_OFF_backendCreate);
+    g_blk.device_create = load_ptr(provs[0], Q4_QNN_IFACE_OFF_deviceCreate);
+    g_blk.context_from_bin = load_ptr(provs[0], Q4_QNN_IFACE_OFF_contextCreateFromBinary);
+    g_blk.context_free = load_ptr(provs[0], Q4_QNN_IFACE_OFF_contextFree);
+    g_blk.graph_retrieve = load_ptr(provs[0], Q4_QNN_IFACE_OFF_graphRetrieve);
+    g_blk.graph_execute = load_ptr(provs[0], Q4_QNN_IFACE_OFF_graphExecute);
+    if (!g_blk.backend_create || !g_blk.device_create || !g_blk.context_from_bin ||
+        !g_blk.context_free || !g_blk.graph_retrieve || !g_blk.graph_execute) { g_blk.state = -1; return -1; }
+    g_blk.lib_sys = dlopen(syslib, RTLD_NOW | RTLD_LOCAL);
+    if (!g_blk.lib_sys) { g_blk.state = -1; return -1; }
+    get_providers_fn get_sys = (get_providers_fn)dlsym(g_blk.lib_sys, "QnnSystemInterface_getProviders");
+    const void **sprovs = NULL; uint32_t nsprov = 0;
+    if (!get_sys || get_sys(&sprovs, &nsprov) != 0 || !sprovs || nsprov == 0 || !sprovs[0]) { g_blk.state = -1; return -1; }
+    g_blk.sys_ctx_create = load_ptr(sprovs[0], Q4_QNN_SYSIFACE_OFF_systemContextCreate);
+    g_blk.sys_binary_info = load_ptr(sprovs[0], Q4_QNN_SYSIFACE_OFF_systemContextGetBinaryInfo);
+    qnn_sys_ctx_create_fn sys_create = (qnn_sys_ctx_create_fn)g_blk.sys_ctx_create;
+    qnn_backend_create_fn backend_create = (qnn_backend_create_fn)g_blk.backend_create;
+    qnn_device_create_fn device_create = (qnn_device_create_fn)g_blk.device_create;
+    if (sys_create(&g_blk.sysctx) != 0 || backend_create(NULL, NULL, &g_blk.backend) != 0 ||
+        device_create(NULL, NULL, &g_blk.device) != 0) { g_blk.state = -1; return -1; }
+    g_blk.state = 1;
+    return 0;
+}
+
+static void blk_ctx_path(char *buf, size_t cap, uint64_t e) {
+    const char *dir = getenv("Q4_MOE_NPU_CTX_DIR");
+    if (!dir || !*dir) dir = "/data/local/tmp/qnn-expert/ctx/l11_blk11_b64_fix";
+    snprintf(buf, cap, "%s/real_blk11_e%llu_b64.htp.bin", dir, (unsigned long long)e);
+}
+
+int q4_accel_block_moe(uint64_t il, const float *x, uint64_t B,
+                       const uint16_t *ids, const float *gw, float *out) {
+    const char *be = getenv("Q4_MOE_NPU_BLOCK");
+    if (!be || !*be || (uint64_t)atoi(be) != il) return -1;
+    if (il != 11u) { fprintf(stderr, "moe_npu_block: only layer 11 is built\n"); return -1; }
+    if (blk_qnn_init() != 0) { fprintf(stderr, "moe_npu_block: QNN init failed; CPU fallback\n"); return -1; }
+    double t0 = accel_now_ns();
+    // Metadata/scales come from the first block context binary.
+    char path[640];
+    blk_ctx_path(path, sizeof path, 0);
+    size_t bsz = 0;
+    uint8_t *bin = accel_read_file(path, &bsz);
+    if (!bin) { fprintf(stderr, "moe_npu_block: cannot read %s\n", path); return -1; }
+    const void *info = NULL; uint64_t info_size = 0;
+    qnn_sys_binary_info_fn sys_info = (qnn_sys_binary_info_fn)g_blk.sys_binary_info;
+    if (sys_info(g_blk.sysctx, bin, (uint64_t)bsz, &info, &info_size) != 0 || !info) {
+        fprintf(stderr, "moe_npu_block: getBinaryInfo failed\n"); free(bin); return -1;
+    }
+    uint32_t info_ver = rd_u32(info, Q4_QNN_BININFO_OFF_VERSION);
+    size_t off_num_graphs, off_graphs;
+    if (info_ver == 1u) { off_num_graphs = Q4_QNN_BININFO_V1_OFF_numGraphs; off_graphs = Q4_QNN_BININFO_V1_OFF_graphs; }
+    else if (info_ver == 2u) { off_num_graphs = Q4_QNN_BININFO_V2_OFF_numGraphs; off_graphs = Q4_QNN_BININFO_V2_OFF_graphs; }
+    else { off_num_graphs = Q4_QNN_BININFO_V3_OFF_numGraphs; off_graphs = Q4_QNN_BININFO_V3_OFF_graphs; }
+    uint32_t ngraphs = rd_u32(info, off_num_graphs);
+    const uint8_t *ginfo = NULL;
+    memcpy(&ginfo, (const uint8_t *)info + off_graphs, sizeof(ginfo));
+    if (ngraphs < 1u || !ginfo) { fprintf(stderr, "moe_npu_block: no graphs\n"); free(bin); return -1; }
+    const char *graph_name = NULL;
+    memcpy(&graph_name, ginfo + Q4_QNN_GRAPHINFO_V1_OFF_NAME, sizeof(graph_name));
+    if (!graph_name) { free(bin); return -1; }
+    snprintf(g_blk.graph_name, sizeof g_blk.graph_name, "%s", graph_name);
+    const uint8_t *in_meta = NULL; const uint8_t *out_meta = NULL;
+    memcpy(&in_meta, ginfo + Q4_QNN_GRAPHINFO_V1_OFF_INPUTS, sizeof(in_meta));
+    memcpy(&out_meta, ginfo + Q4_QNN_GRAPHINFO_V1_OFF_OUTPUTS, sizeof(out_meta));
+    if (!in_meta || !out_meta) { free(bin); return -1; }
+    memcpy(g_blk.in_t, in_meta, Q4_QNN_TENSOR_SIZE);
+    memcpy(g_blk.out_t, out_meta, Q4_QNN_TENSOR_SIZE);
+    g_blk.n_in = tensor_elems(g_blk.in_t);
+    g_blk.n_out = tensor_elems(g_blk.out_t);
+    if (g_blk.n_in != g_blk.n_out || g_blk.n_in % 2048u != 0u) { free(bin); return -1; }
+    g_blk.bg = g_blk.n_in / 2048u;
+    g_blk.in_scale = rd_f32(g_blk.in_t, Q4_QNN_TV2_OFF_QUANT_SCALE);
+    g_blk.in_off = rd_i32(g_blk.in_t, Q4_QNN_TV2_OFF_QUANT_OFFSET);
+    g_blk.out_scale = rd_f32(g_blk.out_t, Q4_QNN_TV2_OFF_QUANT_SCALE);
+    g_blk.out_off = rd_i32(g_blk.out_t, Q4_QNN_TV2_OFF_QUANT_OFFSET);
+    free(bin);
+    const size_t bg = g_blk.bg;
+    g_blk.iq = (uint16_t *)calloc(g_blk.n_in, sizeof(uint16_t));
+    g_blk.oq = (uint16_t *)calloc(g_blk.n_out, sizeof(uint16_t));
+    uint16_t *qx = (uint16_t *)malloc((size_t)B * 2048u * sizeof(uint16_t));
+    uint16_t *etok = (uint16_t *)malloc((size_t)B * 8u * sizeof(uint16_t));
+    float *ew = (float *)malloc((size_t)B * 8u * sizeof(float));
+    float *acc = (float *)calloc((size_t)B * 2048u, sizeof(float));
+    if (!g_blk.iq || !g_blk.oq || !qx || !etok || !ew || !acc) {
+        fprintf(stderr, "moe_npu_block: alloc failed\n");
+        free(g_blk.iq); free(g_blk.oq); free(qx); free(etok); free(ew); free(acc); g_blk.iq = g_blk.oq = NULL; return -1;
+    }
+    // Pre-quantize all B input rows once with the shared block activation scale.
+    for (uint64_t t = 0; t < B; ++t) {
+        const float *xt = x + t * 2048u;
+        uint16_t *qt = qx + t * 2048u;
+        for (size_t i = 0; i < 2048u; ++i) {
+            double q = (double)xt[i] / (double)g_blk.in_scale - (double)g_blk.in_off;
+            long r = (long)(q >= 0.0 ? q + 0.5 : q - 0.5);
+            if (r < 0) r = 0; if (r > 65535) r = 65535;
+            qt[i] = (uint16_t)r;
+        }
+    }
+    uint64_t eoff[257]; memset(eoff, 0, sizeof eoff);
+    for (uint64_t i = 0; i < B * 8u; ++i) eoff[ids[i] + 1u]++;
+    for (uint64_t e = 0; e < 256u; ++e) eoff[e + 1u] += eoff[e];
+    uint64_t epos[256]; memset(epos, 0, sizeof epos);
+    for (uint64_t t = 0; t < B; ++t) {
+        for (uint64_t k = 0; k < 8u; ++k) {
+            uint64_t e = ids[t * 8u + k];
+            uint64_t idx = eoff[e] + epos[e]++;
+            etok[idx] = (uint16_t)t;
+            ew[idx] = gw[t * 8u + k];
+        }
+    }
+    // Preflight: every selected expert must have a context file.
+    uint64_t distinct = 0;
+    for (uint64_t e = 0; e < 256u; ++e) {
+        if (eoff[e + 1u] == eoff[e]) continue;
+        blk_ctx_path(path, sizeof path, e);
+        if (access(path, R_OK) != 0) {
+            fprintf(stderr, "moe_npu_block: missing %s; CPU fallback\n", path);
+            free(g_blk.iq); free(g_blk.oq); free(qx); free(etok); free(ew); free(acc); g_blk.iq = g_blk.oq = NULL;
+            return -1;
+        }
+        distinct++;
+    }
+    wr_u32(g_blk.in_t, Q4_QNN_TV2_OFF_type, Q4_QNN_TENSOR_TYPE_APP_WRITE);
+    wr_u32(g_blk.in_t, Q4_QNN_TV2_OFF_memType, Q4_QNN_TENSORMEMTYPE_RAW);
+    wr_ptr(g_blk.in_t, Q4_QNN_TV2_OFF_BUF_DATA, g_blk.iq);
+    wr_u32(g_blk.in_t, Q4_QNN_TV2_OFF_BUF_SIZE, (uint32_t)(g_blk.n_in * 2u));
+    wr_u32(g_blk.out_t, Q4_QNN_TV2_OFF_type, Q4_QNN_TENSOR_TYPE_APP_READ);
+    wr_u32(g_blk.out_t, Q4_QNN_TV2_OFF_memType, Q4_QNN_TENSORMEMTYPE_RAW);
+    wr_ptr(g_blk.out_t, Q4_QNN_TV2_OFF_BUF_DATA, g_blk.oq);
+    wr_u32(g_blk.out_t, Q4_QNN_TV2_OFF_BUF_SIZE, (uint32_t)(g_blk.n_out * 2u));
+    qnn_ctx_from_bin_fn ctx_from_bin = (qnn_ctx_from_bin_fn)g_blk.context_from_bin;
+    void (*ctx_free)(void *, void *) = (void (*)(void *, void *))g_blk.context_free;
+    qnn_graph_retrieve_fn graph_retrieve = (qnn_graph_retrieve_fn)g_blk.graph_retrieve;
+    qnn_graph_execute_fn graph_execute = (qnn_graph_execute_fn)g_blk.graph_execute;
+    double ctx_ms = 0.0, exec_ms = 0.0;
+    uint64_t passes = 0;
+    for (uint64_t e = 0; e < 256u; ++e) {
+        uint64_t cnt = eoff[e + 1u] - eoff[e];
+        if (!cnt) continue;
+        blk_ctx_path(path, sizeof path, e);
+        size_t n = 0;
+        uint8_t *cb = accel_read_file(path, &n);
+        if (!cb) { fprintf(stderr, "moe_npu_block: read fail %s\n", path); goto fail; }
+        double a0 = accel_now_ns();
+        void *ctx = NULL, *graph = NULL;
+        char gname[128];
+        snprintf(gname, sizeof gname, "real_blk11_e%llu_b64", (unsigned long long)e);
+        if (ctx_from_bin(g_blk.backend, g_blk.device, NULL, cb, (uint64_t)n, &ctx, NULL) != 0 || !ctx ||
+            graph_retrieve(ctx, gname, &graph) != 0 || !graph) {
+            fprintf(stderr, "moe_npu_block: context create failed e=%llu\n", (unsigned long long)e);
+            if (ctx) ctx_free(ctx, NULL);
+            free(cb); goto fail;
+        }
+        free(cb);
+        ctx_ms += (accel_now_ns() - a0) / 1e6;
+        const uint16_t *toks = etok + eoff[e];
+        const float *wg = ew + eoff[e];
+        uint64_t np = (cnt + bg - 1u) / bg;
+        for (uint64_t p = 0; p < np; ++p) {
+            memset(g_blk.iq, 0, g_blk.n_in * 2u);
+            uint64_t base = p * bg;
+            uint64_t lim = cnt - base; if (lim > bg) lim = bg;
+            for (uint64_t ss = 0; ss < lim; ++ss) {
+                uint64_t t = toks[base + ss];
+                memcpy(g_blk.iq + ss * 2048u, qx + t * 2048u, 2048u * sizeof(uint16_t));
+            }
+            double e0 = accel_now_ns();
+            uint64_t rc = graph_execute(graph, g_blk.in_t, 1u, g_blk.out_t, 1u, NULL, NULL);
+            double e1 = accel_now_ns();
+            if (rc != 0) {
+                fprintf(stderr, "moe_npu_block: graphExecute failed rc=0x%x e=%llu\n", (unsigned)rc, (unsigned long long)e);
+                ctx_free(ctx, NULL); goto fail;
+            }
+            exec_ms += (e1 - e0) / 1e6;
+            passes++;
+            for (uint64_t ss = 0; ss < lim; ++ss) {
+                uint64_t t = toks[base + ss];
+                float g = wg[base + ss];
+                float *ot = acc + t * 2048u;
+                const uint16_t *yq = g_blk.oq + ss * 2048u;
+                for (size_t i = 0; i < 2048u; ++i)
+                    ot[i] += g * (((float)yq[i] + (float)g_blk.out_off) * g_blk.out_scale);
+            }
+        }
+        ctx_free(ctx, NULL);
+    }
+    for (uint64_t i = 0; i < B * 2048u; ++i) out[i] += acc[i];
+    {
+        const char *vp = getenv("Q4_MOE_NPU_BLOCK_VERBOSE");
+        if (!vp || vp[0] != '0') {
+            double ms = (accel_now_ns() - t0) / 1e6;
+            fprintf(stderr, "moe_npu_block: layer=%llu B=%llu experts=%llu passes=%llu bg=%zu total_ms=%.1f ctx_ms=%.1f exec_ms=%.1f\n",
+                    (unsigned long long)il, (unsigned long long)B, (unsigned long long)distinct,
+                    (unsigned long long)passes, bg, ms, ctx_ms, exec_ms);
+        }
+    }
+    free(g_blk.iq); free(g_blk.oq); free(qx); free(etok); free(ew); free(acc);
+    g_blk.iq = g_blk.oq = NULL;
+    return 0;
+fail:
+    free(g_blk.iq); free(g_blk.oq); free(qx); free(etok); free(ew); free(acc);
+    g_blk.iq = g_blk.oq = NULL;
+    return -1;
 }
