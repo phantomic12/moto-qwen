@@ -2028,3 +2028,46 @@ the per-tile grid lookups well and the extra stack round-trip costs as much as
 the lookups saved. This kernel change was reverted and not shipped. Separately
 committed the `tools/npu/npu-expert/make_one_real.py` uint32 shift fix
 (7f8560b).
+
+## Step 39: i8mm/SMMLA IQ1_S gate experiment (reverted, slower) (2026-12-27)
+
+Checked i8mm codegen: NDK r27c clang with
+`__attribute__((target("i8mm,dotprod")))` emits `smmla` on this build (the test
+binary had 9 `smmla` instructions). A runtime test on the phone confirmed the
+SMMLA lane order and throughput: result lanes are
+`[A_row0·B_col0, A_row0·B_col1, A_row1·B_col0, A_row1·B_col1]`, and with 4
+independent accumulator chains `sdot` ran at 0.51 ns/instr vs `smmla` 0.31
+ns/instr (`smmla` also does twice the MACs per instruction).
+
+Implemented `Q4_PREFILL_MOE_IQ1S_SMMLA` (default off): one SMMLA computes the
+gate and up dots for two tokens together (A rows = gate/up weights pre-scaled
+by `ls` in int8, B cols = two tokens). Bit-exact: B=31
+`sum_nll=148.5033031716549`, B=1024 `sum_nll=2276.7647116676585` (PPL runs
+with flag on).
+
+Per-kernel rate A/B at B=1024 (`Q4_PROFILE=1`, cooled, `bench/moe4_rate.json`):
+
+| Run | Arm | Avg big clock MHz | IQ1_S gate GMAC/s | IQ1_S gate ms |
+|---|---|---:|---:|---:|
+| off | old SDOT | 2026.5 | 55.78 | 7,392.3 |
+| on | SMMLA v1 | 2094.8 | 47.06 | 8,743.0 |
+| on | SMMLA v1 | 2036.3 | 46.12 | 8,940.4 |
+| off | old SDOT | 1949.5 | 54.81 | 7,523.4 |
+| off | old SDOT | 2026.5 | 55.78 | 7,392.3 |
+| on | SMMLA v2 (8 accs) | 1926.3 | 45.32 | 9,098.8 |
+| on | SMMLA v2 (8 accs) | 1847.4 | 42.83 | 9,627.3 |
+
+SMMLA is about 15-20% slower per MHz than the old SDOT kernel. Cause: SMMLA
+needs paired operands (gate+up weights in one 16-byte vector, two tokens in
+one 16-byte vector). Building them on the fly takes `vcombine_s8`, which clang
+compiles to two instructions (`mov v.d[1]` + `ext`); per ib per 4-token tile
+the kernel adds 12 combines (24 instructions) plus 4 `vmulq_s8`, which cancels
+the SMMLA throughput win. Splitting into 8 accumulator chains did not help.
+
+Ruled out without a pre-packed paired activation layout: that layout would
+need a per-expert copy of all q8 rows and an extra parallel phase; IQ1_M needs
+the same paired operands plus its correction path, so it has the same or
+larger penalty. The q8 load sharing across 4 rows saves only 8 of 88 vector
+instructions per ib/tile (~9%) and needs 16 accumulators (spill risk), and the
+4 worker threads already share the same q8 rows through cache. The SMMLA
+kernel was reverted and no flag was left on; tree clean.
