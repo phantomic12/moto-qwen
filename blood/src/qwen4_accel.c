@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <sys/mman.h>
 
 // Existing CPU kernel from qwen4_simd.c; used as fallback and verify reference.
 extern void q4_matvec_q4k_q8(const uint8_t *w, size_t wlen, uint64_t abs_off,
@@ -1163,6 +1164,7 @@ typedef struct {
 
 typedef struct {
     int fd;
+    const uint8_t *map;
     uint64_t P;
     uint64_t offs[256];
     char dpath[640];
@@ -1207,22 +1209,6 @@ static void *moe_copy_main(void *arg) {
     MoeCopyArg *ca = (MoeCopyArg *)arg;
     MoeRun *o = ca->o;
     int s = ca->slot;
-    uint8_t *stage = (uint8_t *)malloc((size_t)o->P);
-    int fd = open(o->dpath, O_RDONLY);
-    if (!stage || fd < 0) {
-        free(stage);
-        if (fd >= 0) close(fd);
-        pthread_mutex_lock(&o->mu);
-        o->err = 1;
-        o->copy_ready[s] = -1;
-        o->stop = 1;
-        pthread_cond_broadcast(&o->cv);
-        pthread_mutex_unlock(&o->mu);
-        return NULL;
-    }
-#if defined(__linux__)
-    posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL);
-#endif
     int start = (s == 0) ? 0 : o->half;
     int end = (s == 0) ? o->half : o->nall;
     o->rd_t0[s] = accel_now_ns();
@@ -1230,26 +1216,14 @@ static void *moe_copy_main(void *arg) {
         int e = o->all_order[hi];
         uint64_t off = o->offs[e];
         if (off == ~(uint64_t)0) continue;
+        const uint8_t *src = o->map + MOE_DENSE_HDR + (size_t)off;
         double a = accel_now_ns();
-        off_t pos = (off_t)(MOE_DENSE_HDR + off);
-        size_t done = 0;
-        while (done < (size_t)o->P) {
-            ssize_t got = pread(fd, stage + done, (size_t)o->P - done, pos + (off_t)done);
-            if (got <= 0) break;
-            done += (size_t)got;
-        }
+        // Fault the payload pages into the page cache in order, one byte per
+        // page, so the copy below reads from RAM and the read stays sequential.
+        volatile uint8_t touch = 0;
+        for (size_t j = 0; j < (size_t)o->P; j += 4096u) touch ^= src[j];
+        (void)touch;
         double am = accel_now_ns();
-        if (done != (size_t)o->P) {
-            fprintf(stderr, "moe_npu_stream: dense read failed blk expert=%d off=%llu done=%zu P=%llu\n",
-                    e, (unsigned long long)off, done, (unsigned long long)o->P);
-            pthread_mutex_lock(&o->mu);
-            o->err = 1;
-            o->copy_ready[s] = -1;
-            o->stop = 1;
-            pthread_cond_broadcast(&o->cv);
-            pthread_mutex_unlock(&o->mu);
-            break;
-        }
         int ri = o->route_idx[e];
         if (ri < 0) {
             pthread_mutex_lock(&o->mu);
@@ -1263,7 +1237,7 @@ static void *moe_copy_main(void *arg) {
         o->copy_free[s] = 0;
         pthread_mutex_unlock(&o->mu);
         double aw = accel_now_ns();
-        memcpy(o->ctx[s]->wptr, stage, (size_t)o->P);
+        memcpy(o->ctx[s]->wptr, src, (size_t)o->P);
         double b = accel_now_ns();
         pthread_mutex_lock(&o->mu);
         o->pread_ms += (am - a) / 1e6;
@@ -1274,8 +1248,6 @@ static void *moe_copy_main(void *arg) {
         pthread_mutex_unlock(&o->mu);
     }
     o->rd_t1[s] = accel_now_ns();
-    close(fd);
-    free(stage);
     return NULL;
 }
 
@@ -1336,6 +1308,13 @@ static int moe_stream_block(uint64_t il, const float *x, uint64_t B,
     if (P == 0 || fsize < (off_t)MOE_DENSE_HDR || (uint64_t)fsize < (uint64_t)MOE_DENSE_HDR + P) {
         fprintf(stderr, "moe_npu_stream: bad dense header P=%llu size=%lld %s\n",
                 (unsigned long long)P, (long long)fsize, path);
+        close(fd);
+        return -1;
+    }
+
+    uint8_t *map_region = (uint8_t *)mmap(NULL, (size_t)fsize, PROT_READ, MAP_PRIVATE, fd, 0);
+    if (map_region == MAP_FAILED) {
+        fprintf(stderr, "moe_npu_stream: mmap failed %s\n", path);
         close(fd);
         return -1;
     }
@@ -1500,6 +1479,7 @@ static int moe_stream_block(uint64_t il, const float *x, uint64_t B,
     MoeRun o;
     memset(&o, 0, sizeof(o));
     o.fd = fd;
+    o.map = map_region;
     o.P = P;
     snprintf(o.dpath, sizeof(o.dpath), "%s", path);
     memcpy(o.offs, offs, sizeof(offs));
@@ -1630,7 +1610,8 @@ static int moe_stream_block(uint64_t il, const float *x, uint64_t B,
     if (o.err) {
         fprintf(stderr, "moe_npu_stream: blk=%llu failed; CPU fallback\n", (unsigned long long)il);
         posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
-        goto fail_early;
+        munmap(map_region, (size_t)fsize);
+        goto fail_early_no_unmap;
     }
     for (uint64_t i = 0; i < B * MOE_D; ++i) out[i] += acc[i];
     if (g_ms.verbose) {
@@ -1648,6 +1629,7 @@ static int moe_stream_block(uint64_t il, const float *x, uint64_t B,
         fflush(stderr);
     }
     posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+    munmap(map_region, (size_t)fsize);
     free(passes);
     free(acc); free(oq[0]); free(oq[1]); free(iq); free(qx); free(ew); free(etok);
     moe_ctx_free(&ctx[0]);
@@ -1656,6 +1638,8 @@ static int moe_stream_block(uint64_t il, const float *x, uint64_t B,
     return 0;
 
 fail_early:
+    munmap(map_region, (size_t)fsize);
+fail_early_no_unmap:
     free(passes);
     free(acc); free(oq[0]); free(oq[1]); free(iq); free(qx); free(ew); free(etok);
     moe_ctx_free(&ctx[0]);
