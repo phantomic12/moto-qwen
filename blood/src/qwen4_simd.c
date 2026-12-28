@@ -17254,8 +17254,8 @@ extern int q4_accel_moe_enabled_for_layer(uint64_t il, uint64_t B);
 extern int q4_accel_moe_hot_index(uint64_t e);
 extern int q4_accel_moe_hot_count(void);
 extern int q4_accel_moe_gate_up(const float *x, uint64_t B, float *out);
-extern int q4_accel_block_moe(uint64_t il, const float *x, uint64_t B,
-                              const uint16_t *ids, const float *gw, float *out);
+extern int q4_accel_moe_stream(uint64_t il, const float *x, uint64_t B,
+                               const uint16_t *ids, const float *gw, float *out);
 
 static uint64_t g_moe_stat_new = 0;
 static uint64_t g_moe_stat_experts = 0;
@@ -17617,7 +17617,7 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
         }
     }
     uint64_t t_layer_log0 = q4_now_ns();
-    int npu_block_done = (q4_accel_block_moe(il, x, B, ids_all, wn_all, out) == 0);
+    int npu_block_done = (q4_accel_moe_stream(il, x, B, ids_all, wn_all, out) == 0);
     int moe_npu_on = npu_block_done ? 0 : q4_accel_moe_enabled_for_layer(il, B);
     float *moe_npu = NULL;
     int moe_K = 0;

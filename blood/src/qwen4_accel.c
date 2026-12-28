@@ -12,6 +12,8 @@
 #include <time.h>
 #include <dlfcn.h>
 #include <unistd.h>
+#include <fcntl.h>
+#include <pthread.h>
 
 // Existing CPU kernel from qwen4_simd.c; used as fallback and verify reference.
 extern void q4_matvec_q4k_q8(const uint8_t *w, size_t wlen, uint64_t abs_off,
@@ -856,86 +858,184 @@ int q4_accel_moe_gate_up(const float *x, uint64_t B, float *out) {
     return 0;
 }
 // ---------------------------------------------------------------------------
-// One routed MoE block on the NPU: CPU does routing, NPU runs gate+up+down
-// for the selected experts. Enabled with Q4_MOE_NPU_BLOCK=<layer>, currently
-// only layer 11 with the prebuilt B64 W8 block contexts.
+// All routed MoE blocks on the NPU: CPU does routing, NPU runs gate+up+down
+// for the selected experts from one prebuilt W8 dense file per block streamed
+// into an external weights buffer. Enabled with Q4_MOE_NPU=1 (default off).
+// One shared context per block (loaded twice for two weights buffers in
+// flight); experts are copied into the weights buffer by a worker thread while
+// the NPU executes the previous expert, and output accumulate runs on a
+// second worker thread.
+// ---------------------------------------------------------------------------
+#define MOE40_CTX_DIR_DEFAULT "/data/local/tmp/qnn-expert/ctx/moe40"
+#define MOE40_DATA_DIR_DEFAULT "/data/local/tmp/qnn-expert/data"
+#define MOE_DENSE_HDR 4096u
+#define MOE_DENSE_P_OFF 8u
+#define MOE_DENSE_OFFS_OFF 16u
+#define MOE_D 2048u
+#define MOE_TOPK 8u
+
+#define MOE_QNN_IFACE_OFF_memRegister        320
+#define MOE_QNN_IFACE_OFF_contextGetProperty 544
+#define MOE_QNN_IFACE_OFF_contextFinalize    568
+
+#define MOE_QNN_MEM_TYPE_CUSTOM     2u
+#define MOE_QNN_HTP_MEM_WEIGHTS     2u
+#define MOE_QNN_CFG_DEFER_GRAPH     9u
+#define MOE_QNN_PROP_OPTION_CUSTOM  0u
+#define MOE_QNN_HTP_PROP_WEIGHTS    3u
+
+typedef uint64_t (*moe_ctx_props_fn)(void *, void **);
+typedef uint64_t (*moe_ctx_finalize_fn)(void *, void **);
+typedef uint64_t (*moe_mem_register_fn)(void *, const void *, uint32_t, void **);
+typedef uint64_t (*moe_ctx_free_fn)(void *, void **);
+typedef void *(*moe_rpcmem_alloc_fn)(int, uint32_t, int);
+typedef int (*moe_rpcmem_to_fd_fn)(void *);
+typedef void (*moe_rpcmem_free_fn)(void *);
+
 typedef struct {
     int state; // 0 uninit, 1 ready, -1 failed
-    void *lib_htp, *lib_sys;
+    void *lib_htp, *lib_sys, *lib_rpc;
     void *backend_create, *device_create, *context_from_bin, *context_free;
-    void *graph_retrieve, *graph_execute, *sys_ctx_create, *sys_binary_info;
+    void *graph_retrieve, *graph_execute;
+    void *mem_register, *context_get_property, *context_finalize;
+    void *sys_ctx_create, *sys_binary_info;
     void *sysctx, *backend, *device;
-    char graph_name[128];
+    moe_rpcmem_alloc_fn rpcmem_alloc;
+    moe_rpcmem_to_fd_fn rpcmem_to_fd;
+    moe_rpcmem_free_fn rpcmem_free;
+    int verbose;
+} MoeStream;
+static MoeStream g_ms;
+
+static int moe_stream_enabled(void) {
+    const char *e = getenv("Q4_MOE_NPU");
+    if (!e || !*e) return 0; // default off
+    return strcmp(e, "0") != 0;
+}
+
+static int moe_stream_init(void) {
+    if (g_ms.state != 0) return g_ms.state == 1 ? 0 : -1;
+    g_ms.verbose = 1;
+    const char *vp = getenv("Q4_MOE_NPU_VERBOSE");
+    if (vp && vp[0] == '0') g_ms.verbose = 0;
+    const char *npudir = getenv("Q4_ACCEL_NPU_DIR");
+    if (!npudir || !*npudir) npudir = "/data/local/tmp/qnn-poc";
+    {
+        char dspdir[512], dsp_env[1024], libdir[512], lib_env[1024];
+        const char *e = getenv("Q4_ACCEL_DSPDIR");
+        if (e && *e) snprintf(dspdir, sizeof(dspdir), "%s", e);
+        else snprintf(dspdir, sizeof(dspdir), "%s/dsp", npudir);
+        e = getenv("ADSP_LIBRARY_PATH");
+        if (e && *e) snprintf(dsp_env, sizeof(dsp_env), "%s:%s", dspdir, e);
+        else snprintf(dsp_env, sizeof(dsp_env), "%s", dspdir);
+        setenv("ADSP_LIBRARY_PATH", dsp_env, 1);
+        e = getenv("Q4_ACCEL_LIBDIR");
+        if (e && *e) snprintf(libdir, sizeof(libdir), "%s", e);
+        else snprintf(libdir, sizeof(libdir), "%s/lib", npudir);
+        e = getenv("LD_LIBRARY_PATH");
+        if (e && *e) snprintf(lib_env, sizeof(lib_env), "%s:%s", libdir, e);
+        else snprintf(lib_env, sizeof(lib_env), "%s", libdir);
+        setenv("LD_LIBRARY_PATH", lib_env, 1);
+    }
+    char htplib[512], syslib[512], rpclib[512], default_rpc[512];
+    snprintf(htplib, sizeof(htplib), "%s/lib/libQnnHtp.so", npudir);
+    snprintf(syslib, sizeof(syslib), "%s/lib/libQnnSystem.so", npudir);
+    snprintf(default_rpc, sizeof(default_rpc), "%s/lib/libcdsprpc.so", npudir);
+    g_ms.lib_htp = dlopen(htplib, RTLD_NOW | RTLD_LOCAL);
+    if (!g_ms.lib_htp) { fprintf(stderr, "moe_npu_stream: dlopen %s failed: %s\n", htplib, dlerror()); goto fail; }
+    typedef uint64_t (*get_providers_fn)(const void ***, uint32_t *);
+    get_providers_fn get_prov = (get_providers_fn)dlsym(g_ms.lib_htp, "QnnInterface_getProviders");
+    const void **provs = NULL; uint32_t nprov = 0;
+    if (!get_prov || get_prov(&provs, &nprov) != 0 || !provs || nprov == 0 || !provs[0]) {
+        fprintf(stderr, "moe_npu_stream: QnnInterface_getProviders failed\n"); goto fail;
+    }
+    g_ms.backend_create = load_ptr(provs[0], Q4_QNN_IFACE_OFF_backendCreate);
+    g_ms.device_create = load_ptr(provs[0], Q4_QNN_IFACE_OFF_deviceCreate);
+    g_ms.context_from_bin = load_ptr(provs[0], Q4_QNN_IFACE_OFF_contextCreateFromBinary);
+    g_ms.context_free = load_ptr(provs[0], Q4_QNN_IFACE_OFF_contextFree);
+    g_ms.graph_retrieve = load_ptr(provs[0], Q4_QNN_IFACE_OFF_graphRetrieve);
+    g_ms.graph_execute = load_ptr(provs[0], Q4_QNN_IFACE_OFF_graphExecute);
+    g_ms.mem_register = load_ptr(provs[0], MOE_QNN_IFACE_OFF_memRegister);
+    g_ms.context_get_property = load_ptr(provs[0], MOE_QNN_IFACE_OFF_contextGetProperty);
+    g_ms.context_finalize = load_ptr(provs[0], MOE_QNN_IFACE_OFF_contextFinalize);
+    if (!g_ms.backend_create || !g_ms.device_create || !g_ms.context_from_bin ||
+        !g_ms.context_free || !g_ms.graph_retrieve || !g_ms.graph_execute ||
+        !g_ms.mem_register || !g_ms.context_get_property || !g_ms.context_finalize) {
+        fprintf(stderr, "moe_npu_stream: missing QNN interface function pointer\n"); goto fail;
+    }
+    g_ms.lib_sys = dlopen(syslib, RTLD_NOW | RTLD_LOCAL);
+    if (!g_ms.lib_sys) { fprintf(stderr, "moe_npu_stream: dlopen %s failed: %s\n", syslib, dlerror()); goto fail; }
+    get_providers_fn get_sys = (get_providers_fn)dlsym(g_ms.lib_sys, "QnnSystemInterface_getProviders");
+    const void **sprovs = NULL; uint32_t nsprov = 0;
+    if (!get_sys || get_sys(&sprovs, &nsprov) != 0 || !sprovs || nsprov == 0 || !sprovs[0]) {
+        fprintf(stderr, "moe_npu_stream: QnnSystemInterface_getProviders failed\n"); goto fail;
+    }
+    g_ms.sys_ctx_create = load_ptr(sprovs[0], Q4_QNN_SYSIFACE_OFF_systemContextCreate);
+    g_ms.sys_binary_info = load_ptr(sprovs[0], Q4_QNN_SYSIFACE_OFF_systemContextGetBinaryInfo);
+    if (!g_ms.sys_ctx_create || !g_ms.sys_binary_info) {
+        fprintf(stderr, "moe_npu_stream: missing QNN system function pointer\n"); goto fail;
+    }
+    g_ms.lib_rpc = dlopen(default_rpc, RTLD_NOW | RTLD_LOCAL);
+    if (!g_ms.lib_rpc) g_ms.lib_rpc = dlopen("libcdsprpc.so", RTLD_NOW | RTLD_LOCAL);
+    if (!g_ms.lib_rpc) { fprintf(stderr, "moe_npu_stream: dlopen libcdsprpc.so failed: %s\n", dlerror()); goto fail; }
+    g_ms.rpcmem_alloc = (moe_rpcmem_alloc_fn)dlsym(g_ms.lib_rpc, "rpcmem_alloc");
+    g_ms.rpcmem_to_fd = (moe_rpcmem_to_fd_fn)dlsym(g_ms.lib_rpc, "rpcmem_to_fd");
+    g_ms.rpcmem_free = (moe_rpcmem_free_fn)dlsym(g_ms.lib_rpc, "rpcmem_free");
+    if (!g_ms.rpcmem_alloc || !g_ms.rpcmem_to_fd || !g_ms.rpcmem_free) {
+        fprintf(stderr, "moe_npu_stream: missing rpcmem symbols\n"); goto fail;
+    }
+    qnn_sys_ctx_create_fn sys_create = (qnn_sys_ctx_create_fn)g_ms.sys_ctx_create;
+    qnn_backend_create_fn backend_create = (qnn_backend_create_fn)g_ms.backend_create;
+    qnn_device_create_fn device_create = (qnn_device_create_fn)g_ms.device_create;
+    if (sys_create(&g_ms.sysctx) != 0 || !g_ms.sysctx) {
+        fprintf(stderr, "moe_npu_stream: systemContextCreate failed\n"); goto fail;
+    }
+    if (backend_create(NULL, NULL, &g_ms.backend) != 0 || !g_ms.backend) {
+        fprintf(stderr, "moe_npu_stream: backendCreate failed\n"); goto fail;
+    }
+    if (device_create(NULL, NULL, &g_ms.device) != 0 || !g_ms.device) {
+        fprintf(stderr, "moe_npu_stream: deviceCreate failed\n"); goto fail;
+    }
+    g_ms.state = 1;
+    return 0;
+fail:
+    g_ms.state = -1;
+    return -1;
+}
+
+typedef struct {
+    void *ctx, *graph, *wm, *wptr;
+    uint64_t wsize;
     uint64_t in_t[Q4_QNN_TENSOR_SIZE / 8];
     uint64_t out_t[Q4_QNN_TENSOR_SIZE / 8];
+    uint32_t dims_in[8], dims_out[8];
     size_t n_in, n_out, bg;
     float in_scale, out_scale;
     int32_t in_off, out_off;
-    uint16_t *iq;
-    uint16_t *oq;
-} BlkState;
-static BlkState g_blk;
+} MoeCtx;
 
-static int blk_qnn_init(void) {
-    if (g_blk.state != 0) return g_blk.state == 1 ? 0 : -1;
-    const char *npudir = getenv("Q4_ACCEL_NPU_DIR");
-    if (!npudir || !*npudir) npudir = "/data/local/tmp/qnn-poc";
-    char htplib[512], syslib[512];
-    snprintf(htplib, sizeof(htplib), "%s/lib/libQnnHtp.so", npudir);
-    snprintf(syslib, sizeof(syslib), "%s/lib/libQnnSystem.so", npudir);
-    g_blk.lib_htp = dlopen(htplib, RTLD_NOW | RTLD_LOCAL);
-    if (!g_blk.lib_htp) { fprintf(stderr, "moe_npu_block: dlopen %s failed: %s\n", htplib, dlerror()); g_blk.state = -1; return -1; }
-    typedef uint64_t (*get_providers_fn)(const void ***, uint32_t *);
-    get_providers_fn get_prov = (get_providers_fn)dlsym(g_blk.lib_htp, "QnnInterface_getProviders");
-    const void **provs = NULL; uint32_t nprov = 0;
-    if (!get_prov || get_prov(&provs, &nprov) != 0 || !provs || nprov == 0 || !provs[0]) { g_blk.state = -1; return -1; }
-    g_blk.backend_create = load_ptr(provs[0], Q4_QNN_IFACE_OFF_backendCreate);
-    g_blk.device_create = load_ptr(provs[0], Q4_QNN_IFACE_OFF_deviceCreate);
-    g_blk.context_from_bin = load_ptr(provs[0], Q4_QNN_IFACE_OFF_contextCreateFromBinary);
-    g_blk.context_free = load_ptr(provs[0], Q4_QNN_IFACE_OFF_contextFree);
-    g_blk.graph_retrieve = load_ptr(provs[0], Q4_QNN_IFACE_OFF_graphRetrieve);
-    g_blk.graph_execute = load_ptr(provs[0], Q4_QNN_IFACE_OFF_graphExecute);
-    if (!g_blk.backend_create || !g_blk.device_create || !g_blk.context_from_bin ||
-        !g_blk.context_free || !g_blk.graph_retrieve || !g_blk.graph_execute) { g_blk.state = -1; return -1; }
-    g_blk.lib_sys = dlopen(syslib, RTLD_NOW | RTLD_LOCAL);
-    if (!g_blk.lib_sys) { g_blk.state = -1; return -1; }
-    get_providers_fn get_sys = (get_providers_fn)dlsym(g_blk.lib_sys, "QnnSystemInterface_getProviders");
-    const void **sprovs = NULL; uint32_t nsprov = 0;
-    if (!get_sys || get_sys(&sprovs, &nsprov) != 0 || !sprovs || nsprov == 0 || !sprovs[0]) { g_blk.state = -1; return -1; }
-    g_blk.sys_ctx_create = load_ptr(sprovs[0], Q4_QNN_SYSIFACE_OFF_systemContextCreate);
-    g_blk.sys_binary_info = load_ptr(sprovs[0], Q4_QNN_SYSIFACE_OFF_systemContextGetBinaryInfo);
-    qnn_sys_ctx_create_fn sys_create = (qnn_sys_ctx_create_fn)g_blk.sys_ctx_create;
-    qnn_backend_create_fn backend_create = (qnn_backend_create_fn)g_blk.backend_create;
-    qnn_device_create_fn device_create = (qnn_device_create_fn)g_blk.device_create;
-    if (sys_create(&g_blk.sysctx) != 0 || backend_create(NULL, NULL, &g_blk.backend) != 0 ||
-        device_create(NULL, NULL, &g_blk.device) != 0) { g_blk.state = -1; return -1; }
-    g_blk.state = 1;
-    return 0;
+static void moe_ctx_free(MoeCtx *c) {
+    if (c->ctx) {
+        moe_ctx_free_fn cf = (moe_ctx_free_fn)g_ms.context_free;
+        cf(c->ctx, NULL);
+    }
+    if (c->wptr && g_ms.rpcmem_free) g_ms.rpcmem_free(c->wptr);
+    memset(c, 0, sizeof(*c));
 }
 
-static void blk_ctx_path(char *buf, size_t cap, uint64_t e) {
-    const char *dir = getenv("Q4_MOE_NPU_CTX_DIR");
-    if (!dir || !*dir) dir = "/data/local/tmp/qnn-expert/ctx/l11_blk11_b64_fix";
-    snprintf(buf, cap, "%s/real_blk11_e%llu_b64.htp.bin", dir, (unsigned long long)e);
-}
-
-int q4_accel_block_moe(uint64_t il, const float *x, uint64_t B,
-                       const uint16_t *ids, const float *gw, float *out) {
-    const char *be = getenv("Q4_MOE_NPU_BLOCK");
-    if (!be || !*be || (uint64_t)atoi(be) != il) return -1;
-    if (il != 11u) { fprintf(stderr, "moe_npu_block: only layer 11 is built\n"); return -1; }
-    if (blk_qnn_init() != 0) { fprintf(stderr, "moe_npu_block: QNN init failed; CPU fallback\n"); return -1; }
-    double t0 = accel_now_ns();
-    // Metadata/scales come from the first block context binary.
+static int moe_ctx_load(MoeCtx *c, uint64_t il) {
+    memset(c, 0, sizeof(*c));
     char path[640];
-    blk_ctx_path(path, sizeof path, 0);
+    const char *dir = getenv("Q4_MOE_NPU_CTX_DIR");
+    if (!dir || !*dir) dir = MOE40_CTX_DIR_DEFAULT;
+    snprintf(path, sizeof(path), "%s/blk%llu.htp.bin", dir, (unsigned long long)il);
     size_t bsz = 0;
     uint8_t *bin = accel_read_file(path, &bsz);
-    if (!bin) { fprintf(stderr, "moe_npu_block: cannot read %s\n", path); return -1; }
+    if (!bin) { fprintf(stderr, "moe_npu_stream: cannot read context %s\n", path); return -1; }
     const void *info = NULL; uint64_t info_size = 0;
-    qnn_sys_binary_info_fn sys_info = (qnn_sys_binary_info_fn)g_blk.sys_binary_info;
-    if (sys_info(g_blk.sysctx, bin, (uint64_t)bsz, &info, &info_size) != 0 || !info) {
-        fprintf(stderr, "moe_npu_block: getBinaryInfo failed\n"); free(bin); return -1;
+    qnn_sys_binary_info_fn sys_info = (qnn_sys_binary_info_fn)g_ms.sys_binary_info;
+    if (sys_info(g_ms.sysctx, bin, (uint64_t)bsz, &info, &info_size) != 0 || !info) {
+        fprintf(stderr, "moe_npu_stream: getBinaryInfo failed %s\n", path); goto fail;
     }
     uint32_t info_ver = rd_u32(info, Q4_QNN_BININFO_OFF_VERSION);
     size_t off_num_graphs, off_graphs;
@@ -945,151 +1045,633 @@ int q4_accel_block_moe(uint64_t il, const float *x, uint64_t B,
     uint32_t ngraphs = rd_u32(info, off_num_graphs);
     const uint8_t *ginfo = NULL;
     memcpy(&ginfo, (const uint8_t *)info + off_graphs, sizeof(ginfo));
-    if (ngraphs < 1u || !ginfo) { fprintf(stderr, "moe_npu_block: no graphs\n"); free(bin); return -1; }
+    if (ngraphs < 1u || !ginfo) { fprintf(stderr, "moe_npu_stream: no graphs %s\n", path); goto fail; }
     const char *graph_name = NULL;
     memcpy(&graph_name, ginfo + Q4_QNN_GRAPHINFO_V1_OFF_NAME, sizeof(graph_name));
-    if (!graph_name) { free(bin); return -1; }
-    snprintf(g_blk.graph_name, sizeof g_blk.graph_name, "%s", graph_name);
+    uint32_t num_in = rd_u32(ginfo, Q4_QNN_GRAPHINFO_V1_OFF_NUM_IN);
+    uint32_t num_out = rd_u32(ginfo, Q4_QNN_GRAPHINFO_V1_OFF_NUM_OUT);
     const uint8_t *in_meta = NULL; const uint8_t *out_meta = NULL;
     memcpy(&in_meta, ginfo + Q4_QNN_GRAPHINFO_V1_OFF_INPUTS, sizeof(in_meta));
     memcpy(&out_meta, ginfo + Q4_QNN_GRAPHINFO_V1_OFF_OUTPUTS, sizeof(out_meta));
-    if (!in_meta || !out_meta) { free(bin); return -1; }
-    memcpy(g_blk.in_t, in_meta, Q4_QNN_TENSOR_SIZE);
-    memcpy(g_blk.out_t, out_meta, Q4_QNN_TENSOR_SIZE);
-    g_blk.n_in = tensor_elems(g_blk.in_t);
-    g_blk.n_out = tensor_elems(g_blk.out_t);
-    if (g_blk.n_in != g_blk.n_out || g_blk.n_in % 2048u != 0u) { free(bin); return -1; }
-    g_blk.bg = g_blk.n_in / 2048u;
-    g_blk.in_scale = rd_f32(g_blk.in_t, Q4_QNN_TV2_OFF_QUANT_SCALE);
-    g_blk.in_off = rd_i32(g_blk.in_t, Q4_QNN_TV2_OFF_QUANT_OFFSET);
-    g_blk.out_scale = rd_f32(g_blk.out_t, Q4_QNN_TV2_OFF_QUANT_SCALE);
-    g_blk.out_off = rd_i32(g_blk.out_t, Q4_QNN_TV2_OFF_QUANT_OFFSET);
+    if (num_in < 1u || num_out < 1u || !in_meta || !out_meta || !graph_name) {
+        fprintf(stderr, "moe_npu_stream: bad graph metadata %s\n", path); goto fail;
+    }
+    char gname[256];
+    snprintf(gname, sizeof(gname), "%s", graph_name);
+    memcpy(c->in_t, in_meta, Q4_QNN_TENSOR_SIZE);
+    memcpy(c->out_t, out_meta, Q4_QNN_TENSOR_SIZE);
+    if (rd_u32(c->in_t, Q4_QNN_TENSOR_OFF_VERSION) != Q4_QNN_TENSOR_VERSION_2 ||
+        rd_u32(c->out_t, Q4_QNN_TENSOR_OFF_VERSION) != Q4_QNN_TENSOR_VERSION_2 ||
+        rd_u32(c->in_t, Q4_QNN_TV2_OFF_dataType) != Q4_QNN_DATATYPE_UFIXED_POINT_16 ||
+        rd_u32(c->out_t, Q4_QNN_TV2_OFF_dataType) != Q4_QNN_DATATYPE_UFIXED_POINT_16 ||
+        rd_u32(c->in_t, Q4_QNN_TV2_OFF_QUANT_ENC) != Q4_QNN_QUANT_ENCODING_SCALE_OFFSET ||
+        rd_u32(c->out_t, Q4_QNN_TV2_OFF_QUANT_ENC) != Q4_QNN_QUANT_ENCODING_SCALE_OFFSET) {
+        fprintf(stderr, "moe_npu_stream: unsupported tensor metadata %s\n", path); goto fail;
+    }
+    c->n_in = tensor_elems(c->in_t);
+    c->n_out = tensor_elems(c->out_t);
+    if (c->n_in != c->n_out || c->n_in == 0u || c->n_in % MOE_D != 0u) {
+        fprintf(stderr, "moe_npu_stream: bad shape n_in=%zu n_out=%zu %s\n", c->n_in, c->n_out, path); goto fail;
+    }
+    c->bg = c->n_in / MOE_D;
+    c->in_scale = rd_f32(c->in_t, Q4_QNN_TV2_OFF_QUANT_SCALE);
+    c->in_off = rd_i32(c->in_t, Q4_QNN_TV2_OFF_QUANT_OFFSET);
+    c->out_scale = rd_f32(c->out_t, Q4_QNN_TV2_OFF_QUANT_SCALE);
+    c->out_off = rd_i32(c->out_t, Q4_QNN_TV2_OFF_QUANT_OFFSET);
+    // Keep local copies of the dimensions arrays: the metadata pointers point
+    // into the context binary buffer, which is freed after context creation.
+    uint32_t *dip = NULL, *dop = NULL;
+    memcpy(&dip, (const uint8_t *)c->in_t + Q4_QNN_TV2_OFF_dimensions, sizeof(dip));
+    memcpy(&dop, (const uint8_t *)c->out_t + Q4_QNN_TV2_OFF_dimensions, sizeof(dop));
+    uint32_t rin = rd_u32(c->in_t, Q4_QNN_TV2_OFF_rank);
+    uint32_t rout = rd_u32(c->out_t, Q4_QNN_TV2_OFF_rank);
+    if (rin > 8u) rin = 8u;
+    if (rout > 8u) rout = 8u;
+    if (dip) memcpy(c->dims_in, dip, rin * sizeof(uint32_t));
+    if (dop) memcpy(c->dims_out, dop, rout * sizeof(uint32_t));
+    wr_ptr(c->in_t, Q4_QNN_TV2_OFF_dimensions, c->dims_in);
+    wr_ptr(c->out_t, Q4_QNN_TV2_OFF_dimensions, c->dims_out);
+
+    uint8_t cfg[16];
+    memset(cfg, 0, sizeof(cfg));
+    wr_u32(cfg, 0, MOE_QNN_CFG_DEFER_GRAPH);
+    wr_u32(cfg, 8, 1u);
+    const void *cfgs[2] = { cfg, NULL };
+    qnn_ctx_from_bin_fn ctx_from_bin = (qnn_ctx_from_bin_fn)g_ms.context_from_bin;
+    if (ctx_from_bin(g_ms.backend, g_ms.device, cfgs, bin, (uint64_t)bsz, &c->ctx, NULL) != 0 || !c->ctx) {
+        fprintf(stderr, "moe_npu_stream: contextCreateFromBinary failed %s\n", path); goto fail;
+    }
+    uint8_t cprop[16], wprop[16];
+    memset(cprop, 0, sizeof(cprop));
+    memset(wprop, 0, sizeof(wprop));
+    wr_u32(cprop, 0, MOE_QNN_PROP_OPTION_CUSTOM);
+    wr_ptr(cprop, 8, wprop);
+    wr_u32(wprop, 0, MOE_QNN_HTP_PROP_WEIGHTS);
+    void *cprops[2] = { cprop, NULL };
+    moe_ctx_props_fn getprop = (moe_ctx_props_fn)g_ms.context_get_property;
+    if (getprop(c->ctx, cprops) != 0) {
+        fprintf(stderr, "moe_npu_stream: contextGetProperty failed %s\n", path); goto fail;
+    }
+    c->wsize = rd_u64(wprop, 8);
+    if (c->wsize < 1048576u) {
+        fprintf(stderr, "moe_npu_stream: bad weights buffer size %llu %s\n",
+                (unsigned long long)c->wsize, path); goto fail;
+    }
+    c->wptr = g_ms.rpcmem_alloc(25, 1, (int)c->wsize);
+    int wfd = c->wptr ? g_ms.rpcmem_to_fd(c->wptr) : -1;
+    if (!c->wptr || wfd < 0) {
+        fprintf(stderr, "moe_npu_stream: rpcmem alloc failed size=%llu %s\n",
+                (unsigned long long)c->wsize, path); goto fail;
+    }
+    uint8_t md[48], hd[32];
+    memset(md, 0, sizeof(md));
+    memset(hd, 0, sizeof(hd));
+    wr_u32(hd, 0, MOE_QNN_HTP_MEM_WEIGHTS);
+    memcpy(hd + 8, &c->wsize, sizeof(c->wsize));
+    wr_u32(hd, 16, (uint32_t)wfd);
+    wr_u32(md, 28, MOE_QNN_MEM_TYPE_CUSTOM);
+    wr_ptr(md, 32, hd);
+    moe_mem_register_fn reg = (moe_mem_register_fn)g_ms.mem_register;
+    if (reg(c->ctx, md, 1u, &c->wm) != 0) {
+        fprintf(stderr, "moe_npu_stream: memRegister failed %s\n", path); goto fail;
+    }
+    moe_ctx_finalize_fn fin = (moe_ctx_finalize_fn)g_ms.context_finalize;
+    if (fin(c->ctx, NULL) != 0) {
+        fprintf(stderr, "moe_npu_stream: contextFinalize failed %s\n", path); goto fail;
+    }
+    qnn_graph_retrieve_fn graph_retrieve = (qnn_graph_retrieve_fn)g_ms.graph_retrieve;
+    if (graph_retrieve(c->ctx, gname, &c->graph) != 0 || !c->graph) {
+        fprintf(stderr, "moe_npu_stream: graphRetrieve failed %s graph=%s\n", path, gname); goto fail;
+    }
+    memset(c->wptr, 0, (size_t)c->wsize);
     free(bin);
-    const size_t bg = g_blk.bg;
-    g_blk.iq = (uint16_t *)calloc(g_blk.n_in, sizeof(uint16_t));
-    g_blk.oq = (uint16_t *)calloc(g_blk.n_out, sizeof(uint16_t));
-    uint16_t *qx = (uint16_t *)malloc((size_t)B * 2048u * sizeof(uint16_t));
-    uint16_t *etok = (uint16_t *)malloc((size_t)B * 8u * sizeof(uint16_t));
-    float *ew = (float *)malloc((size_t)B * 8u * sizeof(float));
-    float *acc = (float *)calloc((size_t)B * 2048u, sizeof(float));
-    if (!g_blk.iq || !g_blk.oq || !qx || !etok || !ew || !acc) {
-        fprintf(stderr, "moe_npu_block: alloc failed\n");
-        free(g_blk.iq); free(g_blk.oq); free(qx); free(etok); free(ew); free(acc); g_blk.iq = g_blk.oq = NULL; return -1;
-    }
-    // Pre-quantize all B input rows once with the shared block activation scale.
-    for (uint64_t t = 0; t < B; ++t) {
-        const float *xt = x + t * 2048u;
-        uint16_t *qt = qx + t * 2048u;
-        for (size_t i = 0; i < 2048u; ++i) {
-            double q = (double)xt[i] / (double)g_blk.in_scale - (double)g_blk.in_off;
-            long r = (long)(q >= 0.0 ? q + 0.5 : q - 0.5);
-            if (r < 0) r = 0; if (r > 65535) r = 65535;
-            qt[i] = (uint16_t)r;
-        }
-    }
-    uint64_t eoff[257]; memset(eoff, 0, sizeof eoff);
-    for (uint64_t i = 0; i < B * 8u; ++i) eoff[ids[i] + 1u]++;
-    for (uint64_t e = 0; e < 256u; ++e) eoff[e + 1u] += eoff[e];
-    uint64_t epos[256]; memset(epos, 0, sizeof epos);
-    for (uint64_t t = 0; t < B; ++t) {
-        for (uint64_t k = 0; k < 8u; ++k) {
-            uint64_t e = ids[t * 8u + k];
-            uint64_t idx = eoff[e] + epos[e]++;
-            etok[idx] = (uint16_t)t;
-            ew[idx] = gw[t * 8u + k];
-        }
-    }
-    // Preflight: every selected expert must have a context file.
-    uint64_t distinct = 0;
-    for (uint64_t e = 0; e < 256u; ++e) {
-        if (eoff[e + 1u] == eoff[e]) continue;
-        blk_ctx_path(path, sizeof path, e);
-        if (access(path, R_OK) != 0) {
-            fprintf(stderr, "moe_npu_block: missing %s; CPU fallback\n", path);
-            free(g_blk.iq); free(g_blk.oq); free(qx); free(etok); free(ew); free(acc); g_blk.iq = g_blk.oq = NULL;
-            return -1;
-        }
-        distinct++;
-    }
-    wr_u32(g_blk.in_t, Q4_QNN_TV2_OFF_type, Q4_QNN_TENSOR_TYPE_APP_WRITE);
-    wr_u32(g_blk.in_t, Q4_QNN_TV2_OFF_memType, Q4_QNN_TENSORMEMTYPE_RAW);
-    wr_ptr(g_blk.in_t, Q4_QNN_TV2_OFF_BUF_DATA, g_blk.iq);
-    wr_u32(g_blk.in_t, Q4_QNN_TV2_OFF_BUF_SIZE, (uint32_t)(g_blk.n_in * 2u));
-    wr_u32(g_blk.out_t, Q4_QNN_TV2_OFF_type, Q4_QNN_TENSOR_TYPE_APP_READ);
-    wr_u32(g_blk.out_t, Q4_QNN_TV2_OFF_memType, Q4_QNN_TENSORMEMTYPE_RAW);
-    wr_ptr(g_blk.out_t, Q4_QNN_TV2_OFF_BUF_DATA, g_blk.oq);
-    wr_u32(g_blk.out_t, Q4_QNN_TV2_OFF_BUF_SIZE, (uint32_t)(g_blk.n_out * 2u));
-    qnn_ctx_from_bin_fn ctx_from_bin = (qnn_ctx_from_bin_fn)g_blk.context_from_bin;
-    void (*ctx_free)(void *, void *) = (void (*)(void *, void *))g_blk.context_free;
-    qnn_graph_retrieve_fn graph_retrieve = (qnn_graph_retrieve_fn)g_blk.graph_retrieve;
-    qnn_graph_execute_fn graph_execute = (qnn_graph_execute_fn)g_blk.graph_execute;
-    double ctx_ms = 0.0, exec_ms = 0.0;
-    uint64_t passes = 0;
-    for (uint64_t e = 0; e < 256u; ++e) {
-        uint64_t cnt = eoff[e + 1u] - eoff[e];
-        if (!cnt) continue;
-        blk_ctx_path(path, sizeof path, e);
-        size_t n = 0;
-        uint8_t *cb = accel_read_file(path, &n);
-        if (!cb) { fprintf(stderr, "moe_npu_block: read fail %s\n", path); goto fail; }
-        double a0 = accel_now_ns();
-        void *ctx = NULL, *graph = NULL;
-        char gname[128];
-        snprintf(gname, sizeof gname, "real_blk11_e%llu_b64", (unsigned long long)e);
-        if (ctx_from_bin(g_blk.backend, g_blk.device, NULL, cb, (uint64_t)n, &ctx, NULL) != 0 || !ctx ||
-            graph_retrieve(ctx, gname, &graph) != 0 || !graph) {
-            fprintf(stderr, "moe_npu_block: context create failed e=%llu\n", (unsigned long long)e);
-            if (ctx) ctx_free(ctx, NULL);
-            free(cb); goto fail;
-        }
-        free(cb);
-        ctx_ms += (accel_now_ns() - a0) / 1e6;
-        const uint16_t *toks = etok + eoff[e];
-        const float *wg = ew + eoff[e];
-        uint64_t np = (cnt + bg - 1u) / bg;
-        for (uint64_t p = 0; p < np; ++p) {
-            memset(g_blk.iq, 0, g_blk.n_in * 2u);
-            uint64_t base = p * bg;
-            uint64_t lim = cnt - base; if (lim > bg) lim = bg;
-            for (uint64_t ss = 0; ss < lim; ++ss) {
-                uint64_t t = toks[base + ss];
-                memcpy(g_blk.iq + ss * 2048u, qx + t * 2048u, 2048u * sizeof(uint16_t));
-            }
-            double e0 = accel_now_ns();
-            uint64_t rc = graph_execute(graph, g_blk.in_t, 1u, g_blk.out_t, 1u, NULL, NULL);
-            double e1 = accel_now_ns();
-            if (rc != 0) {
-                fprintf(stderr, "moe_npu_block: graphExecute failed rc=0x%x e=%llu\n", (unsigned)rc, (unsigned long long)e);
-                ctx_free(ctx, NULL); goto fail;
-            }
-            exec_ms += (e1 - e0) / 1e6;
-            passes++;
-            for (uint64_t ss = 0; ss < lim; ++ss) {
-                uint64_t t = toks[base + ss];
-                float g = wg[base + ss];
-                float *ot = acc + t * 2048u;
-                const uint16_t *yq = g_blk.oq + ss * 2048u;
-                for (size_t i = 0; i < 2048u; ++i)
-                    ot[i] += g * (((float)yq[i] + (float)g_blk.out_off) * g_blk.out_scale);
-            }
-        }
-        ctx_free(ctx, NULL);
-    }
-    for (uint64_t i = 0; i < B * 2048u; ++i) out[i] += acc[i];
-    {
-        const char *vp = getenv("Q4_MOE_NPU_BLOCK_VERBOSE");
-        if (!vp || vp[0] != '0') {
-            double ms = (accel_now_ns() - t0) / 1e6;
-            fprintf(stderr, "moe_npu_block: layer=%llu B=%llu experts=%llu passes=%llu bg=%zu total_ms=%.1f ctx_ms=%.1f exec_ms=%.1f\n",
-                    (unsigned long long)il, (unsigned long long)B, (unsigned long long)distinct,
-                    (unsigned long long)passes, bg, ms, ctx_ms, exec_ms);
-        }
-    }
-    free(g_blk.iq); free(g_blk.oq); free(qx); free(etok); free(ew); free(acc);
-    g_blk.iq = g_blk.oq = NULL;
     return 0;
 fail:
-    free(g_blk.iq); free(g_blk.oq); free(qx); free(etok); free(ew); free(acc);
-    g_blk.iq = g_blk.oq = NULL;
+    free(bin);
+    moe_ctx_free(c);
     return -1;
+}
+
+typedef struct {
+    int eidx;       // selected-expert index (0..nexp-1)
+    int slot;       // weights buffer/context slot holding this expert
+    int is_first, is_last;
+    int ntok;
+    const uint16_t *toks;
+    const float *wg;
+} MoePass;
+
+typedef struct {
+    int fd;
+    uint64_t P;
+    uint64_t offs[256];
+    char dpath[640];
+    int eorder[256];
+    int all_order[256];
+    int route_idx[256];
+    int rslot[256];
+    int nall, half;
+    int nexp, npass;
+    MoePass *passes;
+    MoeCtx *ctx[2];
+    const uint16_t *qx;
+    uint16_t *iq;
+    uint16_t *oq[2];
+    float *acc;
+    uint64_t B;
+    size_t bg;
+    float out_scale;
+    int32_t out_off;
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    int copy_free[2];
+    int copy_ready[2]; // idx+1 when slot holds expert idx; -1 on read error
+    int acc_free[2];
+    int acc_ready[2];  // k+1 when oq[s] holds pass k
+    int stop, err;
+    double copy_ms, acc_ms, pread_ms, memcpy_ms;
+    double rd_t0[2], rd_t1[2];
+} MoeRun;
+
+typedef struct {
+    MoeRun *o;
+    int slot;
+} MoeCopyArg;
+
+// One copy worker per weights buffer/context. Each streams one contiguous
+// half of the dense file with pread (full sequential reads, including
+// non-routed payloads which are read and skipped) and copies each routed
+// expert into its weights buffer. Two workers give two storage reads in
+// parallel; the next read runs while the NPU executes the previous expert.
+static void *moe_copy_main(void *arg) {
+    MoeCopyArg *ca = (MoeCopyArg *)arg;
+    MoeRun *o = ca->o;
+    int s = ca->slot;
+    uint8_t *stage = (uint8_t *)malloc((size_t)o->P);
+    int fd = open(o->dpath, O_RDONLY);
+    if (!stage || fd < 0) {
+        free(stage);
+        if (fd >= 0) close(fd);
+        pthread_mutex_lock(&o->mu);
+        o->err = 1;
+        o->copy_ready[s] = -1;
+        o->stop = 1;
+        pthread_cond_broadcast(&o->cv);
+        pthread_mutex_unlock(&o->mu);
+        return NULL;
+    }
+#if defined(__linux__)
+    posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL);
+#endif
+    int start = (s == 0) ? 0 : o->half;
+    int end = (s == 0) ? o->half : o->nall;
+    o->rd_t0[s] = accel_now_ns();
+    for (int hi = start; hi < end; ++hi) {
+        int e = o->all_order[hi];
+        uint64_t off = o->offs[e];
+        if (off == ~(uint64_t)0) continue;
+        double a = accel_now_ns();
+        off_t pos = (off_t)(MOE_DENSE_HDR + off);
+        size_t done = 0;
+        while (done < (size_t)o->P) {
+            ssize_t got = pread(fd, stage + done, (size_t)o->P - done, pos + (off_t)done);
+            if (got <= 0) break;
+            done += (size_t)got;
+        }
+        double am = accel_now_ns();
+        if (done != (size_t)o->P) {
+            fprintf(stderr, "moe_npu_stream: dense read failed blk expert=%d off=%llu done=%zu P=%llu\n",
+                    e, (unsigned long long)off, done, (unsigned long long)o->P);
+            pthread_mutex_lock(&o->mu);
+            o->err = 1;
+            o->copy_ready[s] = -1;
+            o->stop = 1;
+            pthread_cond_broadcast(&o->cv);
+            pthread_mutex_unlock(&o->mu);
+            break;
+        }
+        int ri = o->route_idx[e];
+        if (ri < 0) {
+            pthread_mutex_lock(&o->mu);
+            o->pread_ms += (am - a) / 1e6;
+            pthread_mutex_unlock(&o->mu);
+            continue;
+        }
+        pthread_mutex_lock(&o->mu);
+        while (!o->copy_free[s] && !o->stop) pthread_cond_wait(&o->cv, &o->mu);
+        if (o->stop) { pthread_mutex_unlock(&o->mu); break; }
+        o->copy_free[s] = 0;
+        pthread_mutex_unlock(&o->mu);
+        double aw = accel_now_ns();
+        memcpy(o->ctx[s]->wptr, stage, (size_t)o->P);
+        double b = accel_now_ns();
+        pthread_mutex_lock(&o->mu);
+        o->pread_ms += (am - a) / 1e6;
+        o->memcpy_ms += (b - aw) / 1e6;
+        o->copy_ms += (b - a) / 1e6;
+        o->copy_ready[s] = ri + 1;
+        pthread_cond_broadcast(&o->cv);
+        pthread_mutex_unlock(&o->mu);
+    }
+    o->rd_t1[s] = accel_now_ns();
+    close(fd);
+    free(stage);
+    return NULL;
+}
+
+static void *moe_acc_main(void *arg) {
+    MoeRun *o = (MoeRun *)arg;
+    for (int k = 0; k < o->npass; ++k) {
+        int s = k & 1;
+        pthread_mutex_lock(&o->mu);
+        while (o->acc_ready[s] != k + 1 && !o->stop && !o->err)
+            pthread_cond_wait(&o->cv, &o->mu);
+        if (o->stop || o->err || o->acc_ready[s] != k + 1) {
+            pthread_mutex_unlock(&o->mu);
+            break;
+        }
+        pthread_mutex_unlock(&o->mu);
+        double a = accel_now_ns();
+        const MoePass *p = &o->passes[k];
+        const uint16_t *yq = o->oq[s];
+        for (int ss = 0; ss < p->ntok; ++ss) {
+            uint64_t t = p->toks[ss];
+            float g = p->wg[ss];
+            float *ot = o->acc + t * MOE_D;
+            const uint16_t *yr = yq + (size_t)ss * MOE_D;
+            for (size_t i = 0; i < MOE_D; ++i)
+                ot[i] += g * (((float)yr[i] + (float)o->out_off) * o->out_scale);
+        }
+        double b = accel_now_ns();
+        pthread_mutex_lock(&o->mu);
+        o->acc_ms += (b - a) / 1e6;
+        o->acc_ready[s] = 0;
+        o->acc_free[s] = 1;
+        pthread_cond_broadcast(&o->cv);
+        pthread_mutex_unlock(&o->mu);
+    }
+    return NULL;
+}
+
+static int moe_stream_block(uint64_t il, const float *x, uint64_t B,
+                            const uint16_t *ids, const float *gw, float *out) {
+    double t0 = accel_now_ns();
+    char path[640];
+    const char *ddir = getenv("Q4_MOE_NPU_DATA_DIR");
+    if (!ddir || !*ddir) ddir = MOE40_DATA_DIR_DEFAULT;
+    snprintf(path, sizeof(path), "%s/l11_blk%llu_dense.bin", ddir, (unsigned long long)il);
+    int fd = open(path, O_RDONLY);
+    if (fd < 0) { fprintf(stderr, "moe_npu_stream: cannot open %s\n", path); return -1; }
+    uint8_t hdr[MOE_DENSE_HDR];
+    if (pread(fd, hdr, sizeof(hdr), 0) != (ssize_t)sizeof(hdr) || memcmp(hdr, "DENSE1", 6) != 0) {
+        fprintf(stderr, "moe_npu_stream: not a DENSE1 file %s\n", path);
+        close(fd);
+        return -1;
+    }
+    uint64_t P = 0;
+    memcpy(&P, hdr + MOE_DENSE_P_OFF, sizeof(P));
+    uint64_t offs[256];
+    memcpy(offs, hdr + MOE_DENSE_OFFS_OFF, sizeof(offs));
+    off_t fsize = lseek(fd, 0, SEEK_END);
+    if (P == 0 || fsize < (off_t)MOE_DENSE_HDR || (uint64_t)fsize < (uint64_t)MOE_DENSE_HDR + P) {
+        fprintf(stderr, "moe_npu_stream: bad dense header P=%llu size=%lld %s\n",
+                (unsigned long long)P, (long long)fsize, path);
+        close(fd);
+        return -1;
+    }
+
+    uint64_t eoff[257];
+    memset(eoff, 0, sizeof(eoff));
+    for (uint64_t i = 0; i < B * MOE_TOPK; ++i) eoff[ids[i] + 1u]++;
+    for (uint64_t e = 0; e < 256u; ++e) eoff[e + 1u] += eoff[e];
+    int eorder[256];
+    int nexp = 0;
+    for (uint64_t e = 0; e < 256u; ++e) {
+        if (eoff[e + 1u] == eoff[e]) continue;
+        if (offs[e] == ~(uint64_t)0 || offs[e] > (uint64_t)fsize ||
+            P > (uint64_t)fsize - MOE_DENSE_HDR - offs[e]) {
+            fprintf(stderr, "moe_npu_stream: blk=%llu routed expert=%llu missing from dense file; CPU fallback\n",
+                    (unsigned long long)il, (unsigned long long)e);
+            close(fd);
+            return -1;
+        }
+        eorder[nexp++] = (int)e;
+    }
+    // Sort all payloads present in the dense file by offset, split into two
+    // contiguous halves (one per copy worker), and build the routed execution
+    // order by interleaving the routed experts of the two halves. Workers
+    // stream their halves forward; the main thread consumes them in turn.
+    int all_order[256];
+    int nall = 0;
+    for (uint64_t e = 0; e < 256u; ++e) {
+        if (offs[e] != ~(uint64_t)0 && offs[e] <= (uint64_t)fsize &&
+            P <= (uint64_t)fsize - MOE_DENSE_HDR - offs[e])
+            all_order[nall++] = (int)e;
+    }
+    for (int i = 1; i < nall; ++i) {
+        int v = all_order[i];
+        uint64_t vo = offs[v];
+        int j = i - 1;
+        while (j >= 0 && offs[all_order[j]] > vo) { all_order[j + 1] = all_order[j]; j--; }
+        all_order[j + 1] = v;
+    }
+    int half = nall / 2;
+    if (half < 1) half = 1;
+    int allpos[256];
+    for (int i = 0; i < 256; ++i) allpos[i] = -1;
+    for (int i = 0; i < nall; ++i) allpos[all_order[i]] = i;
+    int r0[256], r1[256], n0 = 0, n1 = 0;
+    for (int i = 0; i < nall; ++i) {
+        int e = all_order[i];
+        if (eoff[(uint64_t)e + 1u] == eoff[(uint64_t)e]) continue;
+        if (i < half) r0[n0++] = e; else r1[n1++] = e;
+    }
+    {
+        int m = 0;
+        int nmax = n0 > n1 ? n0 : n1;
+        for (int i = 0; i < nmax; ++i) {
+            if (i < n0) eorder[m++] = r0[i];
+            if (i < n1) eorder[m++] = r1[i];
+        }
+    }
+    int route_idx[256];
+    int rslot[256];
+    for (int i = 0; i < 256; ++i) route_idx[i] = -1;
+    for (int i = 0; i < nexp; ++i) {
+        route_idx[eorder[i]] = i;
+        rslot[i] = (allpos[eorder[i]] >= 0 && allpos[eorder[i]] < half) ? 0 : 1;
+    }
+    if (nexp == 0) {
+        fprintf(stderr, "moe_npu_stream: blk=%llu no routed experts; CPU fallback\n", (unsigned long long)il);
+        close(fd);
+        return -1;
+    }
+
+    double s0 = accel_now_ns();
+    MoeCtx ctx[2];
+    memset(ctx, 0, sizeof(ctx));
+    if (moe_ctx_load(&ctx[0], il) != 0 || moe_ctx_load(&ctx[1], il) != 0) {
+        fprintf(stderr, "moe_npu_stream: blk=%llu context init failed; CPU fallback\n", (unsigned long long)il);
+        moe_ctx_free(&ctx[0]);
+        moe_ctx_free(&ctx[1]);
+        close(fd);
+        return -1;
+    }
+    double setup_ms = (accel_now_ns() - s0) / 1e6;
+    size_t bg = ctx[0].bg;
+    if (ctx[1].bg != bg || ctx[0].n_in != ctx[1].n_in ||
+        ctx[0].wsize < P || ctx[1].wsize < P) {
+        fprintf(stderr, "moe_npu_stream: blk=%llu context shape/buffer mismatch; CPU fallback\n",
+                (unsigned long long)il);
+        moe_ctx_free(&ctx[0]);
+        moe_ctx_free(&ctx[1]);
+        close(fd);
+        return -1;
+    }
+
+    uint16_t *etok = (uint16_t *)malloc((size_t)(B * MOE_TOPK) * sizeof(uint16_t));
+    float *ew = (float *)malloc((size_t)(B * MOE_TOPK) * sizeof(float));
+    uint16_t *qx = (uint16_t *)malloc((size_t)B * MOE_D * sizeof(uint16_t));
+    uint16_t *iq = (uint16_t *)malloc(bg * MOE_D * sizeof(uint16_t));
+    uint16_t *oq[2] = { (uint16_t *)malloc(bg * MOE_D * sizeof(uint16_t)),
+                        (uint16_t *)malloc(bg * MOE_D * sizeof(uint16_t)) };
+    float *acc = (float *)calloc((size_t)B * MOE_D, sizeof(float));
+    MoePass *passes = NULL;
+    if (!etok || !ew || !qx || !iq || !oq[0] || !oq[1] || !acc) {
+        fprintf(stderr, "moe_npu_stream: alloc failed blk=%llu\n", (unsigned long long)il);
+        goto fail_early;
+    }
+    {
+        uint64_t epos[256];
+        memset(epos, 0, sizeof(epos));
+        for (uint64_t t = 0; t < B; ++t) {
+            for (uint64_t k = 0; k < MOE_TOPK; ++k) {
+                uint64_t e = ids[t * MOE_TOPK + k];
+                uint64_t idx = eoff[e] + epos[e]++;
+                etok[idx] = (uint16_t)t;
+                ew[idx] = gw[t * MOE_TOPK + k];
+            }
+        }
+    }
+    {
+        float in_scale = ctx[0].in_scale;
+        int32_t in_off = ctx[0].in_off;
+        for (uint64_t t = 0; t < B; ++t) {
+            const float *xt = x + t * MOE_D;
+            uint16_t *qt = qx + t * MOE_D;
+            for (size_t i = 0; i < MOE_D; ++i) {
+                double q = (double)xt[i] / (double)in_scale - (double)in_off;
+                long r = (long)(q >= 0.0 ? q + 0.5 : q - 0.5);
+                if (r < 0) r = 0;
+                if (r > 65535) r = 65535;
+                qt[i] = (uint16_t)r;
+            }
+        }
+    }
+    size_t cap = 0;
+    for (int idx = 0; idx < nexp; ++idx) {
+        uint64_t e = (uint64_t)eorder[idx];
+        uint64_t cnt = eoff[e + 1u] - eoff[e];
+        cap += (size_t)((cnt + bg - 1u) / bg);
+    }
+    passes = (MoePass *)calloc(cap ? cap : 1, sizeof(MoePass));
+    if (!passes) {
+        fprintf(stderr, "moe_npu_stream: alloc passes failed blk=%llu\n", (unsigned long long)il);
+        goto fail_early;
+    }
+    int npass = 0;
+    for (int idx = 0; idx < nexp; ++idx) {
+        uint64_t e = (uint64_t)eorder[idx];
+        uint64_t cnt = eoff[e + 1u] - eoff[e];
+        uint64_t np = (cnt + bg - 1u) / bg;
+        for (uint64_t p = 0; p < np; ++p) {
+            MoePass *ps = &passes[npass++];
+            ps->eidx = idx;
+            ps->slot = (allpos[(int)e] >= 0 && allpos[(int)e] < half) ? 0 : 1;
+            ps->is_first = (p == 0);
+            ps->is_last = (p + 1 == np);
+            uint64_t left = cnt - p * bg;
+            ps->ntok = (int)(left < bg ? left : bg);
+            ps->toks = etok + eoff[e] + p * bg;
+            ps->wg = ew + eoff[e] + p * bg;
+        }
+    }
+
+    MoeRun o;
+    memset(&o, 0, sizeof(o));
+    o.fd = fd;
+    o.P = P;
+    snprintf(o.dpath, sizeof(o.dpath), "%s", path);
+    memcpy(o.offs, offs, sizeof(offs));
+    memcpy(o.eorder, eorder, sizeof(eorder));
+    memcpy(o.all_order, all_order, sizeof(all_order));
+    memcpy(o.route_idx, route_idx, sizeof(route_idx));
+    memcpy(o.rslot, rslot, sizeof(rslot));
+    o.nall = nall;
+    o.half = half;
+    o.nexp = nexp;
+    o.npass = npass;
+    o.passes = passes;
+    o.ctx[0] = &ctx[0];
+    o.ctx[1] = &ctx[1];
+    o.qx = qx;
+    o.iq = iq;
+    o.oq[0] = oq[0];
+    o.oq[1] = oq[1];
+    o.acc = acc;
+    o.B = B;
+    o.bg = bg;
+    o.out_scale = ctx[0].out_scale;
+    o.out_off = ctx[0].out_off;
+    pthread_mutex_init(&o.mu, NULL);
+    pthread_cond_init(&o.cv, NULL);
+    o.copy_free[0] = o.copy_free[1] = 1;
+    o.acc_free[0] = o.acc_free[1] = 1;
+
+    posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL);
+    pthread_t tc[2], ta;
+    MoeCopyArg ca[2];
+    ca[0].o = &o; ca[0].slot = 0;
+    ca[1].o = &o; ca[1].slot = 1;
+    int tc_ok[2] = { 0, 0 };
+    tc_ok[0] = (pthread_create(&tc[0], NULL, moe_copy_main, &ca[0]) == 0);
+    tc_ok[1] = tc_ok[0] && (pthread_create(&tc[1], NULL, moe_copy_main, &ca[1]) == 0);
+    int ta_ok = tc_ok[1] && (pthread_create(&ta, NULL, moe_acc_main, &o) == 0);
+    double wait_copy_ms = 0.0, wait_acc_ms = 0.0, exec_ms = 0.0, prep_ms = 0.0;
+    uint64_t calls = 0;
+    if (!ta_ok) {
+        fprintf(stderr, "moe_npu_stream: worker thread create failed blk=%llu\n", (unsigned long long)il);
+        pthread_mutex_lock(&o.mu);
+        o.err = 1;
+        o.stop = 1;
+        pthread_cond_broadcast(&o.cv);
+        pthread_mutex_unlock(&o.mu);
+    } else {
+        qnn_graph_execute_fn graph_execute = (qnn_graph_execute_fn)g_ms.graph_execute;
+        for (int k = 0; k < npass; ++k) {
+            const MoePass *ps = &passes[k];
+            int es = ps->slot;
+            int s = k & 1;
+            pthread_mutex_lock(&o.mu);
+            if (ps->is_first) {
+                double w0 = accel_now_ns();
+                while (o.copy_ready[es] != ps->eidx + 1 && !o.err && !o.stop)
+                    pthread_cond_wait(&o.cv, &o.mu);
+                wait_copy_ms += (accel_now_ns() - w0) / 1e6;
+                if (o.copy_ready[es] != ps->eidx + 1) o.err = 1;
+            }
+            if (!o.err) {
+                double w0 = accel_now_ns();
+                while (!o.acc_free[s] && !o.err && !o.stop)
+                    pthread_cond_wait(&o.cv, &o.mu);
+                wait_acc_ms += (accel_now_ns() - w0) / 1e6;
+                if (o.acc_free[s]) o.acc_free[s] = 0;
+                else o.err = 1;
+            }
+            if (o.err) {
+                o.stop = 1;
+                pthread_cond_broadcast(&o.cv);
+                pthread_mutex_unlock(&o.mu);
+                break;
+            }
+            pthread_mutex_unlock(&o.mu);
+
+            double p0 = accel_now_ns();
+            memset(iq, 0, bg * MOE_D * sizeof(uint16_t));
+            for (int ss = 0; ss < ps->ntok; ++ss) {
+                uint64_t t = ps->toks[ss];
+                memcpy(iq + (size_t)ss * MOE_D, qx + t * MOE_D, MOE_D * sizeof(uint16_t));
+            }
+            prep_ms += (accel_now_ns() - p0) / 1e6;
+
+            MoeCtx *c = &ctx[es];
+            wr_u32(c->in_t, Q4_QNN_TV2_OFF_type, Q4_QNN_TENSOR_TYPE_APP_WRITE);
+            wr_u32(c->in_t, Q4_QNN_TV2_OFF_memType, Q4_QNN_TENSORMEMTYPE_RAW);
+            wr_ptr(c->in_t, Q4_QNN_TV2_OFF_BUF_DATA, iq);
+            wr_u32(c->in_t, Q4_QNN_TV2_OFF_BUF_SIZE, (uint32_t)(bg * MOE_D * 2u));
+            wr_u32(c->out_t, Q4_QNN_TV2_OFF_type, Q4_QNN_TENSOR_TYPE_APP_READ);
+            wr_u32(c->out_t, Q4_QNN_TV2_OFF_memType, Q4_QNN_TENSORMEMTYPE_RAW);
+            wr_ptr(c->out_t, Q4_QNN_TV2_OFF_BUF_DATA, oq[s]);
+            wr_u32(c->out_t, Q4_QNN_TV2_OFF_BUF_SIZE, (uint32_t)(bg * MOE_D * 2u));
+            double e0 = accel_now_ns();
+            uint64_t rc = graph_execute(c->graph, c->in_t, 1u, c->out_t, 1u, NULL, NULL);
+            double e1 = accel_now_ns();
+            if (rc != 0) {
+                fprintf(stderr, "moe_npu_stream: graphExecute failed rc=0x%x blk=%llu pass=%d\n",
+                        (unsigned)rc, (unsigned long long)il, k);
+                pthread_mutex_lock(&o.mu);
+                o.err = 1;
+                o.stop = 1;
+                pthread_cond_broadcast(&o.cv);
+                pthread_mutex_unlock(&o.mu);
+                break;
+            }
+            exec_ms += (e1 - e0) / 1e6;
+            calls++;
+            pthread_mutex_lock(&o.mu);
+            o.acc_ready[s] = k + 1;
+            if (ps->is_last) {
+                o.copy_free[es] = 1;
+                o.copy_ready[es] = 0;
+            }
+            pthread_cond_broadcast(&o.cv);
+            pthread_mutex_unlock(&o.mu);
+        }
+    }
+    pthread_mutex_lock(&o.mu);
+    o.stop = 1;
+    pthread_cond_broadcast(&o.cv);
+    pthread_mutex_unlock(&o.mu);
+    if (ta_ok) pthread_join(ta, NULL);
+    if (tc_ok[1]) pthread_join(tc[1], NULL);
+    if (tc_ok[0]) pthread_join(tc[0], NULL);
+    pthread_mutex_destroy(&o.mu);
+    pthread_cond_destroy(&o.cv);
+    if (o.err) {
+        fprintf(stderr, "moe_npu_stream: blk=%llu failed; CPU fallback\n", (unsigned long long)il);
+        posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+        goto fail_early;
+    }
+    for (uint64_t i = 0; i < B * MOE_D; ++i) out[i] += acc[i];
+    if (g_ms.verbose) {
+        double total_ms = (accel_now_ns() - t0) / 1e6;
+        double span_ms = (o.rd_t1[0] > o.rd_t0[0] && o.rd_t1[1] > o.rd_t0[1]) ?
+            ((o.rd_t1[0] > o.rd_t1[1] ? o.rd_t1[0] : o.rd_t1[1]) -
+             (o.rd_t0[0] < o.rd_t0[1] ? o.rd_t0[0] : o.rd_t0[1])) / 1e6 : 0.0;
+        double d0_ms = (o.rd_t1[0] - o.rd_t0[0]) / 1e6;
+        double d1_ms = (o.rd_t1[1] - o.rd_t0[1]) / 1e6;
+        fprintf(stderr, "moe_npu_stream: blk=%llu B=%llu experts=%d passes=%d bg=%zu total_ms=%.1f setup_ms=%.1f wait_copy_ms=%.1f wait_acc_ms=%.1f exec_ms=%.1f copy_ms=%.1f pread_ms=%.1f memcpy_ms=%.1f rd_span_ms=%.1f d0_ms=%.1f d1_ms=%.1f prep_ms=%.1f acc_ms=%.1f calls=%llu rss_kb=%llu\n",
+                (unsigned long long)il, (unsigned long long)B, nexp, npass, bg,
+                total_ms, setup_ms, wait_copy_ms, wait_acc_ms, exec_ms,
+                o.copy_ms, o.pread_ms, o.memcpy_ms, span_ms, d0_ms, d1_ms, prep_ms, o.acc_ms,
+                (unsigned long long)calls, (unsigned long long)accel_rss_kb());
+        fflush(stderr);
+    }
+    posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
+    free(passes);
+    free(acc); free(oq[0]); free(oq[1]); free(iq); free(qx); free(ew); free(etok);
+    moe_ctx_free(&ctx[0]);
+    moe_ctx_free(&ctx[1]);
+    close(fd);
+    return 0;
+
+fail_early:
+    free(passes);
+    free(acc); free(oq[0]); free(oq[1]); free(iq); free(qx); free(ew); free(etok);
+    moe_ctx_free(&ctx[0]);
+    moe_ctx_free(&ctx[1]);
+    close(fd);
+    return -1;
+}
+
+int q4_accel_moe_stream(uint64_t il, const float *x, uint64_t B,
+                        const uint16_t *ids, const float *gw, float *out) {
+    if (!moe_stream_enabled()) return -1;
+    if (il >= 40u || !x || !ids || !gw || !out) return -1;
+    if (B == 0u || B > 65535u) return -1;
+    if (g_ms.state == 0) {
+        if (moe_stream_init() != 0) return -1;
+    }
+    if (g_ms.state != 1) return -1;
+    return moe_stream_block(il, x, B, ids, gw, out);
 }
