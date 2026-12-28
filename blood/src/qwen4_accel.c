@@ -1207,11 +1207,8 @@ static void *moe_copy_main(void *arg) {
     MoeCopyArg *ca = (MoeCopyArg *)arg;
     MoeRun *o = ca->o;
     int s = ca->slot;
-    uint8_t *scratch = (uint8_t *)malloc((size_t)o->P);
     int fd = open(o->dpath, O_RDONLY);
-    if (!scratch || fd < 0) {
-        free(scratch);
-        if (fd >= 0) close(fd);
+    if (fd < 0) {
         pthread_mutex_lock(&o->mu);
         o->err = 1;
         o->stop = 1;
@@ -1222,26 +1219,20 @@ static void *moe_copy_main(void *arg) {
 #if defined(__linux__)
     posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL);
 #endif
-    int start = (s == 0) ? 0 : o->half;
-    int end = (s == 0) ? o->half : o->nall;
     double pread_ns = 0.0;
     o->rd_t0[s] = accel_now_ns();
-    for (int hi = start; hi < end; ++hi) {
-        int e = o->all_order[hi];
+    for (int ri = 0; ri < o->nexp; ++ri) {
+        if (o->rslot[ri] != s) continue;
+        int e = o->eorder[ri];
         uint64_t off = o->offs[e];
         if (off == ~(uint64_t)0) continue;
-        int ri = o->route_idx[e];
-        int qt = 0;
-        uint8_t *dst = scratch;
-        if (ri >= 0) {
-            pthread_mutex_lock(&o->mu);
-            while (o->qcount[s] >= MOE_QDEPTH && !o->stop && !o->err)
-                pthread_cond_wait(&o->cv, &o->mu);
-            if (o->stop || o->err) { pthread_mutex_unlock(&o->mu); break; }
-            qt = o->qtail[s];
-            pthread_mutex_unlock(&o->mu);
-            dst = o->qbuf[s] + (size_t)qt * (size_t)o->P;
-        }
+        pthread_mutex_lock(&o->mu);
+        while (o->qcount[s] >= MOE_QDEPTH && !o->stop && !o->err)
+            pthread_cond_wait(&o->cv, &o->mu);
+        if (o->stop || o->err) { pthread_mutex_unlock(&o->mu); break; }
+        int qt = o->qtail[s];
+        pthread_mutex_unlock(&o->mu);
+        uint8_t *dst = o->qbuf[s] + (size_t)qt * (size_t)o->P;
         double a = accel_now_ns();
         off_t pos = (off_t)(MOE_DENSE_HDR + off);
         size_t done = 0;
@@ -1261,14 +1252,12 @@ static void *moe_copy_main(void *arg) {
             pthread_mutex_unlock(&o->mu);
             break;
         }
-        if (ri >= 0) {
-            pthread_mutex_lock(&o->mu);
-            o->qri[s][qt] = (uint64_t)ri;
-            o->qtail[s] = (qt + 1) % MOE_QDEPTH;
-            o->qcount[s]++;
-            pthread_cond_broadcast(&o->cv);
-            pthread_mutex_unlock(&o->mu);
-        }
+        pthread_mutex_lock(&o->mu);
+        o->qri[s][qt] = (uint64_t)ri;
+        o->qtail[s] = (qt + 1) % MOE_QDEPTH;
+        o->qcount[s]++;
+        pthread_cond_broadcast(&o->cv);
+        pthread_mutex_unlock(&o->mu);
     }
     pthread_mutex_lock(&o->mu);
     o->pread_ms += pread_ns / 1e6;
@@ -1277,7 +1266,6 @@ static void *moe_copy_main(void *arg) {
     pthread_mutex_unlock(&o->mu);
     o->rd_t1[s] = accel_now_ns();
     close(fd);
-    free(scratch);
     return NULL;
 }
 
