@@ -151,6 +151,27 @@ with delta -1.679 on sum_nll, well inside a small-delta bound. Block log:
 `moe_npu_block: layer=11 B=1024 experts=192 passes=259 bg=64 total_ms=22774.5
 ctx_ms=12161.5 exec_ms=828.5`.
 
+## 4. All-40 block engine stream result (stopped)
+
+The driven W8 NPU MoE stream in the Blood engine was tested on a real 1,024-token
+prefill. All 40 blocks ran on the NPU with 0 CPU fallbacks and the same gate value
+`sum_nll=2268.8285648357373` (CPU off value 2276.7647116676585). The 40-block MoE
+section took **27.24 s** at B=1024 (average 681 ms per block) in the best of
+three read-path attempts, at about **1.3 GB/s** read bandwidth, against
+**21.8 s** on the CPU with 4 threads. The NPU MoE stream is not faster than the
+CPU at 4 threads.
+
+Best attempt commits: `cd1f72d` (mmap dense file, 43.1 s), `653fff4` (16-entry
+read queue, 32.4 s), `0e5c5c9` (routed payloads only with 16-entry queue,
+27.2 s, read span average 545 ms). Read bandwidth inside the engine is about
+half the standalone two-thread read speed of 2.5-2.8 GB/s. Context setup plus
+the copy into the QNN weights buffer cost about 150-200 ms per block.
+
+`Q4_MOE_NPU` stays off by default. A next attempt would need a way to feed
+payloads at 2.5 GB/s or more inside the engine, or fewer and larger payload
+reads per block (for example a persistent preloaded payload cache or a direct
+path into the QNN weights buffer).
+
 ## Verdict
 
 Measured: one real IQ1_S expert gate+up packed W4 executes at 36.1 / 143.3 /
