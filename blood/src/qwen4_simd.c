@@ -251,12 +251,13 @@ void q4_parallel_rows_force_dyn(void (*fn)(void *, uint64_t), void *ctx, uint64_
 }
 
 // Q4_PREFILL_DYN: dynamic 2-row work stealing for the batched prefill kernels
-// so fast cores take more rows than slow ones (default off).
+// so fast cores take more rows than slow ones (default on; =0 restores the
+// old static split).
 static int q4_prefill_dyn_enabled(void) {
     static int mode = -1;
     if (mode < 0) {
         const char *e = getenv("Q4_PREFILL_DYN");
-        mode = (e && e[0] == '1') ? 1 : 0;
+        mode = (e && e[0] == '0') ? 0 : 1;
     }
     return mode;
 }
