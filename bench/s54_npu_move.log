@@ -1,0 +1,2 @@
+[move] ctx=ctx/qkv_b32_a16.htp.bin bytes=38703104 reps=30 weights_buf_bytes=39845888 reps_total_MB=1195.377 defer_create_ms_total=9.814 finalize_ms_total=1691.534 finalize_ms_med=56.384 finalize_MBps=706.682 finalize_GBps=0.707
+[move] ctx=ctx/ffn_b32_a8.htp.bin bytes=4218880 reps=40 weights_buf_bytes=4194304 reps_total_MB=167.772 defer_create_ms_total=14.158 finalize_ms_total=1379.086 finalize_ms_med=34.477 finalize_MBps=121.655 finalize_GBps=0.122

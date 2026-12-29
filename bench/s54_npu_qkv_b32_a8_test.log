@@ -1,0 +1,2 @@
+[ctx] ctx/qkv_b32_a8.htp.bin bytes=32444416 graph=qkv_b32_a8 in_elems=65536 out_elems=393216
+[exec] B=32 layers=30 iters=11 ctx_init_ms=48.221 first_cold_ms=15.104 call_ms min=7.791 med=7.892 mean=8.150 max=9.876 layer_gmac_s=102.038 layers_total_ms=236.766 layers_gmac_s=102.038 out_scale=0.0623886883 out_off=-130

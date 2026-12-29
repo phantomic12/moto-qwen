@@ -1,0 +1,8 @@
+[ctx] ctx/qkv_b1024_a16.htp.bin bytes=44216320 graph=qkv_b1024_a16 in_elems=2097152 out_elems=12582912
+[exec] B=1024 layers=30 iters=5 ctx_init_ms=154.144 first_cold_ms=105.618 call_ms min=81.158 med=81.928 mean=84.028 max=91.465 layer_gmac_s=314.541 layers_total_ms=2457.850 layers_gmac_s=314.541 out_scale=0.000278173102 out_off=-32097
+[ctx] ctx/ffn_b8_a8.htp.bin bytes=4104192 graph=ffn_b8_a8 in_elems=16384 out_elems=16384
+[exec] B=8 layers=40 iters=21 ctx_init_ms=30.530 first_cold_ms=8.460 call_ms min=1.480 med=1.657 mean=1.790 max=2.402 layer_gmac_s=15.192 layers_total_ms=66.260 layers_gmac_s=15.192 out_scale=0.0518155806 out_off=-140
+[ctx] ctx/ffn_b8_a16.htp.bin bytes=5005312 graph=ffn_b8_a16 in_elems=16384 out_elems=16384
+[exec] B=8 layers=40 iters=21 ctx_init_ms=38.726 first_cold_ms=3.834 call_ms min=1.574 med=1.763 mean=1.926 max=2.832 layer_gmac_s=14.273 layers_total_ms=70.527 layers_gmac_s=14.273 out_scale=0.000201617047 out_off=-35940
+[ctx] ctx/ffn_b32_a8.htp.bin bytes=4218880 graph=ffn_b32_a8 in_elems=65536 out_elems=65536
+[exec] B=32 layers=40 iters=11 ctx_init_ms=36.628 first_cold_ms=8.971 call_ms min=1.729 med=1.768 mean=1.800 max=2.028 layer_gmac_s=56.947 layers_total_ms=70.706 layers_gmac_s=56.947 out_scale=0.0539055355 out_off=-134

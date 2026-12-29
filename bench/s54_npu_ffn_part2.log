@@ -1,0 +1,6 @@
+[ctx] ctx/ffn_b32_a16.htp.bin bytes=5005312 graph=ffn_b32_a16 in_elems=65536 out_elems=65536
+[exec] B=32 layers=40 iters=11 ctx_init_ms=30.819 first_cold_ms=4.189 call_ms min=1.649 med=1.784 mean=1.830 max=2.228 layer_gmac_s=56.438 layers_total_ms=71.344 layers_gmac_s=56.438 out_scale=0.000209749167 out_off=-34546
+[ctx] ctx/ffn_b256_a8.htp.bin bytes=4313088 graph=ffn_b256_a8 in_elems=524288 out_elems=524288
+[exec] B=256 layers=40 iters=11 ctx_init_ms=24.946 first_cold_ms=10.597 call_ms min=3.178 med=3.837 mean=3.693 max=4.205 layer_gmac_s=209.860 layers_total_ms=153.494 layers_gmac_s=209.860 out_scale=0.0585807003 out_off=-131
+[ctx] ctx/ffn_b256_a16.htp.bin bytes=5120000 graph=ffn_b256_a16 in_elems=524288 out_elems=524288
+[exec] B=256 layers=40 iters=11 ctx_init_ms=33.950 first_cold_ms=7.495 call_ms min=4.787 med=4.841 mean=4.889 max=5.149 layer_gmac_s=166.361 layers_total_ms=193.629 layers_gmac_s=166.361 out_scale=0.000227940473 out_off=-33619

@@ -1,0 +1,30 @@
+=== build qkv_b8_a8 04:13:12
+built qkv_b8_a8: ctx=32428032 bytes
+=== build qkv_b8_a16 04:13:17
+built qkv_b8_a16: ctx=38719488 bytes
+skip qkv_b32_a8
+skip qkv_b32_a16
+skip qkv_b256_a8
+=== build qkv_b256_a16 04:13:45
+built qkv_b256_a16: ctx=39567360 bytes
+=== build qkv_b1024_a8 04:14:20
+built qkv_b1024_a8: ctx=36216832 bytes
+=== build qkv_b1024_a16 04:14:37
+built qkv_b1024_a16: ctx=44216320 bytes
+=== build ffn_b8_a8 04:15:38
+built ffn_b8_a8: ctx=4104192 bytes
+=== build ffn_b8_a16 04:15:54
+built ffn_b8_a16: ctx=5005312 bytes
+=== build ffn_b32_a8 04:16:11
+built ffn_b32_a8: ctx=4218880 bytes
+=== build ffn_b32_a16 04:16:28
+built ffn_b32_a16: ctx=5005312 bytes
+=== build ffn_b256_a8 04:16:45
+built ffn_b256_a8: ctx=4313088 bytes
+=== build ffn_b256_a16 04:17:04
+built ffn_b256_a16: ctx=5120000 bytes
+=== build ffn_b1024_a8 04:17:22
+built ffn_b1024_a8: ctx=4612096 bytes
+=== build ffn_b1024_a16 04:17:41
+built ffn_b1024_a16: ctx=5578752 bytes
+ALL_DENSE_DONE

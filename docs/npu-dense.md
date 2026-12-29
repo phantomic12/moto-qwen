@@ -1,0 +1,189 @@
+# NPU dense QKV and shared-FFN probe (Step 54 NPU dense)
+
+Date: 2026-12-29. Phone: Motorola Edge+ 2023 (`rtwo`, SM8550, Hexagon v73,
+Android 16), QAIRT 2.53.0.261127. Host: Fedora `192.168.1.144`, podman image
+`d4f828389f8a`. Nothing in `blood/src` was changed; the `:8090` server and its
+binary were left running. Probe files are under `tools/npu/`; phone scratch files
+are under `/data/local/tmp/npu-dense/`.
+
+## 1. Probe and actual stack shapes
+
+The stack does not use `4096 x (4096 + 2 x 1024)` or `4096 x 14336` for these
+layers. From `blood/src/qwen4_stack.blood` and the chunk profile, the actual
+dense shapes are:
+
+- **QKV recurrent**: `x[B,2048] @ W[2048,12288]` per layer, 30 layers.
+  That is 25,165,824 weights per layer and 754,974,720 weights for 30 layers.
+  (The stack also has 10 full-attention layers with `8192x2048` q and two
+  `512x2048` k/v matrices; they are smaller and use the same kernel class.)
+- **Shared FFN**: gate+up `x[B,2048] @ W[2048,1024]`, SwiGLU to `h[B,512]`,
+  down `h[B,512] @ W[512,2048]`, 40 layers. That is 3,145,728 weights per
+  layer and 125,829,120 weights for 40 layers.
+
+The probe uses deterministic random int8 weights (performance only; accuracy
+was not measured) with one int8 scale per 32 consecutive K weights. Output is
+dequantized only for checking; timing does not include host quantize/dequantize
+of the input/output beyond writing the input buffer once.
+
+### Converter limit and how block-32 W8 was expressed
+
+QNN 2.53's stock `qnn-onnx-converter` cannot emit a native block-32 W8 MatMul
+here. A `QNN_QUANTIZATION_ENCODING_BLOCK`/`BW_FLOAT_BLOCK` weight override was
+tried in both old and 2.0.0 JSON formats with A8 and A16; the converter failed
+with `Bit width must be greater than 0` (with input list) or `map::at: key not
+found` (without). So the probe builds the exact block-32 format as a K-split
+graph: 64 MatMuls of width 32 for K=2048 (QKV gate+up) and 16 MatMuls of width
+32 for K=512 (shared-FFN down). With `--use_per_row_quantization`, each
+`[32,N]` slice gets one int8 scale per output channel, which is exactly one
+int8 scale per 32-element K block. Shared FFN has 80 FullyConnected ops per
+layer; QKV has 64.
+
+Activation modes: `A8` is QNN `UFIXED_POINT_8` (int8). `A16` is QNN
+`UFIXED_POINT_16` (int16), the 16-bit path used by the earlier W8 tests (the
+converter calls it `--float_bitwidth 16`; it is not IEEE FP16). A true FP16
+activation converter path was not available for this graph.
+
+Probe source: `tools/npu/qnn_dense_probe.c`; graph generator
+`tools/npu/make_dense_onnx.py`; context build scripts `tools/npu/build_dense.sh`
+and `tools/npu/build_all_dense.sh`; probe build `tools/npu/build_probe.sh`.
+Phone run command:
+
+```
+cd /data/local/tmp/npu-dense
+export LD_LIBRARY_PATH=/data/local/tmp/qnn-poc/lib ADSP_LIBRARY_PATH=/data/local/tmp/qnn-poc/dsp
+./qnn_dense_probe exec ctx/<name>.htp.bin x/<name>_x.f32 <B> <layers> <macs_per_token> <iters>
+```
+
+Each timing is the median of 5 (B=1024), 11 (B=32/256) or 21 (B=8) calls after
+a cold call. `layer_gmac_s` is per-layer MACs at B tokens / median call time;
+`layers_total_ms` is median call x 30 (QKV) or x 40 (shared FFN). Logs:
+`bench/s54_npu_qkv_part1.log`, `part2.log`, `part3.log`, `ffn_part2.log`,
+`ffn_b1024.log`, `s54_npu_ufs_qkv.log`, `s54_npu_ufs_ffn.log`,
+`s54_npu_move.log`, `s54_npu_build.log`.
+
+## 2. NPU execution results
+
+### QKV: 30 layers of 2048 x 12288 (25,165,824 MAC/token/layer)
+
+| B | Act | Median call ms | GMAC/s | 30-layer total ms |
+|---:|---|---:|---:|---:|
+| 8 | A8 int8 | 7.586 | 26.5 | 227.6 |
+| 8 | A16 | 7.894 | 25.5 | 236.8 |
+| 32 | A8 | 7.892 | 102.0 | 236.8 |
+| 32 | A16 | 8.546 | 94.2 | 256.4 |
+| 256 | A8 | 14.530 | **443.4** | 435.9 |
+| 256 | A16 | 30.913 | 208.4 | 927.4 |
+| 1024 | A8 | 175.026 | 147.2 | 5,250.8 |
+| 1024 | A16 | 84.352 | **305.5** | 2,530.6 |
+
+At B=8/32 the 64-FC graph is call-overhead bound (~7-8 ms floor). At B=1024
+the A8 graph is slower than A16 (two repeats gave 175-177 ms vs 83-84 ms); the
+64 partial output tensors are large at B=1024 and likely spill QNN scratch, so
+the K-split number is a lower bound on a native single-op block-32 kernel.
+
+### Shared FFN: 40 layers of 2048 x 1024 gate+up and 512 x 2048 down (3,145,728 MAC/token/layer)
+
+| B | Act | Median call ms | GMAC/s | 40-layer total ms |
+|---:|---|---:|---:|---:|
+| 8 | A8 | 1.657 | 15.2 | 66.3 |
+| 8 | A16 | 1.763 | 14.3 | 70.5 |
+| 32 | A8 | 1.768 | 56.9 | 70.7 |
+| 32 | A16 | 1.784 | 56.4 | 71.3 |
+| 256 | A8 | 3.837 | **209.9** | 153.5 |
+| 256 | A16 | 4.841 | 166.4 | 193.6 |
+| 1024 | A8 | 11.233 | **286.8** | 449.3 |
+| 1024 | A16 | 23.388 | 137.7 | 935.5 |
+
+A16 B=1024 had high jitter (call min 15.16 ms, median 23.39 ms). Shared FFN
+peaks at 286.8 GMAC/s, just under 300.
+
+## 3. Moving weights into the NPU buffer
+
+`qnn_dense_probe move` creates a deferred context, asks QNN for the weights
+buffer size, allocates the rpcmem DMA buffer, registers it with
+`QNN_HTP_MEM_WEIGHTS_BUFFER`, and times `contextFinalize` (the copy into the NPU
+weights buffer). It repeats the cycle once per layer to total the whole shape:
+
+| Shape / act | Context bytes | Weights buffer per layer | Reps | Total MB | Finalize total ms | Finalize GB/s |
+|---|---:|---:|---:|---:|---:|---:|
+| QKV A8 | 32,444,416 | 33,554,432 | 30 | 1,006.633 | 1,657.7 | 0.607 |
+| QKV A16 | 38,703,104 | 39,845,888 | 30 | 1,195.377 | 1,691.5 | 0.707 |
+| FFN A8 | 4,218,880 | 4,194,304 | 40 | 167.772 | 1,379.1 | 0.122 |
+
+The per-context `contextFinalize` floor is about 30-35 ms, so the FFN number
+(40 small 4 MiB contexts) is dominated by that fixed cost, not by the copy
+bandwidth. A single fused context holding all 40 FFN layers (168 MB, one
+finalize) was not built; at the measured 0.6-0.7 GB/s large-copy rate it would
+be about 0.25 s. For QKV 30 layers, 1.0-1.2 GB of weights takes about 1.7 s
+either way. Deferred context creation for all reps added only 10-14 ms.
+
+## 4. UFS streaming read rate
+
+`qnn_dense_probe ufs` drops the page cache for the range with
+`posix_fadvise(POSIX_FADV_DONTNEED)` and reads sequentially in 4 MiB `pread`
+calls from the model shard:
+
+| Bytes (shape) | Trial 0 | Trial 1 | Trial 2 | Median |
+|---:|---:|---:|---:|---:|
+| 754,974,720 (QKV 30 layers int8 weights) | 495.055 ms, 1.525 GB/s | 361.259 ms, 2.090 GB/s | 292.608 ms, 2.580 GB/s | **2.090 GB/s** |
+| 125,829,120 (FFN 40 layers int8 weights) | 89.768 ms, 1.402 GB/s | 62.573 ms, 2.011 GB/s | 49.301 ms, 2.552 GB/s | **2.011 GB/s** |
+
+So reading all dense weights once per chunk from UFS costs about **0.36 s**
+(QKV) + **0.06 s** (shared FFN) at the steady rate. That is small beside the
+NPU execution time; the larger fixed cost is moving weights into the NPU buffer
+(about 1.7 s for QKV).
+
+## 5. Verdict
+
+Use the best measured block-32 rates at B=1024: QKV A16 **305.5 GMAC/s**,
+shared FFN A8 **286.8 GMAC/s**; attention output (`2048x4096`, 40 layers,
+343.6 GMAC) is assumed at ~300 GMAC/s (not probed separately). The probe does
+not show a clean 300+ GMAC/s on every dense shape/mode: QKV B=1024 A16 is
+305-315, QKV B=256 A8 is 443, but FFN peaks at 287 and QKV B=1024 A8 is only
+147. Native single-op block-32 W8 might be faster; the K-split emulation is not
+a fair measure of the chip at large B.
+
+Estimated 1,024-token chunk if QKV, attention output, shared FFN and routed MoE
+run on the NPU:
+
+| Part | MACs / basis | NPU time (s) |
+|---|---:|---:|
+| QKV dense (970.394 GMAC at 305.5 GMAC/s) | 970.394 | 3.18 |
+| Attention output (343.597 GMAC at ~300 GMAC/s) | 343.597 | 1.15 |
+| Shared FFN (128.849 GMAC at 286.8 GMAC/s) | 128.849 | 0.45 |
+| Routed MoE (measured NPU W8 overlapped 40-block run) | 40 blocks | 13.02 |
+| **NPU total** | | **17.80** |
+
+CPU keeps norm **8.07 s**, attention scores/softmax **4.00 s**, router/quant
+group **1.10 s**, KV write **0.03 s**, lm_head **0.09 s**, remainder **0.14 s**
+= **13.43 s**. Adding the NPU parts gives **31.2 s** of compute; include 0.42 s
+of UFS read and about 1.7-3.1 s of measured weights-buffer moves (likely less
+with one fused FFN context) and the chunk is **~31-34 s**. That is **~30-33
+tokens/s** at 1,024 tokens, about 1.7-1.8x the current 56.9 s chunk, still far
+from a 2 s (500 tok/s) chunk.
+
+## 6. Build steps if the dense NPU path is pursued (not built this turn)
+
+1. **One-turn native block-32 check (small):** build a single-op block-32 W8
+   MatMul (hand-built QNN model with `BW_FLOAT_BLOCK` and FP16 activations, or a
+   converter fix) for the QKV 2048x12288 shape and rerun `qkv_b1024_a16` and
+   `ffn_b1024_a8` with `qnn_dense_probe`. This shows whether removing the 64-FC
+   K-split and its intermediate spills gets B=1024 well above 300 GMAC/s and
+   removes the A8/A16 anomaly. Do only this step first; it reuses the probe.
+2. **Accuracy and gate rule:** measure block-32 W8 dense output error against
+   the CPU Q4_K/Q5_K path on real activations; decide the acceptable PPL delta.
+   Bit-identical gates cannot hold with NPU W8 block-32 quantization.
+3. **Context memory plan:** build one context per dense shape (or per layer)
+   with the 30-layer QKV weights (~1.0-1.2 GB buffer) and 40-layer FFN weights
+   (~0.17 GB), check `MemAvailable` beside the model page cache and the `:8090`
+   server, and measure single-context finalize/load once per chunk.
+4. **One-layer engine hook:** add an opt-in NPU call for QKV only, with CPU
+   fallback and a fresh KV dir; run the B=31 gate and a 1,024-token chunk
+   profile to verify output parity and time.
+5. **Extend and pipeline:** add attention output and shared FFN, overlap NPU
+   dense work with CPU norm/attention where layer order allows, and profile the
+   cooled chunk. Then integrate the already-measured NPU routed MoE path
+   (`13.02 s` overlapped) and its UFS read path (`1.3-2.5 GB/s`).
+6. **Final gates and deploy:** full PPL gates, serve logits check, then swap the
+   `:8090` binary with a fresh KV dir. Do not start this until step 1 proves a
+   clear, repeatable dense GMAC/s win at B=1024.

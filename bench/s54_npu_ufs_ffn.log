@@ -1,0 +1,4 @@
+[ufs] file=/data/local/tmp/qwen4/models/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf bytes=125829120 chunk=4194304 trials=3
+[ufs] trial=0 bytes=125829120 ms=89.768 GB_s=1.402 MB_s=1401.7
+[ufs] trial=1 bytes=125829120 ms=62.573 GB_s=2.011 MB_s=2010.9
+[ufs] trial=2 bytes=125829120 ms=49.301 GB_s=2.552 MB_s=2552.2
