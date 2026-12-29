@@ -1,7 +1,9 @@
 # Making a 4-bit expert payload accurate enough for the NPU MoE path
 
 Date: 2026-12-29. PC only: no phone, no `:8090` server, no Fedora SSH, no
-`blood/src` edit. Existing measured data from `docs/npu-accel.md`,
+`blood/src` edit. Addendum 2026-12-29: offline build done on Fedora; see
+section 6 for built artifacts, real accuracy, and the MatMul support answer.
+Existing measured data from `docs/npu-accel.md`,
 `docs/npu-prefill-throughput.md`, `tools/npu/npu-expert/STREAMING.md` and
 `tools/npu/npu-expert/sweep40_results.md`; new offline simulation on
 `tools/npu/npu-expert/dump40/` and `bench/out/tiny_qwen4.gguf`.
@@ -15,7 +17,8 @@ Date: 2026-12-29. PC only: no phone, no `:8090` server, no Fedora SSH, no
 - **Best candidate that stays close to the current MatMul path:** W4 with one
   affine (scale + zero-point) per 32-value group along K, block size 32,
   all three tensors. Offline estimate: gate+up rel_L2 **0.0535**, full expert
-  rel_L2 **0.0835**. Payload **1,966,080 B/expert (1.97 MB, 5.00 bits/weight,
+  rel_L2 **0.0835** (surrogate weights; the shipped real payload measures
+  **0.0627 / 0.0987** in section 6, so quote those, not 0.0535). Payload **1,966,080 B/expert (1.97 MB, 5.00 bits/weight,
   61.4% of the current 3.20 MB W8 payload)**; the QNN weights buffer still
   rounds it to **2 MiB** (same as the current W4 per-row blob).
   - Symmetric-only (scale, no zero point): gate+up **0.0576**, full expert
@@ -242,11 +245,13 @@ and metadata, 8.148 bits/weight); the prepared QNN blob is 4 MiB.
 | LUT4 + block-32 scale (fp16) | 1,572,864 | 196,608 (+32 B codebook) | **1,966,080 B (1.97 MB)** | 5.00 | **61.4%** | 2 MiB |
 
 Notes: scale metadata assumes 2 B per block for symmetric (one fp16 scale) and
-4 B per block for asymmetric (fp16 scale + 16-bit zero point). If QNN's block
-encoding stores two float32 values per block, add 8 B/block: block-32
-symmetric becomes 2,359,296 B (6.00 bits/weight, 73.6% of W8) and asymmetric
-becomes 3,145,728 B (8.00 bits/weight, no win). Verify the SDK header before
-choosing asymmetric.
+4 B per block for asymmetric (fp16 scale + 16-bit zero point) in the dense
+payload. This matches the built 1,966,080 B payload exactly. QNN's own
+`Qnn_FloatScaleOffset_t` block encoding is two float32 values = 8 B/block:
+direct `BW_FLOAT_BLOCK` would be 2,359,296 B raw for symmetric block-32 (6.00
+bits/weight, 73.6% of W8), so its weights buffer is likely 3 MiB, not 2 MiB.
+The 2 MiB weights-buffer column applies only to a single-op per-row format;
+the built 80-FC K-split fallback measures 6 MiB (section 6).
 
 Read effect if the engine stream stays read-bound: payload ratio 0.55-0.61 of
 W8 means the read part falls by about 39-45%. The best engine run was 27.24 s
@@ -260,25 +265,29 @@ Current proven path: one MatMul per tensor, one weight scale per row
 (`--use_per_row_quantization`), INT16 activation with per-tensor scale/offset,
 one context per block with a prepared weights blob.
 
-1. **Per-group (block-32) weight scales along K are not in the converter
-   path.** `STREAMING.md` 10b found the QNN encoding
+1. **Per-group (block-32) weight scales along K are in the SDK and op set,
+   but only for FP16 activations and not in the stock converter path.**
    `QNN_QUANTIZATION_ENCODING_BW_FLOAT_BLOCK` (enum 11,
-   `Qnn_BwFloatBlockEncoding_t`: bitwidth, blockSize[rank], floatScaleOffset),
-   documented for Conv-style weights, min arch V69, 4-bit block sizes
-   multiple of 8, form `[1,1,block,1]`. It is **not documented for MatMul /
-   FullyConnected**, and `qnn-onnx-converter` has only per-tensor / per-channel
-   / per-row flags. This is the single op/encoding to verify:
-   - If `BW_FLOAT_BLOCK` works on MatMul on HTP v73, block-32 needs almost no
-     graph change (same MatMul, extra scale metadata).
-   - If it does not, block-32 must be emulated by splitting K into blocks:
-     64 MatMuls + Add for gate/up (K=2048), 16 for down (K=512). Head
-     blockwise work in `docs/npu-accel.md` 8.2 showed the multi-MatMul cost:
-     block-32 head context was 780 MB and 127.5 ms vs 23 ms single, and each
-     extra MatMul adds QNN per-block scale/weight overhead. For a small
-     expert matrix the overhead is smaller in bytes but 64 MatMuls per expert
-     call will cost fixed graph time and set back the throughput win. Block-64
-     (32 MatMuls) or block-128 (16) is the fallback if block-32 MatMul is too
-     slow, at the accuracy shown above.
+   `Qnn_BwFloatBlockEncoding_t`, support property
+   `QNN_PROPERTY_TENSOR_SUPPORT_QUANTIZATION_ENCODING_BW_FLOAT_BLOCK`) exists
+   in QAIRT 2.53. `HtpOpDefSupplement.html` lists it for **FP16-activation**
+   Conv2d, FullyConnected and MatMul, min arch V69, weight bitwidth 2/4/8,
+   weight dtype `QNN_DATATYPE_SFIXED_POINT_8`; FC weight `[m,n]` blockSize
+   `[1,32]`, MatMul weight rank-4 `[1,1,M,N]` blockSize `[1,1,32,1]`, and
+   4-bit block size multiple of 8. It is **not** in the INT16-activation
+   MatMul/FullyConnected quantization configs used by the current A16 path.
+   `Qnn_FloatScaleOffset_t` is `{float scale; float offset;}` = **8 B per
+   block** (not 4 B). Stock `qnn-onnx-converter` 2.53 cannot emit W4
+   `BW_FLOAT_BLOCK`: a W4 override maps to `s4` and falls back to f16, `int8`
+   crashes model save, and a 2D float offset crashes the v2 handler. So the
+   direct FP16-activation block-scale context was not built; the A16 K-split
+   fallback was built instead. It splits K into blocks:
+   64 MatMuls + Add for gate/up (K=2048), 16 for down (K=512). Head blockwise
+   work in `docs/npu-accel.md` 8.2 showed the multi-MatMul cost: block-32 head
+   context was 780 MB and 127.5 ms vs 23 ms single, and each extra MatMul adds
+   QNN per-block scale/weight overhead. Section 6 has the measured K-split
+   sizes. Block-64 (32 MatMuls) or block-128 (16) is the fallback if block-32
+   MatMul is too slow, at the accuracy shown above.
 2. **Zero point per block** (asymmetric): needs the block encoding to carry an
    offset as well as a scale. If it only carries a symmetric scale, use the
    symmetric row of the table (gate+up 0.058, full 0.115; with down W8 full
@@ -359,3 +368,89 @@ faster than the current 27.24 s W8 engine path.
   drives the block-32 and LUT4 results is exact.
 - `BW_FLOAT_BLOCK` on MatMul and the asymmetric zero-point field are not
   proven on HTP v73 here; they are SDK-header items to check before building.
+
+## 6. Offline proof built on Fedora (2026-12-29)
+
+Built PC only on Fedora with QAIRT 2.53.0.261127; no phone, no adb, no server,
+no `blood/src` change. Code is in `tools/npu/npu-expert/`: `block32_w4.py`
+(quantizer + payload), `check_block32_accuracy.py` (shipped-file accuracy),
+`make_ksplit_expert.py` (K-split ONNX + overrides), `build_block32.sh` (build
+chain), `qnn_wbuf_probe.c` (host x86 weights-buffer query). Artifacts are in
+`/home/yoav/npu-work/npu-expert/b32_work/`.
+
+### 6.1 MatMul block-scale answer and converter limit
+
+- **Block scales are supported on MatMul/FullyConnected, but only with FP16
+  activations.** The QAIRT 2.53 headers and `HtpOpDefSupplement.html` list
+  `BW_FLOAT_BLOCK` for FP16-activation Conv2d/FullyConnected/MatMul, min arch
+  V69, weight bitwidth 2/4/8, weight dtype `QNN_DATATYPE_SFIXED_POINT_8`.
+  MatMul needs rank-4 weight `[1,1,M,N]` and blockSize `[1,1,32,1]`; FC uses
+  `[m,n]` and `[1,32]`. It is not present in the INT16-activation configs
+  used by the current A16 test path.
+- `Qnn_FloatScaleOffset_t` is `{float scale; float offset;}` = 8 B/block. The
+  direct symmetric block-32 metadata is 98,304 x 8 = 786,432 B; with 1,572,864
+  B weights that is 2,359,296 B raw, so likely a 3 MiB buffer. A direct
+  block-scale context was not built because stock `qnn-onnx-converter` 2.53
+  cannot emit W4 `BW_FLOAT_BLOCK` (W4 override maps to `s4` and falls back to
+  f16; `int8` crashes save; 2D float offset crashes the handler).
+- **K-split fallback is needed for the current A16 path.** Built graph: 64 FC
+  MatMuls for gate+up (`[64,32] @ [32,1024]`), 16 FC for down
+  (`[64,32] @ [32,2048]`), Add chains, StridedSlice for the gate/up split and
+  slices. QNN per-row scales on each slice are symmetric only; the fallback
+  context is quantized from the same float weights as symmetric block-32.
+- **K-split cost:** build ~15 s on PC; context 4,984,832 B; converter cpp
+  5,264,835 B, bin 3,194,880 B, model lib 4,012,968 B; graph has 324 tensors /
+  243 nodes (82 StridedSlice, 80 FullyConnected, 80 Eltwise_Binary,
+  1 ElementWiseNeuron). Host probe: `contextCreateFromBinary(defer) rc=0x0`,
+  `contextGetProperty rc=0x0`, `weightsBufferSize=6291456` = **6 MiB**, not
+  2 MiB, because 80 FC ops each add weights-buffer overhead/alignment. Each
+  expert call also runs 80 MatMuls; the single W4 B64 gate+up was 0.937 ms and
+  the block-32 head context in `npu-accel.md` 8.2 was 127.5 ms vs 23 ms single
+  (5.5x). HTP execute time for this 80-FC context was not measured (no phone).
+  This split is a correctness/proof fallback, not a throughput win.
+
+### 6.2 Real payload and context sizes (expert 45, layer 11, B64)
+
+- `payload_e45_b64.bin` = **1,966,080 B exact**: 1,572,864 weights + 196,608
+  scales + 196,608 offsets (98,304 blocks x 2 B fp16 scale + 2 B fp16 offset,
+  packed unsigned 4-bit low-nibble-first, `w = (q + offset) * scale`). Matches
+  the section 3.2 asymmetric estimate. Weight rel_L2: gate 0.076293, up
+  0.076027, down 0.036465.
+- K-split context `ctx/b32_e45_b64.htp.bin` = **4,984,832 B**. `net.json`
+  confirms 64 FC `(1024,32)` with 1,024 symmetric 4-bit scales each (axis 0)
+  and 16 FC `(2048,32)` with 2,048 scales each: 98,304 scales total.
+
+### 6.3 Real accuracy from shipped payload bytes
+
+`check_block32_accuracy.py --expert 45 --sym` reads the payload file from disk,
+dequantizes it, and compares against float32 GGUF weights from the real Fedora
+shards on real block-11 1,024-token routed rows (183 rows hit expert 45):
+
+| Variant | rows | gate+up rel_L2 | gate_up max_abs | gate rel | up rel | full rel_L2 | full max_abs |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Shipped affine block-32 | 183 | **0.062720** | 0.132219 | 0.059821 | 0.066262 | **0.098724** | 0.032350 |
+| Shipped affine block-32 | first 64 routed | 0.063969 | - | - | - | - | - |
+| Shipped affine block-32 | all 1024 | 0.066622 | - | - | - | - | - |
+| Symmetric block-32 (K-split context) | 183 | 0.059418 | 0.118040 | 0.057124 | 0.062244 | 0.127413 | 0.047050 |
+
+Result: the **0.054 gate+up figure is not confirmed** from shipped files. The
+real payload gives **0.0627 gate+up** (about 17% higher than the surrogate
+0.0535) and **0.0987 full expert** (vs surrogate 0.0835). The symmetric
+fallback that the QNN K-split context actually uses gives 0.0594 gate+up and
+0.1274 full. Affine helps full expert mostly through down (weight rel 0.0365
+vs sym 0.0605); gate+up is only slightly better. The payload format and sizes
+are exact; the surrogate was optimistic.
+
+### 6.4 Next phone command for block-11 PPL
+
+The existing block-11 W8 PPL gate (prebuilt W8 contexts; the new one-expert
+block-32 context is not wired into the engine and all-192 deployment is not
+done yet):
+
+```
+adb -s ZY22JH55BV shell 'cd /data/local/tmp && env Q4_THREADS=8 Q4_ACCEL=off Q4_PREFILL_BATCH=1024 Q4_PROFILE=0 Q4_PPL=1 Q4_KV=q8_0 Q4_MOE_NPU_BLOCK=11 /data/local/tmp/q4_16k_npub11 /data/local/tmp/qwen4/models/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf /data/local/tmp/qwen4/models/Qwen4-35B-A3B-UD-IQ1_S-00002-of-00002.gguf PPL /data/local/tmp/qwen4chat/step29_ppl_text_4k.txt /tmp/npub11_block11_out 1024 2>&1 | tee /data/local/tmp/npub11_block11_ppl.log'
+```
+
+Expected gate: `count=1024 sum_nll=2275.0857162333823` (W8; CPU is
+2276.7647116676585). A block-32 PPL run first needs the block-32 contexts
+built for all selected experts and the engine hook changed to load them.
