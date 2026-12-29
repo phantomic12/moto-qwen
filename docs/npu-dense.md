@@ -763,3 +763,55 @@ W8 block-32 quantization noise against CPU Q4_K/Q5_K, not the
 multi-layer clipping bug. Because the exact-gate rule was not met, no
 deploy was done; `Q4_MOE_NPU` also stays off. Session, memory, and serve
 logits gates were not run because the deploy stopped at the accuracy gates.
+
+### 10.7 Reference-bar gate: BF16 reference vs CPU and NPU dense (2026-12-29)
+
+The exact-equality rule was replaced with a reference bar: on each token set
+(B=31, B=255, B=1024) compare the absolute `sum_nll` distance of the CPU default
+and the NPU dense path to a reference. The deploy bar is both clauses true on
+every token set:
+
+1. NPU distance to reference <= CPU distance to reference.
+2. NPU `sum_nll` is not worse than CPU by more than 1%.
+
+Reference path used here (the cheaper BF16 forward allowed for this gate, not a
+new Blood fp32 path): convert the IQ1_S GGUF to BF16 with llama.cpp
+`llama-quantize --allow-requantize ... BF16 8` (output
+`qwen4-bf16.gguf`, 112,811,003,328 B / 107574.44 MiB), then score with
+`tools/ref_llama_ppl.cpp` mode `score3` against llama.cpp host libraries
+(`Q4_THREADS=8`, F32 KV, batch 1024). Tokenization uses the same model's
+llama.cpp tokenizer (`vocab_only`); `bench/step29_ppl_text_4k.txt` is 5,776
+tokens. `score3` decodes tokens `0..1023` once and reports cumulative NLL for
+targets `1..B` at B=31, 255, 1024. This is a BF16-weight reference, so its own
+rounding is part of the reference distance; a true fp32 path remains separate
+work. Reference file: `bench/s65_ref_bf16_score3.txt`.
+
+Per-build expected values for the corrected `qkv19` build (per-layer
+calibration, dense hooks `Q4_QKV_NPU=1 Q4_ATTN_NPU=1 Q4_FFN_NPU=1`, prefetch on;
+logs `bench/s64_gate_b*_newcal_dense_prefetch.log`, matching the sync logs
+`bench/s62_gate_b*_newcal_all3.log`):
+
+| Gate | BF16 reference | CPU default | CPU dist (rel) | NPU dense | NPU dist (rel) | NPU vs CPU |
+|---|---:|---:|---:|---:|---:|---:|
+| B=31 | 147.96816134657141 | 148.5033031716549 | 0.53514 (0.3617%) | 147.52441750603117 | 0.44374 (0.2999%) | -0.659% |
+| B=255 | 705.12532863534659 | 708.2320104637785 | 3.10668 (0.4406%) | 706.7898883763431 | 1.66456 (0.2361%) | -0.204% |
+| B=1024 | 2276.9172353432145 | 2276.7647116676585 | 0.15252 (0.0067%) | 2275.083760264832 | 1.83348 (0.0805%) | -0.074% |
+
+Result: **bar failed, no deploy**. B=31 and B=255 pass both clauses (NPU is
+closer to the reference and has lower `sum_nll`). B=1024 fails clause 1: NPU
+distance 1.83348 is larger than CPU distance 0.15252 (NPU is 12x further from
+the BF16 reference there, although its `sum_nll` is still 0.074% lower than
+CPU, so clause 2 passes on all three sets). The sum of absolute distances is
+also larger for NPU (3.94178 vs CPU 3.79435). The old binary
+`/data/local/tmp/qwen4_stack_16k_cache` (PID 25062/25070, md5
+`34eb07aef049a90339960dc63f49e0ed`) was left untouched on `:8090`; dense hooks
+stay opt-in, `Q4_MOE_NPU` stays off, and the deploy session/memory/reply checks
+were not run because the bar stopped the deploy.
+
+For the next build: do not require exact float equality with the CPU gate.
+Rebuild/score the BF16 reference for the token sets, measure the new CPU
+default and NPU dense gates, record their distances and relative values here,
+and check both clauses before deploying. `bench/s63_gate_b*_newcal_fullnpu.log`
+also records the all-four-hook diagnostic (`Q4_MOE_NPU=1` added) for reference:
+B=31 148.05705560678368, B=255 708.2221215376034, B=1024 2275.9230373526025;
+`Q4_MOE_NPU` remains off.
