@@ -1,17 +1,23 @@
 #!/usr/bin/env python3
-"""Evaluate the 15-set NPU dense gate from the saved corpus logs."""
+"""Evaluate the 15-set NPU dense gate from the saved corpus logs.
+
+Reference target: original HF BF16 dense weights (QKV, attention output, shared
+FFN, HC, norms, indexer, PLE small, lm_head) patched into the BF16 GGUF; the
+IQ1_S experts, router gates, embedding table and MTP stay as in the BF16 GGUF.
+"""
 import glob
 import os
 import re
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+BENCH = os.path.dirname(ROOT)
 
-# Existing three step29 token sets: BF16 scores from bench/s65_ref_bf16_score3.txt;
-# NPU dense from bench/s64_gate_b*_newcal_dense_prefetch.log; CPU default values.
+# Existing three step29 token sets: CPU default values and NPU dense values stay
+# fixed; their reference comes from ref_hf_dense_score3.txt.
 EXISTING = [
-    ("step29_B31", "existing", 31, 147.96816134657141, 148.5033031716549, 147.52441750603117),
-    ("step29_B255", "existing", 255, 705.12532863534659, 708.2320104637785, 706.7898883763431),
-    ("step29_B1024", "existing", 1024, 2276.9172353432145, 2276.7647116676585, 2275.083760264832),
+    ("step29_B31", "existing", 31, "count=31", 148.5033031716549, 147.52441750603117),
+    ("step29_B255", "existing", 255, "count=255", 708.2320104637785, 706.7898883763431),
+    ("step29_B1024", "existing", 1024, "count=1024", 2276.7647116676585, 2275.083760264832),
 ]
 KINDS = {
     "passage01": "prose", "passage02": "prose", "passage03": "prose", "passage04": "prose",
@@ -22,12 +28,18 @@ KINDS = {
 
 def main():
     refs = {}
-    for name in ("ref_bf16_group1.txt", "ref_bf16_rest.txt"):
+    for name in ("ref_hf_dense_group1.txt", "ref_hf_dense_group2.txt", "ref_hf_dense_group3.txt"):
         with open(os.path.join(ROOT, name)) as f:
             for line in f:
                 m = re.search(r"set=passage(\d+)\.tok B=(\d+) sum_nll=([0-9.eE+-]+)", line)
                 if m:
                     refs["passage" + m.group(1)] = float(m.group(3))
+    exrefs = {}
+    with open(os.path.join(BENCH, "ref_hf_dense_score3.txt")) as f:
+        for line in f:
+            m = re.search(r"count=(\d+) sum_nll=([0-9.eE+-]+)", line)
+            if m:
+                exrefs["count=" + m.group(1)] = float(m.group(2))
     phone = {}
     for path in glob.glob(os.path.join(ROOT, "phone_out", "*.log")):
         base = os.path.basename(path)
@@ -47,7 +59,8 @@ def main():
         winner = "NPU" if dn < dc else ("CPU" if dc < dn else "tie")
         pct = 100.0 * (npu - cpu) / abs(cpu)
         rows.append((name, KINDS[name], B, ref, cpu, npu, dc, dn, winner, pct))
-    for name, kind, B, ref, cpu, npu in EXISTING:
+    for name, kind, B, key, cpu, npu in EXISTING:
+        ref = exrefs[key]
         dc = abs(cpu - ref)
         dn = abs(npu - ref)
         winner = "NPU" if dn < dc else ("CPU" if dc < dn else "tie")
@@ -77,8 +90,10 @@ def main():
         "",
         "Corpus: 12 independent passages of 400-527 tokens (4 prose, 4 code, 4 technical)",
         "plus the three existing step29 token sets (B=31, 255, 1024). Reference is the BF16",
-        "llama.cpp forward of the IQ1_S weights; CPU is the default qkv25 path; NPU is the",
-        "qkv19 dense path (`Q4_QKV_NPU=1 Q4_ATTN_NPU=1 Q4_FFN_NPU=1`, `Q4_MOE_NPU` off).",
+        "llama.cpp forward using the original HF BF16 dense weights (QKV, attention output,",
+        "shared FFN, HC, norms, indexer, PLE small, lm_head) and the unchanged IQ1_S experts;",
+        "CPU is the default qkv25 path; NPU is the qkv19 dense path",
+        "(`Q4_QKV_NPU=1 Q4_ATTN_NPU=1 Q4_FFN_NPU=1`, `Q4_MOE_NPU` off).",
         "",
         "| Set | Kind | B | BF16 ref | CPU | NPU dense | CPU dist | NPU dist | Winner | NPU vs CPU NLL |",
         "|---|---|---:|---:|---:|---:|---:|---:|---|---:|",
@@ -94,9 +109,9 @@ def main():
         "- Mean per-set distance: CPU **%.6f**, NPU **%.6f**; NPU mean no worse: **%s**." % (mean_c, mean_n, "PASS" if mean_pass else "FAIL"),
         "- Max NPU NLL worse than CPU: **%s %+.3f%%**; no set >2%% worse (NLL basis): **%s**." % (max_pct[0], max_pct[9], "PASS" if nll_pass else "FAIL"),
         "- Sets where CPU is closer to the reference: %s." % ", ".join(r[0] for r in rows if r[8] == "CPU"),
-        "- Overall deploy bar: **%s; no deploy**." % ("PASS" if ok else "FAIL"),
+        "- Overall deploy bar: **%s**." % ("PASS" if ok else "FAIL; no deploy"),
         "",
-        "Distance is absolute difference in `sum_nll` against the BF16 reference.",
+        "Distance is absolute difference in `sum_nll` against the HF-dense BF16 reference.",
     ]
     with open(os.path.join(ROOT, "results.md"), "w") as f:
         f.write("\n".join(lines) + "\n")

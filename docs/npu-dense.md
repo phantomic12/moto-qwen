@@ -869,3 +869,96 @@ binary `/data/local/tmp/qwen4_stack_16k_cache` (md5
 arm64 build, session benchmark, two-prompt check, or 16k memory check was run.
 Full table and logs: `bench/npu_corpus/results.md`, `results.tsv`,
 `bench/npu_corpus/phone_out/`, and `bench/npu_corpus/ref_bf16_*.txt`.
+
+### 10.9 True HF-dense BF16 reference gate: 9/15, fail, error isolation (2026-12-29)
+
+The old BF16 reference was the IQ1_S GGUF converted to BF16. Its dense weights
+were therefore the same Q4_K/Q5_K values that the CPU path uses, so the gate was
+biased toward the CPU: the CPU had almost no dense weight error and the NPU
+paid a second W8 error. The reference target was corrected without changing
+the bar.
+
+New reference method: downloaded the original HF BF16 dense weights from
+`Qwen/Qwen4-35B-A3B` (4.63 GB, 720 GGUF dense tensors) and patched them into
+the existing `qwen4-bf16.gguf` in place with the llama.cpp conversion rules
+(`tools/npu/fetch_qwen4_dense.py`, `tools/npu/patch_bf16_hf_dense.py`). Dense
+tensors replaced: QKV and attention output for linear and full attention,
+shared FFN gate/up/down and shared gate, HC norms/up/down/inject and output
+HC, all zero-centered norms, indexer Q/K projections and norms, PLE small
+projections/norms/conv, and `lm_head` (`output.weight`). Experts, router gates,
+`token_embd`, PLE n-gram table and MTP stay as in the IQ1_S-derived BF16 file,
+so MoE is identical in both paths. Validated sample `rel_L2` against the old
+IQ1_S BF16 values: linear QKV 0.071-0.123, linear attention output 0.066-0.096,
+shared FFN 0.042-0.068, HC down 0.007-0.010, HC up 0.066-0.155, full attention
+0.047-0.054, `lm_head` 0.084; norms, `A_log`, `dt_bias`, `ssm_conv1d`, PLE
+small tensors, indexer tensors and router gates matched at 0.000. Scored the
+same 12 passages (`ref_hf_dense_group1..3.txt`, `multi`, 4 sequences per
+batch, `Q4_REF_BATCH=2048`) and the step29 token sets (`ref_hf_dense_score3.txt`)
+with the same llama.cpp BF16 forward and F32 KV.
+
+| Set | Kind | B | BF16 ref | CPU | NPU dense | CPU dist | NPU dist | Winner | NPU vs CPU NLL |
+|---|---|---:|---:|---:|---:|---:|---:|---|---:|
+| passage01 | prose | 399 | 904.610628 | 827.072155 | 828.574337 | 77.538473 | 76.036292 | NPU | +0.182% |
+| passage02 | prose | 424 | 865.453751 | 784.941511 | 786.164382 | 80.512240 | 79.289369 | NPU | +0.156% |
+| passage03 | prose | 443 | 903.814859 | 805.583084 | 809.584173 | 98.231775 | 94.230686 | NPU | +0.497% |
+| passage04 | prose | 421 | 914.823456 | 832.196905 | 829.154975 | 82.626551 | 85.668481 | CPU | -0.366% |
+| passage05 | code | 526 | 227.957095 | 210.760997 | 210.165290 | 17.196099 | 17.791805 | CPU | -0.283% |
+| passage06 | code | 479 | 94.302630 | 95.341352 | 95.038126 | 1.038722 | 0.735497 | NPU | -0.318% |
+| passage07 | code | 434 | 283.727931 | 255.260547 | 255.823021 | 28.467384 | 27.904910 | NPU | +0.220% |
+| passage08 | code | 441 | 235.396560 | 217.452018 | 221.315828 | 17.944542 | 14.080732 | NPU | +1.777% |
+| passage09 | technical | 456 | 970.451899 | 918.408805 | 926.092367 | 52.043094 | 44.359532 | NPU | +0.837% |
+| passage10 | technical | 427 | 747.042047 | 697.331743 | 689.047065 | 49.710304 | 57.994982 | CPU | -1.188% |
+| passage11 | technical | 441 | 772.204651 | 732.815177 | 733.196541 | 39.389474 | 39.008109 | NPU | +0.052% |
+| passage12 | technical | 423 | 923.134453 | 834.792997 | 844.587362 | 88.341455 | 78.547090 | NPU | +1.173% |
+| step29_B31 | existing | 31 | 153.850686 | 148.503303 | 147.524418 | 5.347383 | 6.326268 | CPU | -0.659% |
+| step29_B255 | existing | 255 | 761.167486 | 708.232010 | 706.789888 | 52.935476 | 54.377598 | CPU | -0.204% |
+| step29_B1024 | existing | 1024 | 2425.843407 | 2276.764712 | 2275.083760 | 149.078695 | 150.759646 | CPU | -0.074% |
+
+Result: **bar failed, no deploy**. NPU wins 9/15 and CPU wins 6/15 (ties 0);
+the win-count bar needs 10/15. NPU mean distance is **55.140733** vs CPU
+**56.026778**, so the mean-distance clause passes. The 2% NLL clause also
+passes (max NPU worse is passage08 at +1.777%). CPU is closer on passage04,
+passage05, passage10 and all three step29 sets. Full table:
+`bench/npu_corpus/results.md` and `results.tsv`.
+
+Error isolation (B=31 step29 prefix, single hook or single layer, qkv25 build
+with explicit flags, `Q4_NPU_SYNC=1`, same phone and contexts): CPU baseline
+`sum_nll=148.503303172`, HF-dense reference `153.850685759` (reference is
+higher, so a negative delta moves away from the reference and raises the gate
+distance). All-layer hook isolation:
+
+| Hook | sum_nll | Delta vs CPU | Gate distance change |
+|---|---:|---:|---:|
+| QKV only | 146.876862994 | -1.626440 | +1.626440 (worse) |
+| Attention output only | 149.041088009 | +0.537785 | -0.537785 (better) |
+| Shared FFN only | 148.088409293 | -0.414894 | +0.414894 (worse) |
+
+QKV carries the largest wrong-direction error; shared FFN adds a smaller
+wrong-direction term; attention output alone moves toward the reference. All
+layers on: `147.524417506` (`-0.978885` vs CPU, gate distance `+0.978885`).
+
+Layer-depth sweep with one QKV layer on (all 30 recurrent layers; full table
+`diag_qkv_layers_b31.tsv`): the largest wrong-direction shifts are layer 0
+(`delta=-1.795307`, gate distance `+1.795307`), layer 1 (`-1.217228`,
+`+1.217228`), layer 12 (`-0.496602`), layer 29 (`-0.250855`) and layer 32
+(`-0.139691`). Deeper layers mostly move the other way (for example layer 30
+`+1.213648`, layer 22 `+1.002472`, layer 14 `+0.816862`), but they do not
+cancel layers 0-1. Single-layer FFN shifts peak at layer 0 (`-1.212144`),
+layer 16 (`-0.470616`) and layer 3 (`-0.435426`); single-layer attention
+shifts peak at layer 0 (`-1.962088`) and layer 4 (`-1.165048`), while its
+all-layer sum is favorable. Hidden-state `rel_L2` against CPU for layers 0-5
+(`diag_hidden_rel.tsv`): QKV `0.0222, 0.0170, 0.0175, 0.0210, 0.0237, 0.0300`;
+attention `0.0245, 0.0180, 0.0197, 0.0229, 0.0262, 0.0284`; shared FFN `0.0030,
+0.0058, 0.0079, 0.0114, 0.0177, 0.0219`; all three `0.0253, 0.0200, 0.0219,
+0.0247, 0.0264, 0.0283`. QKV error is already present at layer 0; FFN error
+starts small and grows with depth. Main target for a block-size or per-channel
+scale change: **QKV, shallow depth (layers 0-1 first, layer 0 strongest)**, with
+shared FFN depth 0 and 16 as the second target. ATTN alone helps the gate, so
+changing it is lower priority.
+
+No arm64 build, deploy, server restart, session benchmark, two-prompt check or
+16k memory check was run. Phone binary `/data/local/tmp/qwen4_stack_16k_cache`
+(md5 `34eb07aef049a90339960dc63f49e0ed`, PID 25070) was left untouched on
+`:8090`; `Q4_MOE_NPU` stays off and dense hooks stay opt-in. Diagnostic data:
+`bench/npu_corpus/diag_hooks_b31.tsv`, `diag_{qkv,attn,ffn}_layers_b31.tsv`,
+`diag_hidden_rel.tsv`; tool `tools/npu/diag_bf16_gate.py`.
