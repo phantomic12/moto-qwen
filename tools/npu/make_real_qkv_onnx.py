@@ -15,7 +15,10 @@ import numpy as np
 HID = 2048
 QKV_N = 12288
 BLOCK = 32
-SHARD = "/home/yoav/models/qwen4-35b-a3b/UD-IQ1_S/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf"
+SHARDS = [
+    "/home/yoav/models/qwen4-35b-a3b/UD-IQ1_S/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf",
+    "/home/yoav/models/qwen4-35b-a3b/UD-IQ1_S/Qwen4-35B-A3B-UD-IQ1_S-00002-of-00002.gguf",
+]
 
 
 def tensor_table(path):
@@ -111,15 +114,24 @@ def main():
     ap.add_argument("--calib", required=True)
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
-    tabs = tensor_table(SHARD)
     name = f"blk.{args.layer}.attn_qkv_gate.weight"
-    dims, et, off = tabs[name]
-    print("tensor", name, "dims", dims, "type", et, "off", off)
+    tab = None
+    shard_path = None
+    for sh in SHARDS:
+        tabs = tensor_table(sh)
+        if name in tabs:
+            tab = tabs[name]
+            shard_path = sh
+            break
+    if tab is None:
+        raise KeyError(name)
+    dims, et, off = tab
+    print("tensor", name, "dims", dims, "type", et, "off", off, "shard", shard_path)
     assert et == 12, et
     cols, rows = int(dims[0]), int(dims[1])
     assert (cols, rows) == (HID, QKV_N), (cols, rows)
     row_bytes = (cols // 256) * 144
-    with open(SHARD, "rb") as f:
+    with open(shard_path, "rb") as f:
         f.seek(off)
         raw = f.read(rows * row_bytes)
     assert len(raw) == rows * row_bytes

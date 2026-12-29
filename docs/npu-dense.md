@@ -552,3 +552,108 @@ pushed further and `Q4_MOE_NPU` stays off by default.
 
 B=31 sanity with `Q4_MOE_NPU=1` (informational): `sum_nll=147.43646587678472`,
 CPU default `148.5033031716549` (delta -1.066838), log `bench/s56d_moe_b31.log`.
+
+## 10. All-layer dense hooks and MoE read path (Step 59)
+
+Date: 2026-12-29. Same phone (`ZY22JH55BV`), QAIRT 2.53.0.261127. Nothing
+deployed; `:8090` was not changed and `/healthz` returned `ok` before and
+after. Phone scratch: `/data/local/tmp/npu-dense/`; Fedora build host used
+`bench/build_maxseq.sh 16384 <name>`.
+
+### 10.1 Per-layer context cost and choice
+
+Built all 100 real-weight B=1024 A16 contexts on Fedora (QKV 30 recurrent,
+attention output 30 recurrent, shared FFN 40; total context files ~1.98 GB).
+Trying to keep all per-layer contexts resident on the phone failed after
+about 30 contexts: QNN returned `contextCreateFromBinary` errors
+`0x3ea`/`0x3f3` (QNN_CONTEXT_ERROR_MEM_ALLOC) and logcat fastrpc reported
+`Error 0x27: remote_handle_invoke failed ... openSessionForPriority failed`
+(DSP session limit). Process RSS had reached ~1.86 GB and MemAvailable
+~2.5 GB when it failed. Keeping every layer context resident is not viable.
+
+The alternative tried next was one base context per hook with an external
+HTP weights buffer (`DEFER_GRAPH_INIT`, `contextGetProperty` weights size,
+`memRegister`, `contextFinalize`) and per-layer prepared blobs (~1.7 GB on
+phone, already extracted). Upload of the per-layer blob worked (QKV 30
+uploads 2,414.5 ms total; attn 30 uploads 1,367.1 ms; FFN 40 uploads
+833.9 ms), but external-buffer execution was much slower than embedded
+contexts: QKV B=31 single layer 1,256.8 ms (blob upload path) / 1,221.0 ms
+(skip upload) vs 110.6 ms embedded; attn 390.9 ms vs 42.8 ms; FFN 113.5 ms
+vs 15.0 ms. The base context external-buffer path is not cheaper in time,
+so it was rejected for dense hooks.
+
+Chosen design: one embedded context per hook loaded on demand for the
+current layer, the previous layer context freed via `contextFree`, and the
+next applicable layer prefetched in a background thread while the current
+layer's CPU work runs. This keeps one active context per hook plus one
+in-flight prefetch, avoids the DSP session limit, and uses fast embedded
+weights. Context files stay at `/data/local/tmp/npu-dense/ctx/` and are
+selected by `Q4_NPU_CTX_DIR` (default above). Peak RSS observed during the
+all-layer B=1024 run was ~3.0 GB; MemAvailable after the run was ~4.48 GB.
+
+### 10.2 Real all-layer B=1024 chunk (all three hooks on)
+
+Binary `qwen4_stack_qkv15` (includes the prefetch embedded-context reload
+and the threaded MoE reader), flags `Q4_QKV_NPU=1 Q4_ATTN_NPU=1 Q4_FFN_NPU=1`,
+`Q4_PREFILL_BATCH=1024 Q4_PREFILL_LAST_LOGITS=1 Q4_CHUNK_PROFILE=1
+Q4_PREFILL_BATCHED_QKV=1 Q4_KV=q8_0 Q4_THREADS=8 Q4_ACCEL=off`, verbose 0.
+Phone log `bench/s59_all3_b1024.log`.
+
+| Hook | calls | loads | total load ms | total npu ms | total wall ms |
+|---|---:|---:|---:|---:|---:|
+| QKV (`qkv_npu`) | 30 | 30 | 12,983.8 | 2,357.752 | 2,430.013 |
+| Attention output (`attn_npu`) | 30 | 30 | 5,936.4 | 870.801 | 958.745 |
+| Shared FFN (`ffn_npu`) | 40 | 40 | 3,715.3 | 1,007.700 | 1,132.283 |
+
+All 100 applicable layers ran on the NPU (30/30/40 calls, no fallback, no
+load failures). Load times are hidden by the background prefetch under
+the per-layer CPU work. Measured chunk: **39,884.940 ms (~39.9 s)**;
+sections: QKV 4,908.845 ms, attention output 1,366.171 ms, shared FFN
+5.802 ms, routed expert MoE 19,590.790 ms, norm/elementwise 8,970.766 ms.
+This is the real all-layer number (the prior 45.5 s figure was an
+extrapolation from layer 0).
+
+### 10.3 Routed MoE read benchmark and re-test
+
+Standalone `tools/npu/npu-expert/moe_readbench.c` read the same 40 dense
+files: 8,106 payloads x 3,203,840 B = 25,970,327,040 B, two passes per
+setting; log `bench/s59_readbench_settings.log`. Results (GB/s and ms per
+25.97 GB pass):
+
+| Setting | Pass 0 GB/s (ms) | Pass 1 GB/s (ms) |
+|---|---:|---:|
+| buffered Q=4 chunk 3,203,840 | 2.949 (8,805.9) | 2.957 (8,781.3) |
+| buffered Q=8 chunk 3,203,840 | 3.137 (8,279.1) | 3.145 (8,258.1) |
+| buffered Q=16 chunk 3,203,840 | 3.023 (8,591.1) | 3.071 (8,457.1) |
+| O_DIRECT Q=4 chunk 3,207,168 | **3.376 (7,691.6)** | **3.367 (7,713.1)** |
+| O_DIRECT Q=8 chunk 3,207,168 | 3.314 (7,836.5) | 3.313 (7,839.4) |
+| O_DIRECT Q=16 chunk 3,207,168 | 3.166 (8,203.4) | 3.165 (8,206.5) |
+| buffered Q=8 chunk 6,553,600 | 3.149 (8,247.3) | 3.144 (8,259.9) |
+| buffered Q=8 chunk 13,107,200 | 3.080 (8,431.8) | 3.057 (8,494.5) |
+| buffered Q=8 chunk 26,214,400 | 2.795 (9,293.3) | 2.777 (9,352.3) |
+| O_DIRECT Q=8 chunk 13,107,200 | 2.919 (8,897.8) | 2.935 (8,847.7) |
+
+Fastest setting: **O_DIRECT Q=4 chunk 3,207,168 = 3.376 GB/s** (7,691.6 ms
+per 25.97 GB). Larger buffered chunks and Q=16 did not beat it. The
+standalone read rate is above 1.8 GB/s, so `Q4_MOE_NPU=1` was re-tested.
+
+The engine MoE reader was changed from one serial pread cursor per half to
+4 reader threads per half (`MOE_READERS 4`, 8 concurrent preads) using the
+ring-slot `qready` handshake; the existing copy workers and accumulator
+worker overlap read, copy and NPU execute. B=1024 run with
+`Q4_MOE_NPU=1` (plus `Q4_QKV_NPU=1 Q4_QKV_NPU_LAYER=0` to initialize the
+HTP device; without any prior HTP init `moe_npu_stream: deviceCreate
+failed` in this environment), log `bench/s59_moe_npu_b1024.log`:
+
+- Routed MoE totals over 40 blocks: **24,424.0 ms** total block wall
+  (prior 26,533.5 ms); setup 2,268.7 ms, exec 11,265.9 ms, wait_copy
+  4,206.7 ms, memcpy 3,842.0 ms, prep 557.5 ms, acc 1,910.0 ms.
+- Read span (sum of per-block reader spans) **20,695.6 ms** for 8,112
+  experts / 25.99 GB = **1.255 GB/s integrated**; this is still below
+  1.8 GB/s because the engine reads used expert payloads at scattered
+  per-expert offsets while copy and NPU execute run, unlike the
+  sequential readbench stream.
+- Chunk **56,961.652 ms (~57.0 s)** (prior MoE NPU chunk 61,148.684 ms).
+  The CPU routed MoE section in the all-layer dense run is 19.59 s, so
+  even the improved NPU MoE path is still ~4.8 s slower than CPU MoE and
+  `Q4_MOE_NPU` stays off by default.

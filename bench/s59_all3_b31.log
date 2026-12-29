@@ -1,0 +1,27 @@
+q4_chunk_profile: B=31 total_ms=16574.516 timed_ms=15947.400 remainder_ms=627.116
+q4_chunk_section: section=attention_qkv_projection ms=2602.408 share_pct=15.70
+q4_chunk_section: section=attention_scores_softmax ms=393.640 share_pct=2.37
+q4_chunk_section: section=attention_output_projection ms=58.015 share_pct=0.35
+q4_chunk_section: section=attention_kv_write ms=1.034 share_pct=0.01
+q4_chunk_section: section=dense_shared_ffn ms=8.693 share_pct=0.05
+q4_chunk_section: section=routed_expert_moe ms=5595.478 share_pct=33.76
+q4_chunk_section: section=moe_router_quant_group ms=746.828 share_pct=4.51
+q4_chunk_section: section=norm_elementwise ms=6435.685 share_pct=38.83
+q4_chunk_section: section=lm_head_sampling ms=105.619 share_pct=0.64
+q4_chunk_section: section=remainder ms=627.116 share_pct=3.78
+q4_chunk_fa: score_ms=2.734 softmax_ms=0.613 value_ms=2.217 gate_ms=10.332
+q4_chunk_recr: conv_ms=99.385 head_ms=283.991
+q4_chunk_norm: hc_norm_ms=62.899 hc_gate_ms=120.448 hc_comb_ms=15.151 hc_lo_ms=8.801 hc_spin_ms=0.000 ple_post_ms=12.068 ple_emb_ms=12.893 ple_spin_ms=13.183
+q4_chunk_detail: attn_recr_core_ms=385.509 attn_full_scores_ms=8.132 hc_mix_ms=5494.622 hc_combine_ms=851.004 hc_norm_ms=62.956 hc_lowrank_proj_ms=674.025 ple_ms=67.420 ple_proj_ms=42.246 full_attn_prep_ms=13.191 embed_ms=9.448 lm_head_final_ms=105.619 ppl_head_prep_ms=0.000 ppl_head_matmul_ms=0.000 ppl_softmax_ms=0.000 hc_spin_ms=0.000 ple_spin_ms=13.183
+q4_kernel_prof: kind=hc path=hcfast type=Q8_0 rows=260 cols=8192 calls=80 tokens=2480 bytes_read=181043200 macs=5282201600 total_ms=432.244 quant_ms=102.701 pool_ms=321.636 spin_ms=84.759 compute_ms=329.543 gmac_s=12.220 gflops=24.441 compute_gflops=32.058
+q4_kernel_prof: kind=hc path=hcfast type=Q4_K rows=8192 cols=256 calls=80 tokens=2480 bytes_read=94371840 macs=5200936960 total_ms=241.197 quant_ms=43.117 pool_ms=197.464 spin_ms=34.055 compute_ms=198.080 gmac_s=21.563 gflops=43.126 compute_gflops=52.513
+q4_kernel_prof: kind=qkv path=batched type=Q8_0 rows=64 cols=2048 calls=30 tokens=930 bytes_read=4177920 macs=121896960 total_ms=83.394 quant_ms=29.171 pool_ms=52.872 spin_ms=28.263 compute_ms=54.223 gmac_s=1.462 gflops=2.923 compute_gflops=4.496
+q4_kernel_prof: kind=ple path=batched type=BF16 rows=8192 cols=2048 calls=1 tokens=31 bytes_read=33554432 macs=520093696 total_ms=33.621 quant_ms=0.047 pool_ms=33.539 spin_ms=0.037 compute_ms=33.573 gmac_s=15.470 gflops=30.939 compute_gflops=30.983
+q4_kernel_prof: kind=ple path=batched type=BF16 rows=2048 cols=2048 calls=1 tokens=31 bytes_read=8388608 macs=130023424 total_ms=8.588 quant_ms=0.066 pool_ms=8.493 spin_ms=0.069 compute_ms=8.522 gmac_s=15.140 gflops=30.281 compute_gflops=30.515
+q4_kernel_prof: kind=qkv path=batched type=Q5_K rows=8192 cols=2048 calls=10 tokens=310 bytes_read=115343360 macs=5200936960 total_ms=92.868 quant_ms=1.810 pool_ms=90.695 spin_ms=0.893 compute_ms=91.058 gmac_s=56.004 gflops=112.007 compute_gflops=114.234
+q4_kernel_prof: kind=qkv path=batched type=Q5_K rows=512 cols=2048 calls=20 tokens=620 bytes_read=14417920 macs=650117120 total_ms=33.049 quant_ms=2.934 pool_ms=29.860 spin_ms=1.682 compute_ms=30.115 gmac_s=19.671 gflops=39.343 compute_gflops=43.175
+q4_kernel_prof: kind=attn_oproj path=batched type=Q5_K rows=2048 cols=4096 calls=10 tokens=310 bytes_read=57671680 macs=2600468480 total_ms=44.025 quant_ms=2.792 pool_ms=41.025 spin_ms=1.080 compute_ms=41.234 gmac_s=59.068 gflops=118.135 compute_gflops=126.134
+ppl_done count=31
+ffn_npu_report: calls=40 contexts=1 loads=40 load_ms=3279.7 total_npu_ms=658.104 total_cpu_ms=133.389 total_overlap_ms=93.418 total_wait_ms=735.363 total_quant_ms=0.000 total_dequant_ms=0.000 total_wall_ms=735.363
+attn_npu_report: calls=30 contexts=1 loads=30 load_ms=5457.0 total_npu_ms=792.677 total_cpu_ms=0.143 total_overlap_ms=0.000 total_wait_ms=843.473 total_quant_ms=0.000 total_dequant_ms=0.000 total_wall_ms=843.473
+qkv_npu_report: calls=30 contexts=1 loads=30 load_ms=11975.1 total_npu_ms=2394.298 total_cpu_ms=83.599 total_overlap_ms=60.733 total_wait_ms=2470.090 total_quant_ms=0.009 total_dequant_ms=0.000 total_wall_ms=2470.099

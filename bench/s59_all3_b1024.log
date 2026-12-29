@@ -1,0 +1,28 @@
+q4_chunk_profile: B=1024 total_ms=39884.940 timed_ms=39346.405 remainder_ms=538.535
+q4_chunk_section: section=attention_qkv_projection ms=4908.845 share_pct=12.31
+q4_chunk_section: section=attention_scores_softmax ms=3084.127 share_pct=7.73
+q4_chunk_section: section=attention_output_projection ms=1366.171 share_pct=3.43
+q4_chunk_section: section=attention_kv_write ms=26.816 share_pct=0.07
+q4_chunk_section: section=dense_shared_ffn ms=5.802 share_pct=0.01
+q4_chunk_section: section=routed_expert_moe ms=19590.790 share_pct=49.12
+q4_chunk_section: section=moe_router_quant_group ms=1301.711 share_pct=3.26
+q4_chunk_section: section=norm_elementwise ms=8970.766 share_pct=22.49
+q4_chunk_section: section=lm_head_sampling ms=91.376 share_pct=0.23
+q4_chunk_section: section=remainder ms=538.535 share_pct=1.35
+q4_chunk_fa: score_ms=2774.241 softmax_ms=698.294 value_ms=2650.344 gate_ms=446.285
+q4_chunk_recr: conv_ms=521.983 head_ms=1635.393
+q4_chunk_norm: hc_norm_ms=343.736 hc_gate_ms=323.351 hc_comb_ms=205.589 hc_lo_ms=29.747 hc_spin_ms=94.793 ple_post_ms=32.436 ple_emb_ms=131.610 ple_spin_ms=2.277
+q4_chunk_detail: attn_recr_core_ms=2161.328 attn_full_scores_ms=922.799 hc_mix_ms=6247.914 hc_combine_ms=1115.118 hc_norm_ms=343.823 hc_lowrank_proj_ms=4354.228 ple_ms=1153.658 ple_proj_ms=985.890 full_attn_prep_ms=334.656 embed_ms=119.419 lm_head_final_ms=91.376 ppl_head_prep_ms=0.000 ppl_head_matmul_ms=0.000 ppl_softmax_ms=0.000 hc_spin_ms=94.793 ple_spin_ms=2.277
+q4_kernel_prof: kind=hc path=hcfast type=Q8_0 rows=260 cols=8192 calls=80 tokens=81920 bytes_read=1448345600 macs=174483046400 total_ms=2351.603 quant_ms=695.375 pool_ms=1638.785 spin_ms=411.244 compute_ms=1656.228 gmac_s=74.197 gflops=148.395 compute_gflops=210.699
+q4_kernel_prof: kind=hc path=hcfast type=Q4_K rows=8192 cols=256 calls=80 tokens=81920 bytes_read=754974720 macs=171798691840 total_ms=2001.969 quant_ms=57.978 pool_ms=1943.193 spin_ms=106.546 compute_ms=1943.992 gmac_s=85.815 gflops=171.630 compute_gflops=176.748
+q4_kernel_prof: kind=qkv path=batched type=Q8_0 rows=64 cols=2048 calls=30 tokens=30720 bytes_read=33423360 macs=4026531840 total_ms=210.301 quant_ms=75.828 pool_ms=133.120 spin_ms=79.905 compute_ms=134.472 gmac_s=19.147 gflops=38.293 compute_gflops=59.886
+q4_kernel_prof: kind=ple path=batched type=BF16 rows=8192 cols=2048 calls=1 tokens=1024 bytes_read=268435456 macs=17179869184 total_ms=790.615 quant_ms=1.033 pool_ms=789.490 spin_ms=1.489 compute_ms=789.582 gmac_s=21.730 gflops=43.460 compute_gflops=43.516
+q4_kernel_prof: kind=ple path=batched type=BF16 rows=2048 cols=2048 calls=1 tokens=1024 bytes_read=67108864 macs=4294967296 total_ms=194.561 quant_ms=0.978 pool_ms=193.510 spin_ms=1.284 compute_ms=193.583 gmac_s=22.075 gflops=44.150 compute_gflops=44.373
+q4_kernel_prof: kind=qkv path=batched type=Q5_K rows=8192 cols=2048 calls=10 tokens=10240 bytes_read=922746880 macs=171798691840 total_ms=2125.831 quant_ms=28.088 pool_ms=2096.834 spin_ms=17.816 compute_ms=2097.743 gmac_s=80.815 gflops=161.630 compute_gflops=163.794
+q4_kernel_prof: kind=qkv path=batched type=Q5_K rows=512 cols=2048 calls=20 tokens=20480 bytes_read=115343360 macs=21474836480 total_ms=348.591 quant_ms=52.955 pool_ms=294.758 spin_ms=22.615 compute_ms=295.636 gmac_s=61.605 gflops=123.209 compute_gflops=145.279
+q4_kernel_prof: kind=attn_oproj path=batched type=Q5_K rows=2048 cols=4096 calls=10 tokens=10240 bytes_read=461373440 macs=85899345920 total_ms=1290.517 quant_ms=92.768 pool_ms=1196.130 spin_ms=26.009 compute_ms=1197.749 gmac_s=66.562 gflops=133.124 compute_gflops=143.435
+ppl_done count=1024
+ffn_npu_report: calls=40 contexts=1 loads=40 load_ms=3715.3 total_npu_ms=1007.700 total_cpu_ms=621.211 total_overlap_ms=533.039 total_wait_ms=1132.283 total_quant_ms=0.000 total_dequant_ms=0.000 total_wall_ms=1132.283
+attn_npu_report: calls=30 contexts=1 loads=30 load_ms=5936.4 total_npu_ms=870.801 total_cpu_ms=0.717 total_overlap_ms=0.000 total_wait_ms=958.745 total_quant_ms=0.000 total_dequant_ms=0.000 total_wall_ms=958.745
+qkv_npu_report: calls=30 contexts=1 loads=30 load_ms=12983.8 total_npu_ms=2357.752 total_cpu_ms=210.399 total_overlap_ms=194.267 total_wait_ms=2430.010 total_quant_ms=0.003 total_dequant_ms=0.000 total_wall_ms=2430.013
+EXIT=0
