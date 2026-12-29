@@ -146,8 +146,35 @@ static int q4_thread_count(void) {
     if (n > Q4_MAX_THREADS) n = Q4_MAX_THREADS;
     return n;
 }
+// Optional thread affinity for the row pool: Q4_PIN_CPUS is a hex CPU mask
+// (for example 78 = CPUs 3-6 on the rtwo big cluster). Default off: unset
+// leaves the scheduler free. Workers inherit the calling thread's mask.
+static void q4_apply_pin_mask(void) {
+#if defined(__linux__)
+    static int done = 0;
+    if (done) return;
+    done = 1;
+    const char *e = getenv("Q4_PIN_CPUS");
+    if (!e || !*e) return;
+    char *end = NULL;
+    unsigned long mask = strtoul(e, &end, 16);
+    if (end == e || mask == 0) return;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    int n = 0;
+    for (int c = 0; c < CPU_SETSIZE; ++c) {
+        if (mask & (1UL << c)) { CPU_SET(c, &set); n++; }
+    }
+    if (n == 0) return;
+    if (sched_setaffinity(0, sizeof(set), &set) == 0)
+        fprintf(stderr, "q4_pin: cpus mask=0x%lx n=%d\n", mask, n);
+    else
+        fprintf(stderr, "q4_pin: sched_setaffinity mask=0x%lx failed errno=%d\n", mask, errno);
+#endif
+}
 static void q4_parallel_rows_min_mode(q4_row_fn fn, void *ctx, uint64_t rows, uint64_t minrows, int allow_dyn) {
     uint64_t t_start = q4_now_ns();
+    q4_apply_pin_mask();
     int nt = q4_thread_count();
     if (nt > 1 && rows >= minrows) {
         if (!__atomic_load_n(&g_q4_pool.initialized, __ATOMIC_ACQUIRE)) {
