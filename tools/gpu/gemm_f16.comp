@@ -1,0 +1,54 @@
+#version 450
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer WBuf { uint w[]; };
+layout(set = 0, binding = 1) readonly buffer XBuf { uint x[]; };
+layout(set = 0, binding = 2) writeonly buffer YBuf { float y[]; };
+
+layout(push_constant) uniform PC {
+    uint rows;
+    uint cols;
+    uint B;
+} pc;
+
+shared float sm[4][64];
+
+void main() {
+    uint lane = gl_LocalInvocationID.x;
+    uint row = gl_WorkGroupID.x;
+    uint t0 = gl_WorkGroupID.y * 4u;
+    uint kwords = pc.cols >> 1;
+    uint base = row * kwords;
+    float acc0 = 0.0, acc1 = 0.0, acc2 = 0.0, acc3 = 0.0;
+    for (uint idx = lane; idx < kwords; idx += 64u) {
+        vec2 wv = unpackHalf2x16(w[base + idx]);
+        vec2 x0 = unpackHalf2x16(x[(t0 + 0u) * kwords + idx]);
+        vec2 x1 = unpackHalf2x16(x[(t0 + 1u) * kwords + idx]);
+        vec2 x2 = unpackHalf2x16(x[(t0 + 2u) * kwords + idx]);
+        vec2 x3 = unpackHalf2x16(x[(t0 + 3u) * kwords + idx]);
+        acc0 += wv.x * x0.x + wv.y * x0.y;
+        acc1 += wv.x * x1.x + wv.y * x1.y;
+        acc2 += wv.x * x2.x + wv.y * x2.y;
+        acc3 += wv.x * x3.x + wv.y * x3.y;
+    }
+    sm[0][lane] = acc0;
+    sm[1][lane] = acc1;
+    sm[2][lane] = acc2;
+    sm[3][lane] = acc3;
+    barrier();
+    for (uint off = 32u; off > 0u; off >>= 1u) {
+        if (lane < off) {
+            sm[0][lane] += sm[0][lane + off];
+            sm[1][lane] += sm[1][lane + off];
+            sm[2][lane] += sm[2][lane + off];
+            sm[3][lane] += sm[3][lane + off];
+        }
+        barrier();
+    }
+    if (lane == 0u) {
+        y[(t0 + 0u) * pc.rows + row] = sm[0][0];
+        y[(t0 + 1u) * pc.rows + row] = sm[1][0];
+        y[(t0 + 2u) * pc.rows + row] = sm[2][0];
+        y[(t0 + 3u) * pc.rows + row] = sm[3][0];
+    }
+}

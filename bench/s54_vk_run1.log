@@ -1,0 +1,34 @@
+[vk] device=Adreno (TM) 740 api=1.3.128 driver=0x802a404d type=1
+[vk] limits: maxComputeWorkGroupInvocations=1024 maxComputeSharedMemorySize=32768 maxComputeWorkGroupCount=(65535,65535,65535) maxStorageBufferRange=134217728
+[vk] memtype 0 flags=0x1 heap=0
+[vk] memtype 1 flags=0x1 heap=0
+[vk] memtype 2 flags=0x1 heap=0
+[vk] memtype 3 flags=0xb heap=0
+[vk] memtype 4 flags=0x7 heap=0
+[vk] memtype 5 flags=0x7 heap=0
+[vk] memtype 6 flags=0xf heap=0
+[vk] memtype 7 flags=0x21 heap=1
+[vk] memtype 8 flags=0x11 heap=0
+[vk] weight bytes: 58720256 bytes from /data/local/tmp/qwen4/models/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf at offset 67108864
+RESULT fmt=int8 rows=4096 cols=4096 tokens=8 reps=5 ms=4.501 gmac_s=29.82 weight_gbs=29.82
+RESULT fmt=int8 rows=4096 cols=4096 tokens=32 reps=5 ms=15.373 gmac_s=34.92 weight_gbs=34.92
+RESULT fmt=int8 rows=4096 cols=4096 tokens=1024 reps=3 ms=143.743 gmac_s=119.52 weight_gbs=119.52
+RESULT fmt=int8 rows=8192 cols=4096 tokens=8 reps=5 ms=2.879 gmac_s=93.25 weight_gbs=93.25
+RESULT fmt=int8 rows=8192 cols=4096 tokens=32 reps=5 ms=10.425 gmac_s=102.99 weight_gbs=102.99
+RESULT fmt=int8 rows=8192 cols=4096 tokens=1024 reps=3 ms=286.510 gmac_s=119.93 weight_gbs=119.93
+RESULT fmt=int8 rows=14336 cols=4096 tokens=8 reps=5 ms=4.553 gmac_s=103.17 weight_gbs=103.17
+RESULT fmt=int8 rows=14336 cols=4096 tokens=32 reps=5 ms=16.579 gmac_s=113.34 weight_gbs=113.34
+RESULT fmt=int8 rows=14336 cols=4096 tokens=1024 reps=3 ms=500.295 gmac_s=120.19 weight_gbs=120.19
+RESULT fmt=fp16 rows=4096 cols=4096 tokens=8 reps=5 ms=2.326 gmac_s=57.70 weight_gbs=115.41
+RESULT fmt=fp16 rows=4096 cols=4096 tokens=32 reps=5 ms=6.480 gmac_s=82.85 weight_gbs=165.71
+RESULT fmt=fp16 rows=4096 cols=4096 tokens=1024 reps=3 ms=167.205 gmac_s=102.75 weight_gbs=205.49
+RESULT fmt=fp16 rows=8192 cols=4096 tokens=8 reps=5 ms=3.467 gmac_s=77.43 weight_gbs=154.87
+RESULT fmt=fp16 rows=8192 cols=4096 tokens=32 reps=5 ms=12.076 gmac_s=88.92 weight_gbs=177.83
+RESULT fmt=fp16 rows=8192 cols=4096 tokens=1024 reps=3 ms=335.304 gmac_s=102.47 weight_gbs=204.95
+RESULT fmt=fp16 rows=14336 cols=4096 tokens=8 reps=5 ms=5.304 gmac_s=88.56 weight_gbs=177.12
+RESULT fmt=fp16 rows=14336 cols=4096 tokens=32 reps=5 ms=19.269 gmac_s=97.51 weight_gbs=195.03
+RESULT fmt=fp16 rows=14336 cols=4096 tokens=1024 reps=3 ms=582.483 gmac_s=103.23 weight_gbs=206.46
+[ufs] trial=0 bytes=117440512 ms=104.500 GB/s=1.124
+[ufs] trial=1 bytes=117440512 ms=56.236 GB/s=2.088
+[ufs] trial=2 bytes=117440512 ms=46.700 GB/s=2.515
+[ufs] median GB/s=2.088

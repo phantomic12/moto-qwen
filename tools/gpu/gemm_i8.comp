@@ -1,0 +1,50 @@
+#version 450
+layout(local_size_x = 64, local_size_y = 1, local_size_z = 1) in;
+
+layout(set = 0, binding = 0) readonly buffer WBuf { uint w[]; };
+layout(set = 0, binding = 1) readonly buffer XBuf { uint x[]; };
+layout(set = 0, binding = 2) writeonly buffer YBuf { float y[]; };
+
+layout(push_constant) uniform PC {
+    uint rows;
+    uint cols;
+    uint B;
+} pc;
+
+shared int sm[8][64];
+
+int s8(uint v, int sh) {
+    return int(v << uint(24 - sh)) >> 24;
+}
+
+void main() {
+    uint lane = gl_LocalInvocationID.x;
+    uint row = gl_WorkGroupID.x;
+    uint t0 = gl_WorkGroupID.y * 8u;
+    uint kwords = pc.cols >> 2;
+    uint base = row * kwords;
+    int acc[8];
+    for (int t = 0; t < 8; t++) acc[t] = 0;
+    for (uint idx = lane; idx < kwords; idx += 64u) {
+        uint wv = w[base + idx];
+        int w0 = s8(wv, 0);
+        int w1 = s8(wv, 8);
+        int w2 = s8(wv, 16);
+        int w3 = s8(wv, 24);
+        for (uint t = 0u; t < 8u; t++) {
+            uint xv = x[(t0 + t) * kwords + idx];
+            acc[t] += w0 * s8(xv, 0) + w1 * s8(xv, 8) + w2 * s8(xv, 16) + w3 * s8(xv, 24);
+        }
+    }
+    for (uint t = 0u; t < 8u; t++) sm[t][lane] = acc[t];
+    barrier();
+    for (uint off = 32u; off > 0u; off >>= 1u) {
+        if (lane < off) {
+            for (uint t = 0u; t < 8u; t++) sm[t][lane] += sm[t][lane + off];
+        }
+        barrier();
+    }
+    if (lane == 0u) {
+        for (uint t = 0u; t < 8u; t++) y[(t0 + t) * pc.rows + row] = float(sm[t][0]);
+    }
+}
