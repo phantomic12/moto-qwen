@@ -17,7 +17,8 @@ static int q4kv_prof_on(void) {
     static int on = -1;
     if (on < 0) {
         const char *e = getenv("Q4_PROFILE");
-        on = (e && *e && *e != '0') ? 1 : 0;
+        const char *c = getenv("Q4_CHUNK_PROFILE");
+        on = ((e && *e && *e != '0') || (c && *c && *c != '0')) ? 1 : 0;
     }
     return on;
 }
@@ -32,6 +33,10 @@ void q4_kv_prof_reset_bytes(void) { g_kv_read_bytes = 0; }
 static uint64_t g_pref_hc_norm_ns = 0, g_pref_hc_gate_ns = 0, g_pref_hc_comb_ns = 0;
 static uint64_t g_pref_recr_ns = 0, g_pref_full_attn_ns = 0;
 static uint64_t g_pref_hc_spin_ns = 0, g_pref_ple_spin_ns = 0;
+static uint64_t g_fa_phase_ns[4] = {0, 0, 0, 0}; /* score, softmax, value, gate */
+void q4_pref_full_attn_phase_ns(uint64_t *out4) {
+    for (int i = 0; i < 4; ++i) out4[i] = g_fa_phase_ns[i];
+}
 extern uint64_t q4_pool_spin_ns(void);
 extern int q4_prefill_dyn_on(void);
 uint64_t q4_pref_hc_spin_ns(void) { return g_pref_hc_spin_ns; }
@@ -45,6 +50,7 @@ void q4_pref_prof_reset(void) {
     g_pref_hc_norm_ns = 0; g_pref_hc_gate_ns = 0; g_pref_hc_comb_ns = 0;
     g_pref_recr_ns = 0; g_pref_full_attn_ns = 0;
     g_pref_hc_spin_ns = 0; g_pref_ple_spin_ns = 0;
+    for (int i = 0; i < 4; ++i) g_fa_phase_ns[i] = 0;
 }
 
 static uint16_t f32_to_fp16(float f) {
@@ -725,6 +731,16 @@ static inline void q4kv_axpy_turbo4_regs(float *ap, float32x4_t p, const float *
         vst1q_f32(ap + i, vfmaq_f32(vld1q_f32(ap + i), vld1q_f32(v + i), p));
 }
 
+static int q4_fa_flag(const char *name, int def) {
+    const char *e = getenv(name);
+    if (!e || !*e) return def;
+    return *e != '0';
+}
+
+static __thread float *g_fa_tls_scores = NULL;
+static __thread size_t g_fa_tls_scores_cap = 0;
+static __thread float *g_fa_tls_acc = NULL;
+
 static void q4_kv_full_chunk_row_neon(void *vc, uint64_t row) {
     Q4FullBatchCtx *c = (Q4FullBatchCtx *)vc;
     uint64_t t0 = row * c->Q;
@@ -734,55 +750,133 @@ static void q4_kv_full_chunk_row_neon(void *vc, uint64_t row) {
     int kfmt = g_kfmt[c->slot], vfmt = g_vfmt[c->slot];
     size_t kbpb = kfmt == Q4KV_FMT_Q8_0 ? 34u : (kfmt == Q4KV_FMT_F32C ? 128u : 18u);
     size_t vbpb = vfmt == Q4KV_FMT_Q8_0 ? 34u : (vfmt == Q4KV_FMT_F32C ? 128u : 18u);
-    float *scores = (float *)malloc((size_t)qcnt * 16ULL * (size_t)npos_max * sizeof(float));
-    float *acc = (float *)malloc((size_t)qcnt * 16ULL * 256ULL * sizeof(float));
-    if (!scores || !acc) { free(scores); free(acc); return; }
-    memset(acc, 0, (size_t)qcnt * 16ULL * 256ULL * sizeof(float));
+    size_t sc_need = (size_t)qcnt * 8ULL * (size_t)npos_max;
+    if (sc_need > g_fa_tls_scores_cap) {
+        float *p = (float *)realloc(g_fa_tls_scores, sc_need * sizeof(float));
+        if (!p) return;
+        g_fa_tls_scores = p; g_fa_tls_scores_cap = sc_need;
+    }
+    if (!g_fa_tls_acc) {
+        g_fa_tls_acc = (float *)malloc(4ULL * 8ULL * 256ULL * sizeof(float));
+        if (!g_fa_tls_acc) return;
+    }
+    float *scores = g_fa_tls_scores;
+    float *acc = g_fa_tls_acc;
+    static int cached_fs = -1, cached_fso = -1;
+    if (cached_fs < 0) cached_fs = q4_fa_flag("Q4_FA_SCORE_REPACK", 1);
+    if (cached_fso < 0) cached_fso = q4_fa_flag("Q4_FA_SOFT_FUSE", 1);
+    int fast_score = cached_fs && qcnt == 4ULL;
+    int fast_soft = cached_fso;
+    float mx[4 * 8];
+    float inv[4 * 8];
+    int pf = q4kv_prof_on();
+    uint64_t ph[4] = {0, 0, 0, 0};
     for (uint64_t kvh = 0; kvh < 2ULL; kvh++) {
         uint64_t base_head = kvh * 8ULL;
-        for (uint64_t j = 0; j < npos_max; j++) {
-            const uint8_t *kp = kv_ptr(0, c->slot, kvh, j);
-            if (!kp) continue;
-            float32x4_t ak[8 * 8];
-            for (uint64_t q = 0; q < qcnt; ++q)
-                for (uint64_t h = 0; h < 8ULL; ++h) ak[q * 8 + h] = vdupq_n_f32(0.0f);
-            for (int b = 0; b < 8; b++) {
-                float32x4_t f[8];
-                q4kv_deq32_regs(kp + (size_t)b * kbpb, kfmt, f);
-                int base = b * 32;
-                for (uint64_t q = 0; q < qcnt; ++q) {
-                    const float *qbase = c->qn_all + (t0 + q) * 4096ULL + base_head * 256ULL;
-                    for (uint64_t h = 0; h < 8ULL; ++h) {
-                        const float *qp = qbase + h * 256ULL + base;
-                        float32x4_t a = ak[q * 8 + h];
-                        for (int k = 0; k < 8; k++)
-                            a = vfmaq_f32(a, vld1q_f32(qp + k * 4), f[k]);
-                        ak[q * 8 + h] = a;
+        memset(acc, 0, (size_t)qcnt * 8ULL * 256ULL * sizeof(float));
+        if (fast_soft)
+            for (uint64_t qi = 0; qi < 32ULL; ++qi) mx[qi] = -3.402823466e+38f;
+        uint64_t tp0 = pf ? q4kv_now_ns() : 0ULL;
+        if (fast_score) {
+            for (uint64_t j = 0; j < npos_max; j++) {
+                const uint8_t *kp = kv_ptr(0, c->slot, kvh, j);
+                if (!kp) continue;
+                for (uint64_t ht = 0; ht < 8ULL; ht += 4ULL) {
+                    float32x4_t ac[4][4];
+                    for (int q = 0; q < 4; q++)
+                        for (int hh = 0; hh < 4; hh++) ac[q][hh] = vdupq_n_f32(0.0f);
+                    for (int b = 0; b < 8; b++) {
+                        float32x4_t f[8];
+                        q4kv_deq32_regs(kp + (size_t)b * kbpb, kfmt, f);
+                        int base = b * 32;
+                        #pragma clang loop unroll(full)
+                        for (int q = 0; q < 4; q++) {
+                            const float *qbase = c->qn_all + (t0 + (uint64_t)q) * 4096ULL + base_head * 256ULL;
+                            #pragma clang loop unroll(full)
+                            for (int hh = 0; hh < 4; hh++) {
+                                const float *qp = qbase + (ht + (uint64_t)hh) * 256ULL + base;
+                                float32x4_t a = ac[q][hh];
+                                #pragma clang loop unroll(full)
+                                for (int k = 0; k < 8; k++)
+                                    a = vfmaq_f32(a, vld1q_f32(qp + k * 4), f[k]);
+                                ac[q][hh] = a;
+                            }
+                        }
+                    }
+                    for (uint64_t q = 0; q < 4ULL; ++q) {
+                        uint64_t npos_q = c->start + t0 + q + 1ULL;
+                        if (j >= npos_q) continue;
+                        for (uint64_t hh = 0; hh < 4ULL; ++hh) {
+                            uint64_t h = ht + hh;
+                            float sv = vaddvq_f32(ac[q][hh]) * 0.0625f;
+                            scores[(q * 8ULL + h) * npos_max + j] = sv;
+                            if (fast_soft && sv > mx[q * 8ULL + h]) mx[q * 8ULL + h] = sv;
+                        }
                     }
                 }
             }
-            for (uint64_t q = 0; q < qcnt; ++q) {
-                uint64_t npos_q = c->start + t0 + q + 1ULL;
-                if (j >= npos_q) continue;
-                for (uint64_t h = 0; h < 8ULL; ++h)
-                    scores[(q * 16ULL + base_head + h) * npos_max + j] = vaddvq_f32(ak[q * 8 + h]) * 0.0625f;
+        } else {
+            for (uint64_t j = 0; j < npos_max; j++) {
+                const uint8_t *kp = kv_ptr(0, c->slot, kvh, j);
+                if (!kp) continue;
+                float32x4_t ak[8 * 8];
+                for (uint64_t q = 0; q < qcnt; ++q)
+                    for (uint64_t h = 0; h < 8ULL; ++h) ak[q * 8 + h] = vdupq_n_f32(0.0f);
+                for (int b = 0; b < 8; b++) {
+                    float32x4_t f[8];
+                    q4kv_deq32_regs(kp + (size_t)b * kbpb, kfmt, f);
+                    int base = b * 32;
+                    for (uint64_t q = 0; q < qcnt; ++q) {
+                        const float *qbase = c->qn_all + (t0 + q) * 4096ULL + base_head * 256ULL;
+                        for (uint64_t h = 0; h < 8ULL; ++h) {
+                            const float *qp = qbase + h * 256ULL + base;
+                            float32x4_t a = ak[q * 8 + h];
+                            for (int k = 0; k < 8; k++)
+                                a = vfmaq_f32(a, vld1q_f32(qp + k * 4), f[k]);
+                            ak[q * 8 + h] = a;
+                        }
+                    }
+                }
+                for (uint64_t q = 0; q < qcnt; ++q) {
+                    uint64_t npos_q = c->start + t0 + q + 1ULL;
+                    if (j >= npos_q) continue;
+                    for (uint64_t h = 0; h < 8ULL; ++h) {
+                        float sv = vaddvq_f32(ak[q * 8 + h]) * 0.0625f;
+                        scores[(q * 8ULL + h) * npos_max + j] = sv;
+                        if (fast_soft && sv > mx[q * 8ULL + h]) mx[q * 8ULL + h] = sv;
+                    }
+                }
             }
         }
+        uint64_t tp1 = pf ? q4kv_now_ns() : 0ULL;
+        if (pf) ph[0] += tp1 - tp0;
         for (uint64_t q = 0; q < qcnt; ++q) {
             uint64_t npos_q = c->start + t0 + q + 1ULL;
             for (uint64_t h = 0; h < 8ULL; ++h) {
-                float *sc = scores + (q * 16ULL + base_head + h) * npos_max;
-                float mx = sc[0];
-                for (uint64_t j = 1ULL; j < npos_q; j++) if (sc[j] > mx) mx = sc[j];
-                float sum = 0.0f;
-                for (uint64_t j = 0; j < npos_q; j++) {
-                    float ev = expf(sc[j] - mx);
-                    sc[j] = ev; sum += ev;
+                float *sc = scores + (q * 8ULL + h) * npos_max;
+                if (fast_soft) {
+                    float mxv = mx[q * 8ULL + h];
+                    float sum = 0.0f;
+                    for (uint64_t j = 0; j < npos_q; j++) {
+                        float ev = expf(sc[j] - mxv);
+                        sc[j] = ev; sum += ev;
+                    }
+                    inv[q * 8ULL + h] = 1.0f / sum;
+                } else {
+                    float mxv = sc[0];
+                    for (uint64_t j = 1ULL; j < npos_q; j++) if (sc[j] > mxv) mxv = sc[j];
+                    float sum = 0.0f;
+                    for (uint64_t j = 0; j < npos_q; j++) {
+                        float ev = expf(sc[j] - mxv);
+                        sc[j] = ev; sum += ev;
+                    }
+                    float iv = 1.0f / sum;
+                    for (uint64_t j = 0; j < npos_q; j++) sc[j] *= iv;
                 }
-                float inv = 1.0f / sum;
-                for (uint64_t j = 0; j < npos_q; j++) sc[j] *= inv;
             }
         }
+        uint64_t tp2 = pf ? q4kv_now_ns() : 0ULL;
+        if (pf) ph[1] += tp2 - tp1;
         for (uint64_t j = 0; j < npos_max; j++) {
             const uint8_t *vp = kv_ptr(1, c->slot, kvh, j);
             if (!vp) continue;
@@ -792,8 +886,11 @@ static void q4_kv_full_chunk_row_neon(void *vc, uint64_t row) {
                 uint64_t npos_q = c->start + t0 + q + 1ULL;
                 if (j >= npos_q) continue;
                 qvalid++;
-                for (uint64_t h = 0; h < 8ULL; ++h)
-                    pv[q * 8 + h] = vdupq_n_f32(scores[(q * 16ULL + base_head + h) * npos_max + j]);
+                for (uint64_t h = 0; h < 8ULL; ++h) {
+                    float p = scores[(q * 8ULL + h) * npos_max + j];
+                    if (fast_soft) p = p * inv[q * 8ULL + h];
+                    pv[q * 8 + h] = vdupq_n_f32(p);
+                }
             }
             if (!qvalid) continue;
             if (vfmt == Q4KV_FMT_TURBO4) {
@@ -803,8 +900,7 @@ static void q4_kv_full_chunk_row_neon(void *vc, uint64_t row) {
                 for (uint64_t q = 0; q < qcnt; ++q) {
                     if (c->start + t0 + q + 1ULL <= j) continue;
                     for (uint64_t h = 0; h < 8ULL; ++h) {
-                        uint64_t gh = base_head + h;
-                        float *ap = acc + (q * 16ULL + gh) * 256ULL;
+                        float *ap = acc + (q * 8ULL + h) * 256ULL;
                         q4kv_axpy_turbo4_regs(ap, pv[q * 8 + h], vtmp);
                     }
                 }
@@ -816,29 +912,30 @@ static void q4_kv_full_chunk_row_neon(void *vc, uint64_t row) {
                     for (uint64_t q = 0; q < qcnt; ++q) {
                         if (c->start + t0 + q + 1ULL <= j) continue;
                         for (uint64_t h = 0; h < 8ULL; ++h) {
-                            uint64_t gh = base_head + h;
-                            float *ap = acc + (q * 16ULL + gh) * 256ULL;
+                            float *ap = acc + (q * 8ULL + h) * 256ULL;
                             q4kv_axpy32_regs(ap + off, pv[q * 8 + h], f);
                         }
                     }
                 }
             }
         }
+        uint64_t tp3 = pf ? q4kv_now_ns() : 0ULL;
+        if (pf) ph[2] += tp3 - tp2;
         for (uint64_t q = 0; q < qcnt; ++q) {
             for (uint64_t h = 0; h < 8ULL; ++h) {
                 uint64_t gh = base_head + h;
                 const float *gp = c->gate_all + (t0 + q) * 4096ULL + gh * 256ULL;
                 float *op = c->gated_all + (t0 + q) * 4096ULL + gh * 256ULL;
-                const float *ap = acc + (q * 16ULL + gh) * 256ULL;
+                const float *ap = acc + (q * 8ULL + h) * 256ULL;
                 for (int d = 0; d < 256; d++) {
                     float sig = 1.0f / (1.0f + expf(-gp[d]));
                     op[d] = ap[d] * sig;
                 }
             }
         }
+        if (pf) ph[3] += q4kv_now_ns() - tp3;
     }
-    free(scores);
-    free(acc);
+    if (pf) for (int i = 0; i < 4; ++i) __atomic_fetch_add(&g_fa_phase_ns[i], ph[i], __ATOMIC_RELAXED);
 }
 
 static void q4_kv_prefill_attn_all_neon(uint64_t slot, uint64_t start, uint64_t B,
