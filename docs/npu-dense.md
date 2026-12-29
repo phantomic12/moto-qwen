@@ -1210,3 +1210,73 @@ met**. Landed ring4 all-hooks gives **37.28 s** (from 44.64 s deployed split)
 with passing accuracy gates. Blockers to <35 s: both HC NPU projections are
 slower than CPU (4.90 s worse for up-only), and the remaining QK/router ideas
 are analysis only.
+
+### 10.13 W4 block-64 expert payload test (2026-12-29)
+
+Rebuilt one block (block 24, which routes 164 distinct experts at B=1024)
+with `make_block_b64_w4_expert.py` and `build_block_w4.sh`: 40 MatMuls per
+expert (32 gate+up K-slices of 64, 8 down K-slices of 64), QNN per-row W4
+weights so each 64-wide slice has one scale per output channel. All 164
+contexts built (2,527,232-2,588,672 B each); the weights buffer is padded to
+4,194,304 B, and the used payload is **2,383,872 B/expert** (max last nonzero
+2,383,099 + page pad) versus **3,203,840 B** W8: only **-25.6%**, not the
+2-4x expected from the nominal 4-bit size. QNN adds scales and per-MatMul
+alignment.
+
+2-bit is not available. `--weights_bitwidth 2` is accepted but emits
+`SFIXED_POINT_8` for all 40 weight tensors (bin 3,174,400 B), the same 8-bit
+container as W8. QAIRT 2.53 has no 2-bit weight type on this path, so no
+2-bit context or accuracy run was made.
+
+Measured NPU execution (`qnn_layer run`, Bshape=64): expert-0 context with
+expert-0 blob, 32 passes, exec **157.9 ms = 4.935 ms/call**; expert-100
+context with expert-100 blob, 32 passes, exec **203.6 ms = 6.362 ms/call**.
+W8 runtime block 24 baseline (`bench/moering_r4_b1024_v4.log`): 243 passes,
+exec 240.1 ms = **0.988 ms/call**. The block-64 W4 graph is **5.0-6.4x
+slower per call** than W8. Projected block 24 exec is 1.20-1.55 s vs 0.24 s;
+projected 40-block exec over 8,107 passes is 40-51 s vs 10.6 s W8 (+29-40 s).
+Read would fall from 25.97 GB to about 19.3 GB (2.38/3.20), and read span at
+2.04 GB/s from 12.7 s to about 9.5 s (-3.2 s), so the net is much worse.
+
+Runtime blocker: the current one-context-per-block blob-swap design does not
+work for these W4 contexts. With block 24 W4 dense file and shared context,
+the first `graphExecute` failed with `rc=0x3eb` (QNN_COMMON_ERROR_SYSTEM).
+`qnn_layer run` proved that context e0 + e0 blob works, but context e0 + e10
+or e100 blob also fails `0x3eb`, while context e100 + e100 blob works. The
+W4 K-split weights-buffer layout is expert-specific, so 164 contexts cannot
+share one any more. Full B=1024 chunk read span, B=31 `sum_nll` and pooled
+24-set accuracy were therefore **not measured**; no full chunk was run and
+no deploy was made. `Q4_MOE_NPU` on the deployed binary is unchanged; the
+W4 candidate was not deployed.
+
+Offline check of the same block-64 symmetric W4 weights on block-24 routed
+rows (vs float): expert 0 (114 rows) gate+up rel_L2 0.0805, full 0.1448;
+expert 10 (32 rows) 0.0877 / 0.1540; expert 100 (45 rows) 0.0841 / 0.1589.
+Block-32 symmetric on the same rows is 0.0663-0.0740 / 0.1287-0.1386; W8 is
+about 0.0065-0.012. These are above the W8 error, and because the engine
+could not execute the W4 blobs, the accuracy gate did not run. Result: int4
+block-64 is a no-go; 2-bit is unsupported; keep the current W8 MoE payload.
+Evidence: `bench/w4_block64_summary.txt`, `bench/w4_blk24_b31.log`.
+
+### 10.14 QK answer for the 10 full-attention layers (analysis only)
+
+Full-attention layers are `il%4==3` (10 layers). Each has 16 query heads of
+256 dims and 2 KV heads of 256 dims (GQA 8:1), scale 0.0625, causal mask and
+a sigmoid output gate. In the B=1024 prefill the CPU path uses q8_0 KV cache
+and batches Q=4 tokens per worker (`q4_kv_attn_full_batch`). Current
+score+softmax+value is 2,493.926 + 616.954 + 2,452.440 = **5,563.3 ms** over
+the 10 layers.
+
+One reusable graph is feasible for one sequence length: Q[1024,16,256],
+K/V[1024,2,256], causal mask, softmax and PV fused, output gated attention
+[1024,16,256]; the graph has no layer weights, so the same context can serve
+all 10 layers. Dense-mask compute is 2 x 16 x 256 x 1024 x 1024 = 4.3 GMAC
+per QK, 4.3 GMAC per PV, 8.6 GMAC/layer and 86 GMAC for 10 layers, about
+0.3-0.6 s at HTP rates. Inputs are about 8 MB Q + 1 MB K + 1 MB V and output
+8 MB gated attention per layer (no 16M-value score matrix if softmax/PV are
+fused). The catch is static QNN shapes: cached-prefix lengths change (1k,
+2k, 4k, 8k, 16k), so it needs one context per length bucket, or a B=1 decode
+graph; the q8_0 KV cache also needs unpacking before transfer. Estimated
+actual saving is **2-3.5 s off 5.56 s** (NPU compute 0.3-0.6 s plus unpack/
+transfer overhead), not the full 5.56 s. This is an estimate only; no QK graph
+was built or measured.

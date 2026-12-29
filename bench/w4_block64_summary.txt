@@ -1,0 +1,35 @@
+W4 block-64 expert payload test, block 24 (2026-12-29), phone server stopped.
+
+Build: tools/npu/npu-expert/make_block_b64_w4_expert.py and build_block_w4.sh
+(QAIRT 2.53, v73, 40 MatMuls: 32 gate+up K-slices of 64 + 8 down K-slices of 64).
+164 routed experts of block 24 built, 0 failures; contexts 2,527,232-2,588,672 B.
+Weights buffer reported by contextGetProperty: 4,194,304 B (4 MiB padded).
+Used payload: 2,383,872 B/expert (max last nonzero 2,383,099 + page pad), vs
+3,203,840 B for the W8 payload: -25.6%.
+2-bit: --weights_bitwidth 2 is accepted but emits SFIXED_POINT_8 (40 tensors,
+bin 3,174,400 B). QNN 2.53 has no 2-bit weight type; no 2-bit test.
+
+NPU execution (qnn_layer run, Bshape=64, expert 0 context+blob):
+32 passes exec_ms=157.9 -> 4.935 ms/call; expert 100 context+blob:
+32 passes exec_ms=203.6 -> 6.362 ms/call.
+W8 runtime block 24 baseline (bench/moering_r4_b1024_v4.log):
+experts=165 passes=243 exec_ms=240.1 -> 0.988 ms/call.
+W4 block-64 is 5.0-6.4x slower per call. Projected block 24 exec:
+243 x 4.935-6.362 = 1.20-1.55 s vs 0.24 s W8; 40-block projection over
+8,107 passes = 40-51 s vs 10.6 s W8 (+29-40 s).
+
+Runtime test: one block 24 W4 dense file (164 experts, P=2,383,872) with the
+shared block-24 context failed at graphExecute rc=0x3eb (QNN_COMMON_ERROR_SYSTEM)
+on the first routed expert. qnn_layer run proved that context e0 with its own
+e0 blob works, but context e0 with e10 or e100 blob also fails rc=0x3eb;
+e100 context with e100 blob works. The W4 K-split weights buffer layout is
+expert-specific, so the current one-context-per-block blob-swap design cannot
+stream these W4 blobs. Full B=1024 chunk, read span, B=31 sum_nll gate and
+pooled 24-set were not measured. No deploy.
+
+Offline block-64 symmetric W4 accuracy (block 24 real routed rows, vs float):
+expert 0 (114 rows) gate_up rel_L2 0.0805, full 0.1448;
+expert 10 (32 rows) 0.0877 / 0.1540;
+expert 100 (45 rows) 0.0841 / 0.1589.
+Block-32 symmetric on the same rows: 0.0663-0.0740 / 0.1287-0.1386.
+These are above the W8 error (~0.0065-0.012) and no pooled gate was possible.
