@@ -2353,3 +2353,23 @@ B=31/255/1024 gates stayed bit-identical.
 3-run median chunk bench (`bench/item2_bench.json`): **68,525.4 ms** at
 1,829.2 MHz (65,610.1 / 68,525.4 / 68,773.4), vs 70,964.6 ms in Step 45
 (-2.4 s, -3.4%); norm section median 13,197.8 ms (item1 15,077.7 ms).
+
+## Step 47: routed MoE structural check (no math change)
+
+The routed expert path already runs the structural layout from the dense
+kernels: IQ1_S/IQ2_XXS fast gate/up and down kernels load the packed block
+grid rows once into registers and keep 8-token tiles in vector registers;
+IQ1_M/IQ2_XS keep their specialized paths. Measured per-kernel rates in the
+Step 46 bench (`prefill_moe_types`): IQ1S gate 54.64 GMAC/s, IQ1M 32.77,
+IQ2XXS gate 53.26 and down 52.60, IQ2XS down 38.13; total 48.29 GMAC/s
+(1,030.8 GMAC in 21.35 s, including pool spin).
+
+The remaining structural tail was the dynamic work chunk: route, gate and
+down all fetched 2 work items per atomic. A 1-item chunk (`Q4_MOE_CHUNK1`,
+default on) cut the measured gate spin from 478.5 to ~449-499 ms and down
+spin from 788.1 to ~520-588 ms, with bit-identical B=31 (148.5033031716549).
+However the 3-run median (bench/item3_bench.json) was 68,702.3 ms at
+1,828.5 MHz with all three using chunk 1 (and 69,602.0 ms at 1,824.8 MHz
+with gate back on chunk 2), versus 68,525.4 ms in Step 46; the extra
+per-item atomics offset the tail-spin saving in the noise. The change is
+reverted, so the MoE math and scheduling stay as in Step 46.
