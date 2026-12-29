@@ -2240,3 +2240,35 @@ PLE projection 2.4-2.9 s). `q4_hc_run`, `q4_prefill_ple_emb` and
 `q4_prefill_ple_post` now use the dynamic stealer when `Q4_PREFILL_DYN` is on
 (default); `=0` keeps the static split. Output rows are independent, so
 gates stay bit-identical.
+
+## Step 43: Q4_K QKV pre-decoded row layout and 3-token register tile (2a/2b)
+
+The old `q4_qkv_batch_q4k_fast_row` decoded the row's nibbles and scales once
+per row-block into 16 long-lived vector registers, then looped all 128 tokens
+with the float accumulators (`acc` 8 + `am` 4 per token) in stack arrays and
+updated them per token-block. A row is now pre-decoded once at the top of the
+row into aligned arrays: flattened int8 nibble values in activation order
+(`wdec`, 256 B/block), separate uint8 per-32 scales (`rsc`), per-block minima
+(`rmn`) and block scales (`rws`/`rwmin`). This is done per row in a reusable
+stack buffer instead of a persistent load-time cache: a decoded copy of the
+30 recurrent QKV tensors is ~826 MB, and the phone has only 7.5 GB RAM with
+~5 GB of page cache that the routed MoE reads from; per-row repack keeps
+memory flat and costs <0.5% of row work.
+
+The hot loop now tiles 3 tokens, keeps the 12 accumulators plus the 6 int32
+lump accumulators in registers across the 8 blocks, streams the 16 weight
+vectors from the decoded row per k-step (`#pragma clang loop unroll(disable)`),
+and uses the same double-FMA rounding order as before. A 4-token tile spilled
+4 vector registers (clang -O2 -S); the 3-token tile compiles to **0 vector
+stack spills and 0 vector stack reloads**. The old kernel stays as
+`Q4_PREFILL_QKV_REPACK=0` (default on).
+
+Single profile run at similar clocks (Q4_K QKV kernel, 30 calls):
+
+| Kernel version | Avg big clock | QKV Q4_K ms | GFLOP/s |
+|---|---:|---:|---:|
+| old block-outer | 2,742.0 MHz | 15,531.3 | 99.55 |
+| decoded row + 3-token tile (double FMA) | 2,645.2 MHz | 15,626.7 | 98.95 |
+
+Clock-normalised the tile kernel is about +3% faster. B=31 stayed bit-exact
+(`148.5033031716549`).
