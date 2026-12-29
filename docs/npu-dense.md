@@ -1118,3 +1118,95 @@ not comparable to the deployed all-hooks chunk; no redeploy was made. Phone
 `747137aebf94041ef2956e236853e048`), same rollback binary (md5
 `34eb07aef049a90339960dc63f49e0ed`), same KV dir and config; PID 12049 /
 12057, `/healthz` = `ok`, MemAvailable 5,160,376 kB.
+
+### 10.12 Ring MoE all hooks, HC NPU attempts, QK/router analysis (2026-12-29)
+
+Step 1: ring MoE all-hooks B=1024 chunk, warmed and cooled phone.
+`Q4_MOE_NPU=1` plus all dense hooks, phone stopped server:
+
+| Run | Ring 4 cooled total ms | Ring 4 warm ms | Ring 3 cooled total ms | Ring 3 warm ms |
+|---|---:|---:|---:|---:|
+| All-hooks B=1024 | **37,282.693** | 37,608.915 | 37,218.381 | 38,088.706 |
+
+Ring 4 cooled section table vs deployed dense64 baseline (44,637.174 ms):
+
+| Section | Before ms | Ring4 after ms |
+|---|---:|---:|
+| attention_qkv_projection | 5,677.362 | 4,897.039 |
+| attention_scores_softmax | 3,780.089 | 2,836.009 |
+| attention_output_projection | 1,484.696 | 1,170.653 |
+| attention_kv_write | 41.875 | 24.756 |
+| dense_shared_ffn | 6.767 | 7.992 |
+| routed_expert_moe (CPU) | 20,605.952 | 0.150 |
+| moe_router_quant_group | 1,750.318 | 19,264.053 |
+| norm_elementwise | 10,541.047 | 8,366.836 |
+| lm_head_sampling | 98.344 | 38.334 |
+| remainder | 650.723 | 676.871 |
+
+Ring4 details: hc_mix 5,691.513 (lowrank subset 3,927.740, norm 274.3,
+HC low-rank hook 30.0), hc_combine 1,350.264, PLE 1,003.649, embed 13.962,
+full scores 847.182, recurrent core 1,988.826, full-attn prep 307.448;
+`q4_chunk_fa`: score 2,493.926, softmax 616.954, value 2,452.440, gate
+400.389; recr conv 534.760, head 1,450.532. Ring4 MoE stream sum over 40
+blocks: total 16,351.8 ms, setup 1,167.4, wait_copy 510.6, exec 12,703.7,
+pread sum 21,297.4, prep 498.1, acc 1,865.0. Gap between stream and section
+`moe_router_quant_group` (19,264.1 ms) is **2,912 ms** of CPU routing,
+gating, quantisation and grouping.
+
+Accuracy: B=31 ring4 gate (`bench/moering_gate_b31.log`) sum_nll
+147.731449 (CPU 148.503303, HF ref 153.850686, delta vs CPU -0.519%).
+Pooled 24-set gate with ring4 + `Q4_MOE_NPU=1` (`bench/npu_corpus/`,
+`evaluate_moe.py`, `results_moe.tsv`): tokens 11,278; ref 16,318.927182;
+CPU 15,009.964067; MoE 15,090.893684; CPU pool distance 1,308.963114;
+MoE distance **1,228.033498**; gap **-80.929617**; wins 19/24; worst
+passage19 +1.7093% (<2%). **PASS**. Ring4 was deployed because its cooled
+mean slightly beat ring3 (37.45 s vs 37.65 s across paired runs) and the
+gate passed. Default `Q4_MOE_NPU` is now ON when unset (`=0` disables);
+default ring depth stays 4. Deployed `/data/local/tmp/qwen4_stack_16k_cache`
+md5 **025b9b3d1d132c41fd1b23ee74c3fb4a**; rollback
+`/data/local/tmp/qwen4_stack_16k_cache_rollback` md5
+**747137aebf94041ef2956e236853e048**. `:8090` restarted with the prior env
+and `/healthz` = `ok`.
+
+Step 2: HC mix and HC low-rank on the NPU. HC calibration dump produced 160
+real per-layer f32 inputs and block-64 contexts were built on v73 (down
+[1024,8192]->[1024,260] Q8_0, up [1024,256]->[1024,8192] Q4_K). A runtime
+SIGSEGV was fixed: Blood passes array length after each array pointer in
+extern calls, so the C hook signatures need `xlen`/`ylen`. Measured alone:
+- HC up on NPU: 41.8 ms per call at B=1024; full all-layers B=1024 chunk
+  **42,187.266 ms** vs 37,282.693 ms baseline (norm_elementwise 11,023.974,
+  hc_mix 7,963.872, hc_lowrank_proj 5,856.218, scores 3,457.687, QKV
+  5,435.332). From 42.19 s it adds 4.90 s; up projection is slower than
+  the CPU path.
+- HC down on NPU: layer 0 B=31 synchronization run measured attention down
+  106.689 ms and FFN down 48.402 ms per call (fixed B=1024 graph cost).
+  Both are slower than the CPU path.
+
+Both HC projections are slower on the NPU than on the CPU, so neither is
+deployed; `Q4_HC_NPU_DOWN` and `Q4_HC_NPU_UP` remain off and CPU fallback is
+the default. HC combine was skipped because the two larger HC pieces already
+lost and combine is small. Down contexts built 72/80 when stopped; the
+remaining build was cancelled. No HC accuracy gate was run because no HC
+candidate beat CPU.
+
+Step 3: attention QK graph feasibility and router gap. Full-attention QK
+scores exist only in the 10 full-attention layers (`il%4==3`), not 30; the
+other 30 layers are recurrent SSM and have no QK matmul. One reusable
+dynamic-Q/K graph with causal mask/softmax could serve all 10 layers. Full
+QK matmul is about 4.3 GMAC/layer, 43 GMAC for 10 layers, roughly 0.15-0.3 s
+of NPU compute, but the score matrix is about 16M values/layer (32-64 MB)
+unless softmax/value is fused. Estimated gain with QK+softmax+PV fused is
+about 2-3.5 s off the current score+softmax+value (about 5.56 s), subject to
+memory/transfer verification; no QK graph was built.
+
+Router gap 2,912 ms goes to CPU routing: `q4_moe_route_finish` router GEMM
+(256x2048 per token), 256-way softmax/top8, Q8_K activation quant and
+shared-gate dot, plus stream setup/prep/acc. Trimming options are vector or
+fused softmax/top-k and quantisation; partial offload of the router matmul
+is possible but not implemented.
+
+Result against target: target chunk <35 s with accuracy passing is **not
+met**. Landed ring4 all-hooks gives **37.28 s** (from 44.64 s deployed split)
+with passing accuracy gates. Blockers to <35 s: both HC NPU projections are
+slower than CPU (4.90 s worse for up-only), and the remaining QK/router ideas
+are analysis only.

@@ -921,7 +921,7 @@ static MoeStream g_ms;
 
 static int moe_stream_enabled(void) {
     const char *e = getenv("Q4_MOE_NPU");
-    if (!e || !*e) return 0; // default off
+    if (!e || !*e) return 1; // default on after ring4 pooled gate pass
     return strcmp(e, "0") != 0;
 }
 
@@ -2609,10 +2609,12 @@ typedef struct {
 struct DenseNpuCfg {
     const char *tag, *env, *bin_env, *bin_def, *layer_env, *dump_env, *ctx_prefix, *blob_prefix, *blob_dir_env;
     size_t in_cols, out_rows;
+    int default_off;
 };
 
 static DenseNpuState g_attn;
 static DenseNpuState g_ffn;
+static DenseNpuState g_hc_ad, g_hc_au, g_hc_fd, g_hc_fu;
 static const DenseNpuCfg g_attn_cfg = {
     "attn_npu", "Q4_ATTN_NPU", "Q4_ATTN_NPU_BIN",
     "/data/local/tmp/npu-dense/ctx/attn_out_tree_l0_b1024_a16.htp.bin", "Q4_ATTN_NPU_LAYER",
@@ -2621,7 +2623,23 @@ static const DenseNpuCfg g_attn_cfg = {
 static const DenseNpuCfg g_ffn_cfg = {
     "ffn_npu", "Q4_FFN_NPU", "Q4_FFN_NPU_BIN",
     "/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l0_b1024_a16.htp.bin", "Q4_FFN_NPU_LAYER",
-    "Q4_FFN_NPU_DUMP", "ffn_shx_tree_l", "ffn_l", "Q4_FFN_NPU_BLOB_DIR", 2048u, 2048u
+    "Q4_FFN_NPU_DUMP", "ffn_shx_tree_l", "ffn_l", "Q4_FFN_NPU_BLOB_DIR", 2048u, 2048u, 0
+};
+static const DenseNpuCfg g_hc_ad_cfg = {
+    "hc_attn_down_npu", "Q4_HC_NPU_DOWN", "", "", "Q4_HC_NPU_LAYER",
+    "Q4_HC_NPU_DOWN_DUMP", "hc_attn_down_l", "hc_ad_l", "Q4_HC_NPU_BLOB_DIR", 8192u, 260u, 1
+};
+static const DenseNpuCfg g_hc_au_cfg = {
+    "hc_attn_up_npu", "Q4_HC_NPU_UP", "", "", "Q4_HC_NPU_LAYER",
+    "Q4_HC_NPU_UP_DUMP", "hc_attn_up_l", "hc_au_l", "Q4_HC_NPU_BLOB_DIR", 256u, 8192u, 1
+};
+static const DenseNpuCfg g_hc_fd_cfg = {
+    "hc_ffn_down_npu", "Q4_HC_NPU_DOWN", "", "", "Q4_HC_NPU_LAYER",
+    "Q4_HC_NPU_DOWN_DUMP", "hc_ffn_down_l", "hc_fd_l", "Q4_HC_NPU_BLOB_DIR", 8192u, 260u, 1
+};
+static const DenseNpuCfg g_hc_fu_cfg = {
+    "hc_ffn_up_npu", "Q4_HC_NPU_UP", "", "", "Q4_HC_NPU_LAYER",
+    "Q4_HC_NPU_UP_DUMP", "hc_ffn_up_l", "hc_fu_l", "Q4_HC_NPU_BLOB_DIR", 256u, 8192u, 1
 };
 
 static void dense_npu_report_one(DenseNpuState *s, const DenseNpuCfg *cfg) {
@@ -2638,7 +2656,8 @@ static void ffn_npu_report(void) { dense_npu_report_one(&g_ffn, &g_ffn_cfg); }
 static int dense_npu_ensure(DenseNpuState *s, const DenseNpuCfg *cfg) {
     if (!s->enabled) {
         const char *e = getenv(cfg->env);
-        s->enabled = (!e || strcmp(e, "1") == 0);
+        if (e && *e) s->enabled = (strcmp(e, "0") != 0);
+        else s->enabled = cfg->default_off ? 0 : 1;
         const char *ls = getenv(cfg->layer_env);
         const char *be = getenv(cfg->bin_env);
         if (ls && *ls) { s->all_layers = 0; s->layer = strtoull(ls, NULL, 10); }
@@ -2647,7 +2666,7 @@ static int dense_npu_ensure(DenseNpuState *s, const DenseNpuCfg *cfg) {
         char vn[64];
         snprintf(vn, sizeof(vn), "%s_VERBOSE", cfg->env);
         const char *vp = getenv(vn);
-        s->verbose = !vp || strcmp(vp, "0") != 0;
+        s->verbose = vp ? (strcmp(vp, "0") != 0) : !cfg->default_off;
         s->in_cols = cfg->in_cols;
         s->out_rows = cfg->out_rows;
     }
@@ -2743,7 +2762,7 @@ static int dense_npu_init_lib(DenseNpuState *s, const DenseNpuCfg *cfg) {
 static int dense_npu_layer_ok(DenseNpuState *s, const DenseNpuCfg *cfg, uint64_t il) {
     if (il >= 40u) return 0;
     if (!s->all_layers) return il == s->layer;
-    if (s == &g_attn && (il % 4u) == 3u) return 0;
+    if (cfg == &g_attn_cfg && (il % 4u) == 3u) return 0;
     return 1;
 }
 
@@ -2921,7 +2940,7 @@ static void dense_prefetch_later(DenseNpuState *s, const DenseNpuCfg *cfg, uint6
     if (!s->all_layers || s->pref_started) return;
     if (il >= 40u) return;
     uint64_t next;
-    if (s == &g_attn) {
+    if (cfg == &g_attn_cfg) {
         next = (il % 4u == 2u) ? il + 2u : il + 1u;
         if (next >= 40u || (next % 4u) == 3u) return;
     } else {
@@ -3037,6 +3056,35 @@ static int dense_npu_wait(DenseNpuState *s, const DenseNpuCfg *cfg, uint64_t il,
     dense_npu_maybe_dump(s, cfg, B);
     dense_prefetch_later(s, cfg, il);
     return 1;
+}
+
+// HC low-rank projection hooks. Down: x[B,8192] -> y[B,260]. Up: x[B,256] -> y[B,8192].
+// Both are opt-in (Q4_HC_NPU_DOWN=1 / Q4_HC_NPU_UP=1); CPU path stays default.
+static int hc_npu_run(DenseNpuState *s, const DenseNpuCfg *cfg, uint64_t il, uint64_t B,
+                      const float *x, size_t xlen, float *y, size_t ylen) {
+    (void)xlen; (void)ylen;
+    if (!x || !y || B == 0u || B > 1024u) return 0;
+    if (!dense_npu_prepare(s, cfg, il, B, cfg->in_cols)) return 0;
+    for (uint64_t t = 0; t < B; ++t)
+        dense_npu_quant_range(s, cfg, t, 0u, x + t * cfg->in_cols, cfg->in_cols);
+    dense_npu_done(s);
+    if (!dense_npu_start(s, cfg, il, B, cfg->in_cols)) return 0;
+    if (!dense_npu_wait(s, cfg, il, B, cfg->out_rows, 0u, 1u)) return 0;
+    const uint16_t *raw = (const uint16_t *)s->out_buf;
+    uint64_t total = B * cfg->out_rows;
+    for (uint64_t i = 0; i < total; ++i)
+        y[i] = ((float)raw[i] + (float)s->out_off) * s->out_scale;
+    return 1;
+}
+int q4_hc_npu_down(uint64_t is_ffn, uint64_t il, uint64_t B, const float *x, size_t xlen, float *y, size_t ylen) {
+    DenseNpuState *s = is_ffn ? &g_hc_fd : &g_hc_ad;
+    const DenseNpuCfg *cfg = is_ffn ? &g_hc_fd_cfg : &g_hc_ad_cfg;
+    return hc_npu_run(s, cfg, il, B, x, xlen, y, ylen);
+}
+int q4_hc_npu_up(uint64_t is_ffn, uint64_t il, uint64_t B, const float *x, size_t xlen, float *y, size_t ylen) {
+    DenseNpuState *s = is_ffn ? &g_hc_fu : &g_hc_au;
+    const DenseNpuCfg *cfg = is_ffn ? &g_hc_fu_cfg : &g_hc_au_cfg;
+    return hc_npu_run(s, cfg, il, B, x, xlen, y, ylen);
 }
 
 // Attention output hook exports.

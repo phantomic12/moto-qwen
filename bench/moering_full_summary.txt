@@ -1,0 +1,28 @@
+/data/local/tmp/moering_full_r4.log:q4_chunk_profile: B=1024 total_ms=37282.693 timed_ms=36605.822 remainder_ms=676.871
+/data/local/tmp/moering_full_r4.log:q4_chunk_section: section=attention_qkv_projection ms=4897.039 share_pct=13.13
+/data/local/tmp/moering_full_r4.log:q4_chunk_section: section=attention_scores_softmax ms=2836.009 share_pct=7.61
+/data/local/tmp/moering_full_r4.log:q4_chunk_section: section=attention_output_projection ms=1170.653 share_pct=3.14
+/data/local/tmp/moering_full_r4.log:q4_chunk_section: section=attention_kv_write ms=24.756 share_pct=0.07
+/data/local/tmp/moering_full_r4.log:q4_chunk_section: section=dense_shared_ffn ms=7.992 share_pct=0.02
+/data/local/tmp/moering_full_r4.log:q4_chunk_section: section=routed_expert_moe ms=0.150 share_pct=0.00
+/data/local/tmp/moering_full_r4.log:q4_chunk_section: section=moe_router_quant_group ms=19264.053 share_pct=51.67
+/data/local/tmp/moering_full_r4.log:q4_chunk_section: section=norm_elementwise ms=8366.836 share_pct=22.44
+/data/local/tmp/moering_full_r4.log:q4_chunk_section: section=lm_head_sampling ms=38.334 share_pct=0.10
+/data/local/tmp/moering_full_r4.log:q4_chunk_section: section=remainder ms=676.871 share_pct=1.82
+/data/local/tmp/moering_full_r4.log:q4_chunk_norm: hc_norm_ms=274.185 hc_gate_ms=317.509 hc_comb_ms=280.398 hc_lo_ms=30.034 hc_spin_ms=32.349 ple_post_ms=34.335 ple_emb_ms=14.000 ple_spin_ms=3.440
+/data/local/tmp/moering_full_r4.log:q4_chunk_detail: attn_recr_core_ms=1988.826 attn_full_scores_ms=847.182 hc_mix_ms=5691.513 hc_combine_ms=1350.264 hc_norm_ms=274.299 hc_lowrank_proj_ms=3927.740 ple_ms=1003.649 ple_proj_ms=951.851 full_attn_prep_ms=307.448 embed_ms=13.962 lm_head_final_ms=38.334 ppl_head_prep_ms=0.000 ppl_head_matmul_ms=0.000 ppl_softmax_ms=0.000 hc_spin_ms=32.349 ple_spin_ms=3.440
+/data/local/tmp/moering_full_r4.log:prefill_profile: mode=batch start=0 np=1024 new=1024 pbat=1024 batches=1 ms=37285 us_per_new=36411 gemm_total=232 gemm_gpu=0 gemm_cpu=232 pipe_async=0 pipe_sync=0 blocking_readbacks=0 cache_entries=0 cache_mb=0 cache_hits=0 cache_misses=0 cache_evictions=0
+/data/local/tmp/moering_full_r3.log:q4_chunk_profile: B=1024 total_ms=37218.381 timed_ms=36607.667 remainder_ms=610.713
+/data/local/tmp/moering_full_r3.log:q4_chunk_section: section=attention_qkv_projection ms=4926.962 share_pct=13.24
+/data/local/tmp/moering_full_r3.log:q4_chunk_section: section=attention_scores_softmax ms=2889.256 share_pct=7.76
+/data/local/tmp/moering_full_r3.log:q4_chunk_section: section=attention_output_projection ms=1181.172 share_pct=3.17
+/data/local/tmp/moering_full_r3.log:q4_chunk_section: section=attention_kv_write ms=24.754 share_pct=0.07
+/data/local/tmp/moering_full_r3.log:q4_chunk_section: section=dense_shared_ffn ms=5.299 share_pct=0.01
+/data/local/tmp/moering_full_r3.log:q4_chunk_section: section=routed_expert_moe ms=0.135 share_pct=0.00
+/data/local/tmp/moering_full_r3.log:q4_chunk_section: section=moe_router_quant_group ms=19053.671 share_pct=51.19
+/data/local/tmp/moering_full_r3.log:q4_chunk_section: section=norm_elementwise ms=8478.672 share_pct=22.78
+/data/local/tmp/moering_full_r3.log:q4_chunk_section: section=lm_head_sampling ms=47.745 share_pct=0.13
+/data/local/tmp/moering_full_r3.log:q4_chunk_section: section=remainder ms=610.713 share_pct=1.64
+/data/local/tmp/moering_full_r3.log:q4_chunk_norm: hc_norm_ms=270.593 hc_gate_ms=320.468 hc_comb_ms=283.926 hc_lo_ms=31.211 hc_spin_ms=39.381 ple_post_ms=30.896 ple_emb_ms=12.853 ple_spin_ms=2.820
+/data/local/tmp/moering_full_r3.log:q4_chunk_detail: attn_recr_core_ms=2038.671 attn_full_scores_ms=850.585 hc_mix_ms=5801.425 hc_combine_ms=1363.506 hc_norm_ms=270.992 hc_lowrank_proj_ms=3979.762 ple_ms=992.902 ple_proj_ms=945.882 full_attn_prep_ms=307.637 embed_ms=13.202 lm_head_final_ms=47.745 ppl_head_prep_ms=0.000 ppl_head_matmul_ms=0.000 ppl_softmax_ms=0.000 hc_spin_ms=39.381 ple_spin_ms=2.820
+/data/local/tmp/moering_full_r3.log:prefill_profile: mode=batch start=0 np=1024 new=1024 pbat=1024 batches=1 ms=37219 us_per_new=36347 gemm_total=232 gemm_gpu=0 gemm_cpu=232 pipe_async=0 pipe_sync=0 blocking_readbacks=0 cache_entries=0 cache_mb=0 cache_hits=0 cache_misses=0 cache_evictions=0

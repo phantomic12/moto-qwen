@@ -46,6 +46,8 @@ Package {
             "q4_ffn_npu_prepare",
             "q4_ffn_npu_done",
             "q4_ffn_npu_start",
+            "q4_hc_npu_down",
+            "q4_hc_npu_up",
             "q4_gpu_gemm_f32",
             "q4_gpu_gemm_qkv_f32",
             "q4_gpu_gemm_hc_f32",

@@ -1,0 +1,4 @@
+127:const MAXSEQ: u64 = 16384u64
+750:    let scores: [f32; 16384u64] = [0.0f32; 16384u64]
+1493:            let scores: [f32; 16384u64] = [0.0f32; 16384u64]
+ok: built bl.qwen4stack.main -> bin/qwen4_stack_hcdbg

@@ -45,6 +45,8 @@ shareable extern service Q4Simd {
     fn q4_ffn_npu_prepare(il: u64, B: u64, cols: u64) -> u64 = "q4_ffn_npu_prepare";
     fn q4_ffn_npu_done() = "q4_ffn_npu_done";
     fn q4_ffn_npu_start(il: u64, B: u64, cols: u64) -> u64 = "q4_ffn_npu_start";
+    fn q4_hc_npu_down(is_ffn: u64, il: u64, B: u64, x: [f32], mut y: [f32]) -> u64 = "q4_hc_npu_down";
+    fn q4_hc_npu_up(is_ffn: u64, il: u64, B: u64, x: [f32], mut y: [f32]) -> u64 = "q4_hc_npu_up";
     fn q4_qkv_npu_wait(il: u64, mut y: [f32], B: u64, rows: u64, cpu0: u64, cpu1: u64) -> u64 = "q4_qkv_npu_wait";
     fn q4_qkv_npu_hc_prepare(il: u64, B: u64, cols: u64) -> u64 = "q4_qkv_npu_hc_prepare";
     fn q4_qkv_npu_hc_done() = "q4_qkv_npu_hc_done";
@@ -1084,7 +1086,7 @@ fn max_diff_file(path: str, a: [f32], n: u64) -> f32 needs { std.sys.Fs } {
     mx
 }
 
-fn prefill_hc_mix(m: bl.model.Model, all: [u8], il: u64, is_ffn: bool, hc_batch: [f32], B: u64, mut hcnorm_batch: Vec<f32>, mut lo_all: Vec<f32>, mut lo_batch: Vec<f32>, mut gate_all: Vec<f32>, mut mixed_batch: Vec<f32>, mut inject_batch: Vec<f32>, cp: bool) needs { std.sys.Env, Q4Simd } {
+fn prefill_hc_mix(m: bl.model.Model, all: [u8], il: u64, is_ffn: bool, hc_batch: [f32], B: u64, mut hcnorm_batch: Vec<f32>, mut lo_all: Vec<f32>, mut lo_batch: Vec<f32>, mut gate_all: Vec<f32>, mut mixed_batch: Vec<f32>, mut inject_batch: Vec<f32>, cp: bool) needs { std.sys.Env, std.sys.Fs, Q4Simd } {
     let bhc: bool = prefill_batched_hc_env()
     let stag: str = if is_ffn { "ffn" } else { "attn" }
     let wname: str = if is_ffn { "blk.$il.hc_ffn_norm.weight" } else { "blk.$il.hc_attn_norm.weight" }
@@ -1096,22 +1098,39 @@ fn prefill_hc_mix(m: bl.model.Model, all: [u8], il: u64, is_ffn: bool, hc_batch:
     if cp { Q4Simd.q4_chunk_prof_add(18u64, std.perf.now_ns() - tcn0) }
     let (doff, dty) = tensor_mt(m, all, dname)
     let hnb: [f32] = hcnorm_batch.view_of()
+    let cal_hc: str = match std.sys.Env.var("Q4_CALIB_HC_DIR") {
+        .Some(v) => v,
+        .None => "",
+    }
+    if cal_hc.len > 0u64 {
+        dump_f32("$cal_hc/hc_${stag}_down_l${il}.f32", hnb, B * 8192u64)
+    }
+    let hc_ffn: u64 = if is_ffn { 1u64 } else { 0u64 }
     let tcp0: u64 = if cp { std.perf.now_ns() } else { 0u64 }
-    if bhc {
-        Q4Simd.q4_gpu_gemm_hc_f32(all, doff, 260u64, 8192u64, dty, hnb, B, mut lo_all)
-    } else {
-        Q4Simd.q4_gpu_gemm_f32(all, doff, 260u64, 8192u64, dty, hnb, B, mut lo_all)
+    let hc_down_npu: bool = Q4Simd.q4_hc_npu_down(hc_ffn, il, B, hnb, mut lo_all) == 1u64
+    if !hc_down_npu {
+        if bhc {
+            Q4Simd.q4_gpu_gemm_hc_f32(all, doff, 260u64, 8192u64, dty, hnb, B, mut lo_all)
+        } else {
+            Q4Simd.q4_gpu_gemm_f32(all, doff, 260u64, 8192u64, dty, hnb, B, mut lo_all)
+        }
     }
     if cp { Q4Simd.q4_chunk_prof_add(19u64, std.perf.now_ns() - tcp0) }
     let lo: [f32] = lo_all.view_of()
     Q4Simd.q4_prefill_hc_lo(B, lo, mut inject_batch, mut lo_batch)
     let (uoff, uty) = tensor_mt(m, all, uname)
     let lob: [f32] = lo_batch.view_of()
+    if cal_hc.len > 0u64 {
+        dump_f32("$cal_hc/hc_${stag}_up_l${il}.f32", lob, B * 256u64)
+    }
     let tcp1: u64 = if cp { std.perf.now_ns() } else { 0u64 }
-    if bhc {
-        Q4Simd.q4_gpu_gemm_hc_f32(all, uoff, 8192u64, 256u64, uty, lob, B, mut gate_all)
-    } else {
-        Q4Simd.q4_gpu_gemm_f32(all, uoff, 8192u64, 256u64, uty, lob, B, mut gate_all)
+    let hc_up_npu: bool = Q4Simd.q4_hc_npu_up(hc_ffn, il, B, lob, mut gate_all) == 1u64
+    if !hc_up_npu {
+        if bhc {
+            Q4Simd.q4_gpu_gemm_hc_f32(all, uoff, 8192u64, 256u64, uty, lob, B, mut gate_all)
+        } else {
+            Q4Simd.q4_gpu_gemm_f32(all, uoff, 8192u64, 256u64, uty, lob, B, mut gate_all)
+        }
     }
     if cp { Q4Simd.q4_chunk_prof_add(19u64, std.perf.now_ns() - tcp1) }
     let ga: [f32] = gate_all.view_of()
