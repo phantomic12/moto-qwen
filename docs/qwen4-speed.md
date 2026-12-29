@@ -2374,3 +2374,107 @@ However the 3-run median (bench/item3_bench.json) was 68,702.3 ms at
 with gate back on chunk 2), versus 68,525.4 ms in Step 46; the extra
 per-item atomics offset the tail-spin saving in the noise. The change is
 reverted, so the MoE math and scheduling stay as in Step 46.
+
+## Step 48: full attention score tile, fused softmax, bounded scratch
+
+The `attention_scores_softmax` section is `attention_recr_core` plus the
+`q4_kv_prefill_attn_all` full-attention call. This step changes only the
+full-attention path; the recurrent SSM core is unchanged. Phase timers inside
+`q4_kv_full_chunk_row_neon` sum worker-thread time over the 4 threads
+(`q4_chunk_fa`).
+
+- (a) Native FMA check: the score matmul already used native `vfmaq_f32`
+  against decoded K blocks, with no emulated double FMA helper in `q4_kv.c`.
+  No replacement was needed. The dot product stays in float32x4 lanes and
+  reduces once with `vaddvq_f32`, same order as before.
+- (b) K-block register tile: for chunks with 4 queries, score work is a
+  4-query x 4-head register tile. Each K block decodes once per head tile and
+  updates 16 vector accumulators held in registers across all 8 blocks, in the
+  same block/k order as before. A 4-query chunk is still used for K reuse.
+- (c) Softmax: max is tracked while scores are written, removing the max pass.
+  The exponential pass is one pass over the row, and normalization is fused
+  into the value pass (`p = ev * inv` before the V multiply, same float
+  rounding). Scalar `expf` is kept. A vector polynomial exponential
+  (`q4kv_fast_exp4`) was tried and changed B=31 to `148.50025200200827`
+  instead of `148.5033031716549`; it was reverted as required.
+- (d) Bounded scratch: scores are written per 4-query chunk and now only for
+  one KV head group (8 heads), so the buffer is 4x8xnpos_max floats, not a
+  1024x1024 matrix. Scores and accumulators are per-thread scratch buffers
+  that grow once and are reused across chunks. Online softmax that rescales
+  accumulators would change the bit-exact float order, so the bounded
+  chunk-local two-pass form is kept.
+
+Baseline instrumentation-only profile `bench/pref_kernel_fa_base` at
+2,644.6 MHz vs after Step 48+49 `bench/pref_kernel_fa5_norm` at 2,332.6 MHz:
+
+| Full-attention phase (thread-time sum over 4 threads) | Before ms | After ms | Clock-normalized change |
+|---|---:|---:|---:|
+| score | 2,347.3 | 1,987.1 | -25.3% |
+| softmax | 623.4 | 446.0 | -36.9% |
+| value | 2,768.5 | 2,869.0 | -8.6% |
+| gate | 309.6 | 313.2 | -1.4% |
+| full attention wall (`attn_full_scores_ms`) | 1,609.7 | 1,486.7 | -18.5% |
+
+Clock normalization is time x MHz. Value/gate code did not change; the
+smaller scratch fits cache better. `attention_scores_softmax` section was
+4,796.2 ms before and 4,741.4 ms after (at the lower clock); recurrent core
+is untouched.
+
+## Step 49: norm helpers - fewer passes, interleaved sums, spin/compute report
+
+Per-helper timers (`q4_chunk_norm`) now print compute time and pool spin
+separately. Baseline helper profile (`bench/pref_kernel_fa5_norm`, 2,332.6
+MHz) vs instrumentation baseline (`bench/pref_kernel_fa_base`, 2,644.6 MHz):
+
+| Helper | Before ms | After ms | Barrier spin ms (after) | Change |
+|---|---:|---:|---:|---:|
+| HC norm | 1,172.1 | 517.0 | 3.8 total HC | -61.3% (norm write removed + interleaved 4-stream sum) |
+| HC gate | n/a | 408.4 | (in HC spin) | unchanged code |
+| HC combine | 200.2 | 205.1 | (in HC spin) | -9.7% clock-normalized |
+| HC low-rank lo/silu | n/a | 30.8 | (in HC spin) | unchanged |
+| PLE post | n/a | 37.0 | 4.2 total PLE | fused normalize+weight, no kbuf/qbuf |
+| PLE emb | n/a | 1,151.1 | (in PLE spin) | memory-bound dequant, unchanged |
+| full attention prep | 343.5 | 373.4 | serial | -4% clock-normalized (noise) |
+
+`norm_elementwise` section fell from 11,266.7 ms at 2,644.6 MHz to
+10,566.3 ms at 2,332.6 MHz (-17.3% clock-normalized). Changes:
+
+- `q4_prefill_hc_norm_row` no longer writes the unused `norm_batch` copy;
+  it writes only `hcnorm = (x * scale) * nw`. The four 2048-wide streams sum
+  in interleaved double chains, keeping each stream's i-order identical (no
+  gate change). Passes over each row: sum, then one fused output pass.
+- `q4_prefill_hc_combine_row` loads the mixed 2048 row once and updates all
+  four streams in one loop, same per-element FMA.
+- `q4_prefill_ple_post_row1` uses interleaved 4-stream RMS scales with the
+  same float-square rounding, fuses weight multiply into the normalize pass,
+  and drops the kbuf/qbuf buffers. `q4_ple_rms_scale4` keeps each row's sum
+  order; barrier spin stays under 5 ms.
+
+Gates stayed bit-identical: B=31 `148.5033031716549`, B=255
+`708.2320104637785`, B=1024 `2276.7647116676585`; serve logits sha256
+`f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c`
+matched for dyn off/on.
+
+3-run median chunk bench (`bench/pref_kernel_fa_final_r*.json`): **62,221.7 ms**
+at 2,059.8 MHz average big-core clock (runs 61,937.2 / 62,221.7 / 62,226.1
+ms at 2,059.8 / 2,056.3 / 2,083.5 MHz). Previous documented Step 46 median
+was 68,525.4 ms at 1,829.2 MHz. The phone's reported clock is higher in this
+session, so the raw wall drop (6.3 s) is not a pure code speedup; the phase
+profile above is the code comparison (instrumentation-only baseline in this
+session measured 61,088.2 ms at 2,644.6 MHz).
+
+Median section table (same 3 runs):
+
+| Section | Median ms |
+|---|---:|
+| attention_qkv_projection | 15,126.4 |
+| attention_scores_softmax | 4,837.8 |
+| attention_output_projection | 5,789.4 |
+| attention_kv_write | 34.0 |
+| dense_shared_ffn | 2,752.1 |
+| routed_expert_moe | 20,766.0 |
+| moe_router_quant_group | 1,157.0 |
+| norm_elementwise | 11,357.3 |
+| lm_head_sampling | 94.5 |
+| remainder | 189.0 |
+| **Chunk total** | **62,221.7** |
