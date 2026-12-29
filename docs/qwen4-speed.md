@@ -2327,8 +2327,8 @@ restores the old row kernel). Math order is unchanged; B=31 stayed bit-exact
 
 3-run median chunk bench (`bench/item1_bench.json`): chunk **70,964.6 ms** at
 1,817.7 MHz (runs 68,659.3 / 71,019.9 / 70,964.6), down from 72,788.8 ms
-(-2.5%). Attention output section **~7.8 -> 6,049.9 ms**; the Q4_K attn kernel
-median **~6.39 -> 4,298.6 ms** at the same clock, 77 -> 120 GFLOP/s.
+(-2.5%). Attention output section **8,376.4 -> 6,049.9 ms**; the Q4_K attn kernel
+median **6,640.3 -> 4,298.6 ms** at the same clock, 77 -> 120 GFLOP/s.
 
 ## Step 46: HC low-rank Q8_0 repack and PLE BF16 tile kernels
 
@@ -2348,7 +2348,8 @@ float and holds 4 tokens' double accumulators in registers, same operation
 order (`Q4_PREFILL_PLE_REPACK=0` restores old). Per-kernel profile: HC Q8_0
 down total 3,523.6 -> 2,644.9 ms (compute 2,881.9 -> 2,069.2 ms, 49.5 ->
 66.0 GMAC/s); PLE projection section 2,582.7 -> 1,386.0 ms in the profile runs.
-B=31/255/1024 gates stayed bit-identical.
+B=31/255/1024 gates stayed bit-identical (serve logits sha256
+`f5b48f8e...3f71c` matched for dyn off/on).
 
 3-run median chunk bench (`bench/item2_bench.json`): **68,525.4 ms** at
 1,829.2 MHz (65,610.1 / 68,525.4 / 68,773.4), vs 70,964.6 ms in Step 45
