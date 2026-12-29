@@ -17909,6 +17909,8 @@ extern int q4_accel_moe_hot_count(void);
 extern int q4_accel_moe_gate_up(const float *x, uint64_t B, float *out);
 extern int q4_accel_moe_stream(uint64_t il, const float *x, uint64_t B,
                                const uint16_t *ids, const float *gw, float *out);
+extern int q4_accel_moe_stream_prepare(uint64_t il, uint64_t B, uint64_t cols);
+extern void q4_accel_moe_stream_quant_row(uint64_t t, const float *row);
 
 static uint64_t g_moe_stat_new = 0;
 static uint64_t g_moe_stat_experts = 0;
@@ -18070,6 +18072,7 @@ typedef struct {
     float *wn_all;
     uint64_t B;
     int shx16;
+    int npu_stream;
     float *ssig_all;
 } Q4MoeRouteCtx;
 
@@ -18110,6 +18113,7 @@ static void q4_moe_route_finish(Q4MoeRouteCtx *c, uint64_t t, const float *logit
         c->wn_all[t * 8u + k] = wsel[k] / wclamp;
     }
     q4_c_quant_q8_k(xt, 2048u, c->q8all + t * 2048u, c->qdall + t * 8u, c->bsall + t * 128u);
+    if (c->npu_stream) q4_accel_moe_stream_quant_row(t, xt);
     const float *wsg = (const float *)(c->w + c->w_sginp);
     float dot = 0.0f;
     for (uint64_t i = 0; i < 2048u; ++i) dot += wsg[i] * xt[i];
@@ -18172,6 +18176,7 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
     uint16_t *ids_all = (uint16_t *)malloc(B * 8u * sizeof(uint16_t));
     float *wn_all = (float *)malloc(B * 8u * sizeof(float));
     int npu_shx = q4_ffn_npu_pending(il);
+    int npu_stream = q4_accel_moe_stream_prepare(il, B, 2048u);
     float *ssig_shx = npu_shx ? (float *)malloc(B * sizeof(float)) : NULL;
     if (!ssig_shx) npu_shx = 0;
     q4_ffn_npu_route_cpu_begin();
@@ -18181,7 +18186,7 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
         rc.x = x; rc.shx = shx; rc.out = out;
         rc.q8all = q8all; rc.qdall = qdall; rc.bsall = bsall;
         rc.ids_all = ids_all; rc.wn_all = wn_all; rc.B = B;
-        rc.shx16 = npu_shx; rc.ssig_all = ssig_shx;
+        rc.shx16 = npu_shx; rc.npu_stream = npu_stream; rc.ssig_all = ssig_shx;
         if (q4_moe_route_par_enabled()) {
             q4_parallel_rows_force_dyn(q4_moe_route_tile_row, &rc, (B + 3u) / 4u);
         } else {

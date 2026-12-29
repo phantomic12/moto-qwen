@@ -43,6 +43,8 @@ def make_qkv(B, out, seed=101):
         inits.append(helper.make_tensor(name + "_a", TensorProto.INT64, [1], [axis]))
         nodes.append(helper.make_node("Slice", [inp, name + "_s", name + "_e", name + "_a"], [o], name=name))
 
+    # Keep serial chain for wide QKV partials (50 MB each at B=1024); a tree
+    # measured slower on the real QKV graph because too many partials stay live.
     for k in range(HID // BLOCK):
         w = (rng.integers(-127, 128, size=(BLOCK, QKV_N), dtype=np.int8).astype(np.float32) * 0.0005)
         const(f"W_{k}", w)
@@ -82,31 +84,48 @@ def make_ffn(B, out, seed=202):
         inits.append(helper.make_tensor(name + "_a", TensorProto.INT64, [1], [axis]))
         nodes.append(helper.make_node("Slice", [inp, name + "_s", name + "_e", name + "_a"], [o], name=name))
 
+    def add_tree(parts, prefix):
+        lvl = 0
+        while len(parts) > 1:
+            nxt = []
+            for i in range(0, len(parts), 2):
+                if i + 1 < len(parts):
+                    o = f"tree_{prefix}_{lvl}_{i // 2}"
+                    nodes.append(helper.make_node("Add", [parts[i], parts[i + 1]], [o], name=o))
+                    nxt.append(o)
+                else:
+                    nxt.append(parts[i])
+            parts = nxt
+            lvl += 1
+        return parts[0]
+
     # gate+up: 64 K slices of 32 -> [B, 1024]
+    parts = []
     for k in range(HID // BLOCK):
         w = (rng.integers(-127, 128, size=(BLOCK, NGU), dtype=np.int8).astype(np.float32) * 0.0005)
         const(f"Wgu_{k}", w)
         slice_node(f"slx_{k}", "x", k * BLOCK, (k + 1) * BLOCK, 1, f"xs_{k}")
-        o = f"gu_acc_{k}" if k == 0 else f"gu_part_{k}"
+        o = f"gu_part_{k}"
         nodes.append(helper.make_node("MatMul", [f"xs_{k}", f"Wgu_{k}"], [o], name=f"mm_gu_{k}"))
-        if k:
-            nodes.append(helper.make_node("Add", [f"gu_acc_{k - 1}", o], [f"gu_acc_{k}"], name=f"add_gu_{k}"))
-    slice_node("sl_gate", f"gu_acc_{HID // BLOCK - 1}", 0, SHARED_H, 1, "gate")
-    slice_node("sl_up", f"gu_acc_{HID // BLOCK - 1}", SHARED_H, NGU, 1, "up")
+        parts.append(o)
+    gu = add_tree(parts, "gu")
+    slice_node("sl_gate", gu, 0, SHARED_H, 1, "gate")
+    slice_node("sl_up", gu, SHARED_H, NGU, 1, "up")
     nodes.append(helper.make_node("Sigmoid", ["gate"], ["sig"], name="sig"))
     nodes.append(helper.make_node("Mul", ["gate", "sig"], ["silu"], name="silu"))
     nodes.append(helper.make_node("Mul", ["silu", "up"], ["h"], name="swiglu"))
 
     # down: 16 K slices of 32 -> [B, 2048]
+    parts = []
     for j in range(SHARED_H // BLOCK):
         w = (rng.integers(-127, 128, size=(BLOCK, HID), dtype=np.int8).astype(np.float32) * 0.0005)
         const(f"Wd_{j}", w)
         slice_node(f"slh_{j}", "h", j * BLOCK, (j + 1) * BLOCK, 1, f"hs_{j}")
-        o = f"d_acc_{j}" if j == 0 else f"d_part_{j}"
+        o = f"d_part_{j}"
         nodes.append(helper.make_node("MatMul", [f"hs_{j}", f"Wd_{j}"], [o], name=f"mm_d_{j}"))
-        if j:
-            nodes.append(helper.make_node("Add", [f"d_acc_{j - 1}", o], [f"d_acc_{j}"], name=f"add_d_{j}"))
-    nodes.append(helper.make_node("Identity", [f"d_acc_{SHARED_H // BLOCK - 1}"], ["y"], name="out_y"))
+        parts.append(o)
+    y = add_tree(parts, "d")
+    nodes.append(helper.make_node("Identity", [y], ["y"], name="out_y"))
     inp = helper.make_tensor_value_info("x", TensorProto.FLOAT, [B, HID])
     outp = helper.make_tensor_value_info("y", TensorProto.FLOAT, [B, HID])
     g = helper.make_graph(nodes, "ffn_dense_block32", [inp], [outp], inits)

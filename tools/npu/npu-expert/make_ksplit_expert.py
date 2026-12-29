@@ -42,33 +42,48 @@ def make_onnx(Wg, Wu, Wd, Bsz, path):
         nodes.append(helper.make_node("Slice", [inp, name + "_s", name + "_e", name + "_a"],
                                       [out], name=name))
 
+    def add_tree(parts, prefix):
+        lvl = 0
+        while len(parts) > 1:
+            nxt = []
+            for i in range(0, len(parts), 2):
+                if i + 1 < len(parts):
+                    o = f"tree_{prefix}_{lvl}_{i // 2}"
+                    nodes.append(helper.make_node("Add", [parts[i], parts[i + 1]], [o], name=o))
+                    nxt.append(o)
+                else:
+                    nxt.append(parts[i])
+            parts = nxt
+            lvl += 1
+        return parts[0]
+
     # gate+up: 64 K slices of 32 -> [B, 1024]
+    parts = []
     for k in range(64):
         init(f"Wgu_{k}", Wgu[k * 32:(k + 1) * 32, :])
         slice_node(f"sl_x_{k}", "x", k * 32, (k + 1) * 32, 1, f"xs_{k}")
-        out = f"gu_acc_{k}" if k == 0 else f"gu_part_{k}"
+        out = f"gu_part_{k}"
         nodes.append(helper.make_node("MatMul", [f"xs_{k}", f"Wgu_{k}"], [out],
                                       name=f"mm_gu_{k}"))
-        if k > 0:
-            nodes.append(helper.make_node("Add", [f"gu_acc_{k - 1}", out],
-                                          [f"gu_acc_{k}"], name=f"add_gu_{k}"))
-    slice_node("sl_gate", "gu_acc_63", 0, 512, 1, "gate")
-    slice_node("sl_up", "gu_acc_63", 512, 1024, 1, "up")
+        parts.append(out)
+    gu = add_tree(parts, "gu")
+    slice_node("sl_gate", gu, 0, 512, 1, "gate")
+    slice_node("sl_up", gu, 512, 1024, 1, "up")
     nodes.append(helper.make_node("Sigmoid", ["gate"], ["sig"], name="sig"))
     nodes.append(helper.make_node("Mul", ["gate", "sig"], ["silu"], name="silu"))
     nodes.append(helper.make_node("Mul", ["silu", "up"], ["h"], name="swiglu"))
 
     # down: 16 K slices of 32 -> [B, 2048]
+    parts = []
     for j in range(16):
         init(f"Wd_{j}", WdT[j * 32:(j + 1) * 32, :])
         slice_node(f"sl_h_{j}", "h", j * 32, (j + 1) * 32, 1, f"hs_{j}")
-        out = f"d_acc_{j}" if j == 0 else f"d_part_{j}"
+        out = f"d_part_{j}"
         nodes.append(helper.make_node("MatMul", [f"hs_{j}", f"Wd_{j}"], [out],
                                       name=f"mm_d_{j}"))
-        if j > 0:
-            nodes.append(helper.make_node("Add", [f"d_acc_{j - 1}", out],
-                                          [f"d_acc_{j}"], name=f"add_d_{j}"))
-    nodes.append(helper.make_node("Identity", ["d_acc_15"], ["y"], name="out_y"))
+        parts.append(out)
+    y = add_tree(parts, "d")
+    nodes.append(helper.make_node("Identity", [y], ["y"], name="out_y"))
 
     inp = helper.make_tensor_value_info("x", TensorProto.FLOAT, [Bsz, 2048])
     outp = helper.make_tensor_value_info("y", TensorProto.FLOAT, [Bsz, 2048])

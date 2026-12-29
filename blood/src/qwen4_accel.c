@@ -907,6 +907,14 @@ typedef struct {
     moe_rpcmem_to_fd_fn rpcmem_to_fd;
     moe_rpcmem_free_fn rpcmem_free;
     int verbose;
+    uint16_t *qx;
+    uint64_t qx_cap, qx_B, qx_il;
+    float qx_in_scale;
+    int32_t qx_in_off;
+    int qx_active;
+    float blk_in_scale[40];
+    int32_t blk_in_off[40];
+    int blk_io_ready[40];
 } MoeStream;
 static MoeStream g_ms;
 
@@ -1024,6 +1032,88 @@ static void moe_ctx_free(MoeCtx *c) {
     }
     if (c->wptr && g_ms.rpcmem_free) g_ms.rpcmem_free(c->wptr);
     memset(c, 0, sizeof(*c));
+}
+
+static int moe_ctx_peek_io(uint64_t il, float *scale, int32_t *off) {
+    if (il < 40u && g_ms.blk_io_ready[il]) {
+        *scale = g_ms.blk_in_scale[il];
+        *off = g_ms.blk_in_off[il];
+        return 0;
+    }
+    char path[640];
+    const char *dir = getenv("Q4_MOE_NPU_CTX_DIR");
+    if (!dir || !*dir) dir = MOE40_CTX_DIR_DEFAULT;
+    snprintf(path, sizeof(path), "%s/blk%llu.htp.bin", dir, (unsigned long long)il);
+    size_t bsz = 0;
+    uint8_t *bin = accel_read_file(path, &bsz);
+    if (!bin) return -1;
+    const void *info = NULL; uint64_t info_size = 0;
+    qnn_sys_binary_info_fn sys_info = (qnn_sys_binary_info_fn)g_ms.sys_binary_info;
+    int rc = -1;
+    if (sys_info(g_ms.sysctx, bin, (uint64_t)bsz, &info, &info_size) != 0 || !info) goto done;
+    uint32_t info_ver = rd_u32(info, Q4_QNN_BININFO_OFF_VERSION);
+    size_t off_num_graphs, off_graphs;
+    if (info_ver == 1u) { off_num_graphs = Q4_QNN_BININFO_V1_OFF_numGraphs; off_graphs = Q4_QNN_BININFO_V1_OFF_graphs; }
+    else if (info_ver == 2u) { off_num_graphs = Q4_QNN_BININFO_V2_OFF_numGraphs; off_graphs = Q4_QNN_BININFO_V2_OFF_graphs; }
+    else { off_num_graphs = Q4_QNN_BININFO_V3_OFF_numGraphs; off_graphs = Q4_QNN_BININFO_V3_OFF_graphs; }
+    if (rd_u32(info, off_num_graphs) < 1u) goto done;
+    const uint8_t *ginfo = NULL;
+    memcpy(&ginfo, (const uint8_t *)info + off_graphs, sizeof(ginfo));
+    if (!ginfo || rd_u32(ginfo, Q4_QNN_GRAPHINFO_V1_OFF_NUM_IN) < 1u) goto done;
+    const uint8_t *in_meta = NULL;
+    memcpy(&in_meta, ginfo + Q4_QNN_GRAPHINFO_V1_OFF_INPUTS, sizeof(in_meta));
+    if (!in_meta) goto done;
+    uint64_t in_t[Q4_QNN_TENSOR_SIZE / 8];
+    memcpy(in_t, in_meta, Q4_QNN_TENSOR_SIZE);
+    if (rd_u32(in_t, Q4_QNN_TENSOR_OFF_VERSION) != Q4_QNN_TENSOR_VERSION_2 ||
+        rd_u32(in_t, Q4_QNN_TV2_OFF_dataType) != Q4_QNN_DATATYPE_UFIXED_POINT_16 ||
+        rd_u32(in_t, Q4_QNN_TV2_OFF_QUANT_ENC) != Q4_QNN_QUANT_ENCODING_SCALE_OFFSET) goto done;
+    *scale = rd_f32(in_t, Q4_QNN_TV2_OFF_QUANT_SCALE);
+    *off = rd_i32(in_t, Q4_QNN_TV2_OFF_QUANT_OFFSET);
+    if (il < 40u) {
+        g_ms.blk_in_scale[il] = *scale;
+        g_ms.blk_in_off[il] = *off;
+        g_ms.blk_io_ready[il] = 1;
+    }
+    rc = 0;
+done:
+    free(bin);
+    return rc;
+}
+
+int q4_accel_moe_stream_prepare(uint64_t il, uint64_t B, uint64_t cols) {
+    if (!moe_stream_enabled() || il >= 40u || cols != MOE_D || B == 0u || B > 65535u) return 0;
+    if (g_ms.state == 0) {
+        if (moe_stream_init() != 0) return 0;
+    }
+    if (g_ms.state != 1) return 0;
+    float scale = 0.0f;
+    int32_t off = 0;
+    if (moe_ctx_peek_io(il, &scale, &off) != 0 || scale == 0.0f) return 0;
+    if (!g_ms.qx || g_ms.qx_cap < B) {
+        uint16_t *nq = (uint16_t *)realloc(g_ms.qx, (size_t)B * MOE_D * sizeof(uint16_t));
+        if (!nq) return 0;
+        g_ms.qx = nq;
+        g_ms.qx_cap = B;
+    }
+    g_ms.qx_B = B;
+    g_ms.qx_il = il;
+    g_ms.qx_in_scale = scale;
+    g_ms.qx_in_off = off;
+    g_ms.qx_active = 1;
+    return 1;
+}
+
+void q4_accel_moe_stream_quant_row(uint64_t t, const float *row) {
+    if (!g_ms.qx_active || !row || !g_ms.qx || t >= g_ms.qx_B) return;
+    uint16_t *qt = g_ms.qx + t * MOE_D;
+    for (size_t i = 0; i < MOE_D; ++i) {
+        double q = (double)row[i] / (double)g_ms.qx_in_scale - (double)g_ms.qx_in_off;
+        long r = (long)(q >= 0.0 ? q + 0.5 : q - 0.5);
+        if (r < 0) r = 0;
+        if (r > 65535) r = 65535;
+        qt[i] = (uint16_t)r;
+    }
 }
 
 static int moe_ctx_load(MoeCtx *c, uint64_t il) {
@@ -1424,7 +1514,14 @@ static int moe_stream_block(uint64_t il, const float *x, uint64_t B,
 
     uint16_t *etok = (uint16_t *)malloc((size_t)(B * MOE_TOPK) * sizeof(uint16_t));
     float *ew = (float *)malloc((size_t)(B * MOE_TOPK) * sizeof(float));
-    uint16_t *qx = (uint16_t *)malloc((size_t)B * MOE_D * sizeof(uint16_t));
+    int qx_owned = 0;
+    uint16_t *qx = NULL;
+    if (g_ms.qx_active && g_ms.qx && g_ms.qx_il == il && g_ms.qx_B == B) {
+        qx = g_ms.qx;
+    } else {
+        qx = (uint16_t *)malloc((size_t)B * MOE_D * sizeof(uint16_t));
+        qx_owned = 1;
+    }
     uint16_t *iq = (uint16_t *)malloc(bg * MOE_D * sizeof(uint16_t));
     uint16_t *oq[2] = { (uint16_t *)malloc(bg * MOE_D * sizeof(uint16_t)),
                         (uint16_t *)malloc(bg * MOE_D * sizeof(uint16_t)) };
@@ -1446,7 +1543,7 @@ static int moe_stream_block(uint64_t il, const float *x, uint64_t B,
             }
         }
     }
-    {
+    if (qx_owned) {
         float in_scale = ctx[0].in_scale;
         int32_t in_off = ctx[0].in_off;
         for (uint64_t t = 0; t < B; ++t) {
@@ -1661,7 +1758,8 @@ static int moe_stream_block(uint64_t il, const float *x, uint64_t B,
     posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
     free(o.qbuf[0]); free(o.qbuf[1]);
     free(passes);
-    free(acc); free(oq[0]); free(oq[1]); free(iq); free(qx); free(ew); free(etok);
+    free(acc); free(oq[0]); free(oq[1]); free(iq); free(ew); free(etok);
+    if (qx_owned) free(qx);
     moe_ctx_free(&ctx[0]);
     moe_ctx_free(&ctx[1]);
     close(fd);
@@ -1670,7 +1768,8 @@ static int moe_stream_block(uint64_t il, const float *x, uint64_t B,
 fail_early:
     free(o.qbuf[0]); free(o.qbuf[1]);
     free(passes);
-    free(acc); free(oq[0]); free(oq[1]); free(iq); free(qx); free(ew); free(etok);
+    free(acc); free(oq[0]); free(oq[1]); free(iq); free(ew); free(etok);
+    if (qx_owned) free(qx);
     moe_ctx_free(&ctx[0]);
     moe_ctx_free(&ctx[1]);
     close(fd);
@@ -1679,14 +1778,16 @@ fail_early:
 
 int q4_accel_moe_stream(uint64_t il, const float *x, uint64_t B,
                         const uint16_t *ids, const float *gw, float *out) {
-    if (!moe_stream_enabled()) return -1;
-    if (il >= 40u || !x || !ids || !gw || !out) return -1;
-    if (B == 0u || B > 65535u) return -1;
+    if (!moe_stream_enabled()) { g_ms.qx_active = 0; return -1; }
+    if (il >= 40u || !x || !ids || !gw || !out) { g_ms.qx_active = 0; return -1; }
+    if (B == 0u || B > 65535u) { g_ms.qx_active = 0; return -1; }
     if (g_ms.state == 0) {
-        if (moe_stream_init() != 0) return -1;
+        if (moe_stream_init() != 0) { g_ms.qx_active = 0; return -1; }
     }
-    if (g_ms.state != 1) return -1;
-    return moe_stream_block(il, x, B, ids, gw, out);
+    if (g_ms.state != 1) { g_ms.qx_active = 0; return -1; }
+    int rc = moe_stream_block(il, x, B, ids, gw, out);
+    g_ms.qx_active = 0;
+    return rc;
 }
 
 // ---------------------------------------------------------------------------

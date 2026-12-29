@@ -141,6 +141,11 @@ def main():
         inits.append(helper.make_tensor(nm + "_a", TensorProto.INT64, [1], [axis]))
         nodes.append(helper.make_node("Slice", [inp, nm + "_s", nm + "_e", nm + "_a"], [o], name=nm))
 
+    # Keep the serial chain for QKV. A balanced tree measured slower here
+    # (100.6 vs 83.6 ms per call) because B=1024 x 12288 partials are 50 MB
+    # each; a tree keeps too many live partials and spills memory. The serial
+    # graph already runs at 308 GMAC/s. Use a tree only when output rows are
+    # small (attention output, shared FFN).
     for k in range(HID // BLOCK):
         wk = W[:, k * BLOCK:(k + 1) * BLOCK].T  # [32, 12288] float
         const(f"W_{k}", wk)
