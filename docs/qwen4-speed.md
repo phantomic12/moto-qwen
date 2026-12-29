@@ -2515,3 +2515,43 @@ routing and runs each expert's gate, up and down over all its tokens with each
 weight block decoded once per row. Per-token accumulation order is untouched,
 so gates stay bit-identical. Step 50 instruments and verifies this schedule;
 the MoE kernels and their arithmetic are unchanged.
+
+## Step 52: routed-MoE ceiling and router finish cut
+
+Step 50 measured the requested layer-0 decode ratio at **1.000000** (decoded
+153,665,536 bytes, unique 153,665,536 bytes): per-expert grouping and the
+outer weight-block decode loop already remove the assumed per-tile decode
+waste. Step 51 therefore changed no MoE code and kept the accumulation order
+exactly.
+
+An 8-token router tile was tried first and reverted: on fa7 it slowed the
+router section to 1,295.7 / 1,311.2 ms at 2,060.9 / 2,068.4 MHz versus about
+1,157 ms before, because the 8-token x working set thrashes the small L1.
+The retained router change is the finish path only, with exact arithmetic
+preserved:
+
+- `q4_c_quant_q8_k`: NEON max-abs scan, then vector 16-group quantization;
+  issue order and integer clamp/sum are unchanged (same effective quantization).
+- top-8 selection: one 256-entry pass with descending insertion and strict
+  `>` ties, which gives the same ids and weights as the old repeated 8x256 max
+  scan.
+- shared-expert silu output: NEON multiply by `ssig`.
+- router per-tile `clock_gettime` timing counters from Step 50 were removed.
+
+Results at matched cooled-chunk conditions (`bench/pref_kernel_fa9_r1..3`,
+after 61,599.9 / 61,649.2 / 61,975.8 ms at 2,062.5 / 2,077.8 / 2,039.2 MHz;
+baseline `fa_final_r1..3` 61,937.2 / 62,221.7 / 62,226.1 ms at 2,059.8 /
+2,056.3 / 2,083.5 MHz):
+
+| Metric | Before | After | Change |
+|---|---:|---:|---:|
+| routed_expert_moe median ms | 20,766.0 | 20,567.9 | -198.1 ms (-1.0%, noise; MoE code unchanged) |
+| routed MoE GMAC/s | 49.64 | 50.12 | +1.0% (same code, clock/noise) |
+| moe_router_quant_group median ms | 1,157.0 | 1,090.0 | -67.0 ms (-5.8% raw; -6.0% clock-normalized) |
+| chunk total median ms | 62,221.7 | 61,649.2 | -572.5 ms (-0.9% raw; ~-0.4 s clock-normalized) |
+| decoded/unique weight bytes, layer 0 | 1.000000 | 1.000000 | ceiling already reached |
+
+Gates stayed bit-identical on fa9: B=31 `148.5033031716549`, B=255
+`708.2320104637785`, B=1024 `2276.7647116676585`; serve logits sha256
+`f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c`
+matched for dyn off/on (`bench/fa9_serve_logits.log`).

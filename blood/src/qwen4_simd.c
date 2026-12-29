@@ -2308,11 +2308,27 @@ static void q4_c_quant_q8_k(const float *x, uint64_t cols, int8_t *q8, float *qd
     for (uint64_t bi = 0; bi < blocks; ++bi) {
         const float *xb = x + bi * 256u;
         float amax = 0.0f, maxv = 0.0f;
+#if defined(Q4_USE_NEON)
+        float32x4_t vmax = vdupq_n_f32(0.0f);
+        for (uint64_t j = 0; j < 256u; j += 4u)
+            vmax = vmaxq_f32(vmax, vabsq_f32(vld1q_f32(xb + j)));
+        float tmpm[4];
+        vst1q_f32(tmpm, vmax);
+        amax = tmpm[0];
+        if (tmpm[1] > amax) amax = tmpm[1];
+        if (tmpm[2] > amax) amax = tmpm[2];
+        if (tmpm[3] > amax) amax = tmpm[3];
+        if (amax > 0.0f) {
+            for (uint64_t j = 0; j < 256u; ++j)
+                if (fabsf(xb[j]) == amax) { maxv = xb[j]; break; }
+        }
+#else
         for (uint64_t j = 0; j < 256u; ++j) {
             float v = xb[j];
             float av = fabsf(v);
             if (av > amax) { amax = av; maxv = v; }
         }
+#endif
         int8_t *q8b = q8 + bi * 256u;
         if (amax == 0.0f) {
             qd[bi] = 0.0f;
@@ -2321,6 +2337,43 @@ static void q4_c_quant_q8_k(const float *x, uint64_t cols, int8_t *q8, float *qd
             continue;
         }
         float iscale = -127.0f / maxv;
+#if defined(Q4_USE_NEON)
+        const uint32x4_t mmask = vdupq_n_u32(0x007fffffu);
+        const int32x4_t moff = vdupq_n_s32(0x00400000);
+        const int32x4_t vlim = vdupq_n_s32(127);
+        const float32x4_t magic = vdupq_n_f32(12582912.0f);
+        for (uint64_t g = 0; g < 16u; ++g) {
+            const float *gp = xb + g * 16u;
+            int8_t *qp = q8b + g * 16u;
+            int32x4_t v0, v1, v2, v3;
+            {
+                float32x4_t f = vmulq_n_f32(vld1q_f32(gp), iscale);
+                uint32x4_t b = vreinterpretq_u32_f32(vaddq_f32(f, magic));
+                v0 = vminq_s32(vsubq_s32(vreinterpretq_s32_u32(vandq_u32(b, mmask)), moff), vlim);
+            }
+            {
+                float32x4_t f = vmulq_n_f32(vld1q_f32(gp + 4u), iscale);
+                uint32x4_t b = vreinterpretq_u32_f32(vaddq_f32(f, magic));
+                v1 = vminq_s32(vsubq_s32(vreinterpretq_s32_u32(vandq_u32(b, mmask)), moff), vlim);
+            }
+            {
+                float32x4_t f = vmulq_n_f32(vld1q_f32(gp + 8u), iscale);
+                uint32x4_t b = vreinterpretq_u32_f32(vaddq_f32(f, magic));
+                v2 = vminq_s32(vsubq_s32(vreinterpretq_s32_u32(vandq_u32(b, mmask)), moff), vlim);
+            }
+            {
+                float32x4_t f = vmulq_n_f32(vld1q_f32(gp + 12u), iscale);
+                uint32x4_t b = vreinterpretq_u32_f32(vaddq_f32(f, magic));
+                v3 = vminq_s32(vsubq_s32(vreinterpretq_s32_u32(vandq_u32(b, mmask)), moff), vlim);
+            }
+            int16x8_t w01 = vcombine_s16(vmovn_s32(v0), vmovn_s32(v1));
+            int16x8_t w23 = vcombine_s16(vmovn_s32(v2), vmovn_s32(v3));
+            vst1_s8(qp, vmovn_s16(w01));
+            vst1_s8(qp + 8u, vmovn_s16(w23));
+            int32x4_t sum = vaddq_s32(vaddq_s32(v0, v1), vaddq_s32(v2, v3));
+            bs[bi * 16u + g] = (int16_t)vaddvq_s32(sum);
+        }
+#else
         for (uint64_t g = 0; g < 16u; ++g) {
             int32_t s = 0;
             for (uint64_t jj = 0; jj < 16u; ++jj) {
@@ -2335,6 +2388,7 @@ static void q4_c_quant_q8_k(const float *x, uint64_t cols, int8_t *q8, float *qd
             }
             bs[bi * 16u + g] = (int16_t)s;
         }
+#endif
         qd[bi] = 1.0f / iscale;
     }
 }
@@ -17861,7 +17915,6 @@ static uint64_t g_moe_down_bar = 0;
 static uint64_t g_moe_gt_ns[4], g_moe_dt_ns[4];
 static uint64_t g_moe_gt_tok[4], g_moe_dt_tok[4];
 static uint64_t g_moe_gt_calls[4], g_moe_dt_calls[4];
-static uint64_t g_moe_rtr_mm_ns = 0, g_moe_rtr_fin_ns = 0;
 static int q4_moe_op_idx(int op) {
     return op == Q4_OP_IQ1S ? 0 : (op == Q4_OP_IQ1M ? 1 : (op == Q4_OP_IQ2XXS ? 2 : 3));
 }
@@ -17870,7 +17923,6 @@ void q4_moe_pref_stats_reset(void) {
     g_moe_quant_ns = 0; g_moe_group_ns = 0; g_moe_gather_ns = 0; g_moe_hquant_ns = 0;
     g_moe_gate_ns = 0; g_moe_down_ns = 0; g_moe_spin_gate_ns = 0; g_moe_spin_down_ns = 0;
     g_moe_gate_bar = 0; g_moe_down_bar = 0;
-    g_moe_rtr_mm_ns = 0; g_moe_rtr_fin_ns = 0;
     memset(g_moe_gt_ns, 0, sizeof g_moe_gt_ns);
     memset(g_moe_dt_ns, 0, sizeof g_moe_dt_ns);
     memset(g_moe_gt_tok, 0, sizeof g_moe_gt_tok);
@@ -17892,8 +17944,7 @@ void q4_moe_pref_stats_print(void) {
             (double)g_moe_gather_ns / 1e6, (double)g_moe_hquant_ns / 1e6,
             (double)g_moe_gate_ns / 1e6, (double)g_moe_down_ns / 1e6,
             (double)g_moe_spin_gate_ns / 1e6, (double)g_moe_spin_down_ns / 1e6,
-            (unsigned long long)g_moe_gate_bar, (unsigned long long)g_moe_down_bar,
-            (double)g_moe_rtr_mm_ns / 4e6, (double)g_moe_rtr_fin_ns / 4e6);
+            (unsigned long long)g_moe_gate_bar, (unsigned long long)g_moe_down_bar);
     fprintf(stderr, "prefill_moe_types: IQ1S gate_ms=%.1f gmac=%.1f gmac_s=%.2f | IQ1M gate_ms=%.1f gmac=%.1f gmac_s=%.2f | IQ2XXS gate_ms=%.1f gmac=%.1f gmac_s=%.2f down_ms=%.1f gmac=%.1f gmac_s=%.2f | IQ2XS down_ms=%.1f gmac=%.1f gmac_s=%.2f | tot_ms=%.1f tot_gmac=%.1f tot_gmac_s=%.2f\n",
             (double)g_moe_gt_ns[0] / 1e6, (double)g_moe_gt_tok[0] * 2.0 * 512.0 * 2048.0 / 1e9,
             g_moe_gt_ns[0] ? (double)g_moe_gt_tok[0] * 2.0 * 512.0 * 2048.0 / (double)g_moe_gt_ns[0] : 0.0,
@@ -18020,17 +18071,21 @@ static void q4_moe_route_finish(Q4MoeRouteCtx *c, uint64_t t, const float *logit
         psum += ev;
     }
     for (uint64_t e = 0; e < 256u; ++e) probs[e] = probs[e] / psum;
-    uint32_t used[256];
-    memset(used, 0, sizeof used);
     uint16_t ids[8];
-    for (uint64_t k = 0; k < 8u; ++k) {
-        uint64_t best = 0;
-        float bestv = -1.0f;
-        for (uint64_t e = 0; e < 256u; ++e) {
-            if (used[e] == 0u && probs[e] > bestv) { bestv = probs[e]; best = e; }
+    float topv[8];
+    int ntop = 0;
+    for (uint64_t e = 0; e < 256u; ++e) {
+        float pv = probs[e];
+        if (ntop == 8 && !(pv > topv[7])) continue;
+        int pos = ntop < 8 ? ntop : 7;
+        if (ntop < 8) ntop++;
+        while (pos > 0 && pv > topv[pos - 1]) {
+            topv[pos] = topv[pos - 1];
+            ids[pos] = ids[pos - 1];
+            pos--;
         }
-        used[best] = 1u;
-        ids[k] = (uint16_t)best;
+        topv[pos] = pv;
+        ids[pos] = (uint16_t)e;
     }
     float wsum = 0.0f;
     float wsel[8];
@@ -18047,7 +18102,13 @@ static void q4_moe_route_finish(Q4MoeRouteCtx *c, uint64_t t, const float *logit
     float ssig = 1.0f / (1.0f + expf(-dot));
     const float *sht = c->shx + t * 2048u;
     float *ot = c->out + t * 2048u;
+#if defined(Q4_USE_NEON)
+    float32x4_t ssv = vdupq_n_f32(ssig);
+    for (uint64_t i = 0; i < 2048u; i += 4u)
+        vst1q_f32(ot + i, vmulq_f32(vld1q_f32(sht + i), ssv));
+#else
     for (uint64_t i = 0; i < 2048u; ++i) ot[i] = sht[i] * ssig;
+#endif
 }
 
 static void q4_moe_route_tile_row(void *vc, uint64_t ti) {
@@ -18060,19 +18121,14 @@ static void q4_moe_route_tile_row(void *vc, uint64_t ti) {
     for (int k = 0; k < 4; ++k)
         xs[k] = c->x + (t0 + (uint64_t)(k < (int)nt ? k : 0)) * 2048u;
     float logits[4][256];
-    uint64_t rmm0 = q4_now_ns();
     for (uint64_t r = 0; r < 256u; ++r) {
         float v[4];
         q4_dot_f32_tok4(c->w, c->w_ginp + r * 8192u, xs, 2048u, v);
         logits[0][r] = v[0]; logits[1][r] = v[1];
         logits[2][r] = v[2]; logits[3][r] = v[3];
     }
-    uint64_t rmm1 = q4_now_ns();
     for (uint64_t k = 0; k < nt; ++k)
         q4_moe_route_finish(c, t0 + k, logits[k]);
-    uint64_t rmm2 = q4_now_ns();
-    __atomic_fetch_add(&g_moe_rtr_mm_ns, rmm1 - rmm0, __ATOMIC_RELAXED);
-    __atomic_fetch_add(&g_moe_rtr_fin_ns, rmm2 - rmm1, __ATOMIC_RELAXED);
 }
 
 static int q4_moe_route_par_enabled(void) {
