@@ -1,0 +1,3 @@
+ppl_result: count=31 sum_nll=148.3554886461808 nll_per_token=4.785660924070348 ppl=119.78050274574741
+ppl_done count=31
+qkv_npu_report: calls=30 contexts=1 loads=30 load_ms=9080.0 total_npu_ms=2823.576 total_cpu_ms=138.630 total_overlap_ms=114.087 total_wait_ms=2892.492 total_quant_ms=0.012 total_dequant_ms=0.000 total_wall_ms=2892.504

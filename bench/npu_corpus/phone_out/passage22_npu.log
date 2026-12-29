@@ -1,0 +1,5 @@
+ppl_result: count=475 sum_nll=803.0097135496301 nll_per_token=1.6905467653676423 ppl=5.422444699722332
+ppl_done count=475
+ffn_npu_report: calls=40 contexts=1 loads=40 load_ms=3789.0 total_npu_ms=783.047 total_cpu_ms=496.748 total_overlap_ms=461.495 total_wait_ms=855.797 total_quant_ms=0.000 total_dequant_ms=0.000 total_wall_ms=855.797
+attn_npu_report: calls=30 contexts=1 loads=30 load_ms=6102.7 total_npu_ms=818.398 total_cpu_ms=0.377 total_overlap_ms=0.000 total_wait_ms=881.296 total_quant_ms=0.000 total_dequant_ms=0.000 total_wall_ms=881.296
+qkv_npu_report: calls=30 contexts=1 loads=30 load_ms=12727.7 total_npu_ms=2183.784 total_cpu_ms=148.141 total_overlap_ms=131.907 total_wait_ms=2251.868 total_quant_ms=0.003 total_dequant_ms=0.000 total_wall_ms=2251.871

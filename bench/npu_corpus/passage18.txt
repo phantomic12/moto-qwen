@@ -1,0 +1,49 @@
+function normalizeIntervals(entries) {
+  if (!Array.isArray(entries)) {
+    throw new TypeError("entries must be an array");
+  }
+  const cleaned = [];
+  for (const entry of entries) {
+    if (!entry || typeof entry !== "object") continue;
+    const start = Number(entry.start);
+    const end = Number(entry.end);
+    if (!Number.isFinite(start) || !Number.isFinite(end)) continue;
+    if (end < start) {
+      throw new RangeError(`invalid interval: ${start}..${end}`);
+    }
+    cleaned.push({ start, end, tag: String(entry.tag || "default") });
+  }
+  cleaned.sort((a, b) => a.start - b.start || a.end - b.end);
+
+  const merged = [];
+  for (const item of cleaned) {
+    const last = merged[merged.length - 1];
+    if (!last || item.start > last.end) {
+      merged.push({ ...item });
+      continue;
+    }
+    if (item.end > last.end) last.end = item.end;
+    if (item.tag !== last.tag) {
+      last.mixed = true;
+    }
+  }
+  return merged;
+}
+
+function totalDuration(entries) {
+  let total = 0;
+  for (const merged of normalizeIntervals(entries)) {
+    total += merged.end - merged.start;
+  }
+  return total;
+}
+
+const sample = [
+  { start: 10, end: 25, tag: "build" },
+  { start: 18, end: 40, tag: "test" },
+  { start: 45, end: 52, tag: "deploy" },
+  { start: 50, end: 60, tag: "deploy" },
+];
+
+console.log("merged:", normalizeIntervals(sample));
+console.log("covered seconds:", totalDuration(sample));

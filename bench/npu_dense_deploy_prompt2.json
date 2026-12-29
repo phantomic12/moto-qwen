@@ -1,0 +1,1 @@
+{"reply":"A hash table is commonly used to quickly look up values by key, such as storing and retrieving user accounts by username.","tokens":24,"ms":30039.605,"first_token_ms":18285.53,"encode_ms":40.653,"prefill_ms":18244.876,"prompt_tokens":36,"tokens_per_s":0.799,"prefill_tokens_per_s":1.973}

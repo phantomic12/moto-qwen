@@ -1,0 +1,64 @@
+import json
+import math
+from pathlib import Path
+
+
+def read_records(path: Path):
+    records = []
+    with path.open("r", encoding="utf-8") as handle:
+        for line_no, line in enumerate(handle, start=1):
+            text = line.strip()
+            if not text:
+                continue
+            item = json.loads(text)
+            if "duration_ms" not in item:
+                raise ValueError(f"line {line_no}: missing duration_ms")
+            value = float(item["duration_ms"])
+            if not math.isfinite(value) or value < 0:
+                raise ValueError(f"line {line_no}: bad duration {value}")
+            records.append({"ok": bool(item.get("ok", True)), "ms": value, "line": line_no})
+    return records
+
+
+def percentile(values, fraction):
+    if not values:
+        raise ValueError("percentile of empty list")
+    ordered = sorted(values)
+    index = fraction * (len(ordered) - 1)
+    lower = int(math.floor(index))
+    upper = int(math.ceil(index))
+    if lower == upper:
+        return ordered[lower]
+    weight = index - lower
+    return ordered[lower] * (1.0 - weight) + ordered[upper] * weight
+
+
+def summarize(records):
+    good = [row["ms"] for row in records if row["ok"]]
+    bad = [row for row in records if not row["ok"]]
+    return {
+        "total": len(records),
+        "ok": len(good),
+        "failed": len(bad),
+        "mean": sum(good) / len(good) if good else None,
+        "p50": percentile(good, 0.50) if good else None,
+        "p95": percentile(good, 0.95) if good else None,
+        "max": max(good) if good else None,
+    }
+
+
+def main():
+    import sys
+
+    if len(sys.argv) != 2:
+        raise SystemExit("usage: stats.py FILE.jsonl")
+    result = summarize(read_records(Path(sys.argv[1])))
+    for key, value in result.items():
+        if isinstance(value, float):
+            print(f"{key}={value:.2f}")
+        else:
+            print(f"{key}={value}")
+
+
+if __name__ == "__main__":
+    main()

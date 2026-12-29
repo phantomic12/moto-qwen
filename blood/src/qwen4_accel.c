@@ -1900,7 +1900,7 @@ int q4_accel_moe_stream(uint64_t il, const float *x, uint64_t B,
 }
 
 // ---------------------------------------------------------------------------
-// Opt-in QKV dense matmul NPU hook (Q4_QKV_NPU=1, default off).
+// QKV dense matmul NPU hook (default on; Q4_QKV_NPU=0 disables).
 // One embedded context per hook, loaded on demand for the current layer and
 // the previous layer context freed before the next load. This keeps one HTP
 // session and one context resident while running every recurrent layer
@@ -2049,7 +2049,7 @@ static void qkv_npu_report(void) {
 static void qkv_npu_ensure_env(void) {
     if (g_qkv.enabled) return;
     const char *e = getenv("Q4_QKV_NPU");
-    g_qkv.enabled = (e && strcmp(e, "1") == 0);
+    g_qkv.enabled = (!e || strcmp(e, "1") == 0);
     const char *ls = getenv("Q4_QKV_NPU_LAYER");
     if (ls && *ls) { g_qkv.all_layers = 0; g_qkv.layer = strtoull(ls, NULL, 10); }
     else { g_qkv.all_layers = 1; g_qkv.layer = 0; }
@@ -2470,8 +2470,8 @@ int q4_qkv_npu_wait(uint64_t il, float *y, size_t ylen, uint64_t B, uint64_t row
 }
 
 // ---------------------------------------------------------------------------
-// Opt-in attention-output and shared-FFN NPU hooks (Q4_ATTN_NPU=1,
-// Q4_FFN_NPU=1; both default off). One base context binary per hook with an
+// Attention-output and shared-FFN NPU hooks (default on; Q4_ATTN_NPU=0 /
+// Q4_FFN_NPU=0 disable them). One base context binary per hook with an
 // external HTP weights buffer; per-layer prepared weight blobs and io scales
 // are uploaded before each layer. Attention output runs on the 30 recurrent
 // layers (il % 4 != 3); shared FFN runs on all 40 layers.
@@ -2565,7 +2565,7 @@ static void ffn_npu_report(void) { dense_npu_report_one(&g_ffn, &g_ffn_cfg); }
 static int dense_npu_ensure(DenseNpuState *s, const DenseNpuCfg *cfg) {
     if (!s->enabled) {
         const char *e = getenv(cfg->env);
-        s->enabled = (e && strcmp(e, "1") == 0);
+        s->enabled = (!e || strcmp(e, "1") == 0);
         const char *ls = getenv(cfg->layer_env);
         const char *be = getenv(cfg->bin_env);
         if (ls && *ls) { s->all_layers = 0; s->layer = strtoull(ls, NULL, 10); }

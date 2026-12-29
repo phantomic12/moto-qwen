@@ -1,0 +1,50 @@
+#!/bin/sh
+# Move finished log files into an archive folder and write a checksum list.
+set -eu
+
+SRC_DIR="${1:?usage: archive_logs.sh SRC_DIR ARCHIVE_DIR KEEP_DAYS}"
+ARCHIVE_DIR="${2:?missing archive dir}"
+KEEP_DAYS="${3:-7}"
+STAMP="$(date +%Y%m%d-%H%M%S)"
+TMP_LIST="$(mktemp)"
+trap 'rm -f "$TMP_LIST"' EXIT
+
+if [ ! -d "$SRC_DIR" ]; then
+  echo "source directory does not exist: $SRC_DIR" >&2
+  exit 2
+fi
+mkdir -p "$ARCHIVE_DIR"
+
+find "$SRC_DIR" -maxdepth 1 -type f -name '*.log' -mtime +"$KEEP_DAYS" -print > "$TMP_LIST"
+
+count=0
+while IFS= read -r file; do
+  [ -n "$file" ] || continue
+  base="$(basename "$file")"
+  target="$ARCHIVE_DIR/${base}.${STAMP}"
+  if [ -e "$target" ]; then
+    echo "skip existing target: $target"
+    continue
+  fi
+  mv "$file" "$target"
+  chmod 0640 "$target"
+  count=$((count + 1))
+done < "$TMP_LIST"
+
+if [ "$count" -eq 0 ]; then
+  echo "no old log files found"
+  exit 0
+fi
+
+(
+  cd "$ARCHIVE_DIR"
+  ls -1 *.log.* 2>/dev/null | sort > checksums.txt
+  while IFS= read -r name; do
+    sha256sum "$name"
+  done < checksums.txt > checksums.sha256
+)
+echo "archived $count files with stamp $STAMP"
+if [ -f "$ARCHIVE_DIR/checksums.sha256" ]; then
+  echo "checksum list: $ARCHIVE_DIR/checksums.sha256"
+  wc -l "$ARCHIVE_DIR/checksums.sha256"
+fi

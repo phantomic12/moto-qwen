@@ -111,6 +111,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--layer", type=int, default=0)
     ap.add_argument("--batch", type=int, default=1024)
+    ap.add_argument("--block", type=int, default=BLOCK)
     ap.add_argument("--calib", required=True)
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
@@ -158,18 +159,20 @@ def main():
     # each; a tree keeps too many live partials and spills memory. The serial
     # graph already runs at 308 GMAC/s. Use a tree only when output rows are
     # small (attention output, shared FFN).
-    for k in range(HID // BLOCK):
-        wk = W[:, k * BLOCK:(k + 1) * BLOCK].T  # [32, 12288] float
+    block = args.block
+    assert block > 0 and HID % block == 0, block
+    for k in range(HID // block):
+        wk = W[:, k * block:(k + 1) * block].T  # [block, 12288] float
         const(f"W_{k}", wk)
-        slice_node(f"slx_{k}", "x", k * BLOCK, (k + 1) * BLOCK, 1, f"xs_{k}")
+        slice_node(f"slx_{k}", "x", k * block, (k + 1) * block, 1, f"xs_{k}")
         o = f"acc_{k}" if k == 0 else f"part_{k}"
         nodes.append(helper.make_node("MatMul", [f"xs_{k}", f"W_{k}"], [o], name=f"mm_{k}"))
         if k:
             nodes.append(helper.make_node("Add", [f"acc_{k - 1}", o], [f"acc_{k}"], name=f"add_{k}"))
-    nodes.append(helper.make_node("Identity", [f"acc_{HID // BLOCK - 1}"], ["y"], name="out_y"))
+    nodes.append(helper.make_node("Identity", [f"acc_{HID // block - 1}"], ["y"], name="out_y"))
     inp = helper.make_tensor_value_info("x", TensorProto.FLOAT, [args.batch, HID])
     outp = helper.make_tensor_value_info("y", TensorProto.FLOAT, [args.batch, QKV_N])
-    g = helper.make_graph(nodes, "qkv_dense_block32", [inp], [outp], inits)
+    g = helper.make_graph(nodes, f"qkv_dense_block{block}", [inp], [outp], inits)
     m = helper.make_model(g, opset_imports=[helper.make_opsetid("", 13)], producer_name="blood-npu-real-qkv")
     onnx.save(m, args.out + ".onnx")
     x = np.fromfile(args.calib, dtype="<f4")

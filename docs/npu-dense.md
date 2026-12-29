@@ -962,3 +962,85 @@ No arm64 build, deploy, server restart, session benchmark, two-prompt check or
 `:8090`; `Q4_MOE_NPU` stays off and dense hooks stay opt-in. Diagnostic data:
 `bench/npu_corpus/diag_hooks_b31.tsv`, `diag_{qkv,attn,ffn}_layers_b31.tsv`,
 `diag_hidden_rel.tsv`; tool `tools/npu/diag_bf16_gate.py`.
+
+### 10.10 Pooled 24-set gate, block-64 QKV layers 0-1, and deploy (2026-12-29)
+
+The win-count bar was replaced by one pooled NLL distance over the whole corpus,
+with the 2% per-set NLL safety clause kept. The corpus was widened from 12 to 24
+independent passages: 8 prose (`passage01-04`, `passage13-16`), 8 code
+(`passage05-08`, `passage17-20`), 8 technical (`passage09-12`, `passage21-24`),
+399-585 tokens each, **11,278 scored tokens** total. Reference is the same HF-dense
+BF16 forward as 10.9 (`ref_hf_dense_group1..3.txt` plus new
+`ref_hf_dense_new_group1..3.txt`); CPU is default `qkv25`; NPU is `qkv19` dense
+with `Q4_MOE_NPU` off. Phone logs: new passages `phone_out/passage13-24_{cpu,npu}.log`.
+
+Pooled primary bar (deployed NPU has block-64 QKV layer 0-1 contexts, layers
+2-29 block-32):
+
+| Path | Pooled sum_nll | Pooled distance to HF-dense ref |
+|---|---:|---:|
+| HF-dense BF16 reference | 16318.927182 | - |
+| CPU default (`qkv25`) | 15009.964067 | 1308.963114 |
+| NPU dense (`qkv19`, b64 l0-1) | 15046.648568 | **1272.278614** |
+
+- Pooled gap (NPU distance - CPU distance): **-36.684500** (NPU closer) -> PASS.
+- Win count (information only): NPU 17, CPU 7, ties 0 of 24. Original block-32
+  QKV layer 0-1 contexts: NPU sum 15046.228623, distance 1272.698558, gap
+  -36.264556, win count 18/6.
+- Max NPU NLL worse than CPU: passage19 **+1.880%**; no set >2% -> PASS.
+- Full table: `bench/npu_corpus/results.md`, `results.tsv`; per-passage b64 NPU
+  logs in `bench/npu_corpus/phone_out_b64/`. Legacy step29 sets stay on their
+  earlier block-32 scores and are not mixed into the 24-passage pooled number.
+
+**QKV layers 0-1 attempt.** `tools/npu/make_real_qkv_onnx.py` got a `--block`
+option and `tools/npu/build_qkv_variant.sh 64 0 1` rebuilt only `qkv_l0` and
+`qkv_l1` with K-split block size 64 (32 MatMuls) and the same per-row W8 layout;
+layers 2-29 stayed block-32. QKV-only B=31 (`qkv25`, explicit `Q4_QKV_NPU=1`,
+`Q4_ATTN_NPU=0`, `Q4_FFN_NPU=0`, `Q4_NPU_SYNC=1`, logs
+`bench/npu_dense_qkvvar_b31_b32.log` and `_b64.log`): old block-32 sum_nll
+146.87686299353658 (delta vs CPU 148.5033031716549 = -1.626440, gate distance
++1.626440); block-64 sum_nll 148.3554886461808 (delta -0.147815, gate distance
+**+0.147815**). The QKV-only distance dropped by 1.478625. Full 24-passage
+rescore with block-64 l0-1 gave the slightly better pooled distance above
+(1272.278614 vs 1272.698558), still inside the 2% clause (+1.880%), so the
+block-64 contexts were used for deploy. New default-on binary all-three B=31
+gate: 148.19028166815627 against ref 153.85068575938422 (distance 5.660404; CPU
+distance 5.347383); gate reports showed 30 QKV, 30 attention, 40 FFN calls
+(`bench/npu_dense_deploy_gate_b31.log`).
+
+**Deployment.** Source defaults for `Q4_QKV_NPU`, `Q4_ATTN_NPU`, `Q4_FFN_NPU`
+are now on when unset (`=0` disables); `Q4_MOE_NPU` stays off. Built with
+`bench/build_maxseq.sh 16384 dense64`: `/data/local/tmp/qwen4_stack_16k_cache`,
+1,159,080 B, md5 `747137aebf94041ef2956e236853e048`, sha256
+`771914cca5f9790de49e3fc6106278aa3a534fbded710af8df584f2cc846a50d`. Old binary
+kept at `/data/local/tmp/qwen4_stack_16k_cache_rollback` (md5
+`34eb07aef049a90339960dc63f49e0ed`). Deployed contexts `qkv_l0`/
+`qkv_l1` md5 `fced444ca338b5a81d8d22192804c7cd` /
+`5a3bcc0c92321792f59f0cdf6f4ce803`; block-32 backups in
+`/data/local/tmp/npu-dense/ctx_b32_backup/`. `:8090` restarted via `start.sh`
+with `LLAMA_CTX=16384 Q4_KV=q8_0
+Q4_KV_DIR=/data/local/tmp/qwen4chat/kv_final_s54 Q4_ACCEL=off Q4_THREADS=4
+Q4_PREFILL_BATCH=1024 Q4_GPU_TB=4 Q4_GPU_LWS=64` (no hook or MoE flags);
+server PID 30105 / child 30112, `/healthz` = `ok`.
+
+Deployed B=1024 chunk profile (default hooks, b64 l0-1, warm phone right after
+rescoring; `bench/npu_dense_deploy_chunk_1024.log`): **44,637.174 ms** (~44.6 s);
+sections: QKV 5,677.362 ms, attention scores 3,780.089 ms, attention output
+1,484.696 ms, shared FFN 6.767 ms, routed MoE 20,605.952 ms, norm/elementwise
+10,541.047 ms. This run is slower than the 39,884.940 ms all-layer chunk in 10.2
+because the phone was warm and CPU sections were higher; it is the measured
+deployed chunk, not a claim of improvement over 10.2.
+
+Standard 8-turn session (`bench/npu_dense_deploy_session.csv/.json`, 24 max
+reply tokens, 16k q8_0 KV): total **242.29 s**, prefill **162.89 s**, decode
+**76.07 s**, min MemAvailable **4399 MiB** (range 4399-4493 MiB). Prefix reuse
+held on turns 2-8 (turn 1 no); every turn returned 24 reply tokens.
+
+Two real `/chat` prompts through `:8090` (`bench/npu_dense_deploy_prompt1.json`,
+`_prompt2.json`): "What is 2+2? Answer in one short sentence." -> `2 + 2 = 4.`
+(8 tokens, 21.77 s, prompt 37 tokens); "Name one use of a hash table in one
+short sentence." -> `A hash table is commonly used to quickly look up values by
+key, such as storing and retrieving user accounts by username.` (24 tokens,
+30.04 s, prompt 36 tokens). MemAvailable after the prompts was **4,840,148 kB
+(~4.62 GiB)**, above 1 GB at 16k; `/healthz` remained `ok`. `Q4_MOE_NPU` stays
+off; no read-path change was made.
