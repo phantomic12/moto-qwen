@@ -1277,8 +1277,8 @@ fn prefill_attn_recr(m: bl.model.Model, all: [u8], il: u64, slot: u64, hc_batch:
     let w_ba: str = "blk.$il.ssm_beta_alpha.weight"
     let bqkv: bool = prefill_batched_qkv_env()
     let qkv_npu_on: bool = match std.sys.Env.var("Q4_QKV_NPU") {
-        .Some(v) => v == "1",
-        .None => false,
+        .Some(v) => v != "0",
+        .None => true,
     }
     let (qoff, qty) = tensor_mt(m, all, w_qkvz)
     let tq0: u64 = if cp { std.perf.now_ns() } else { 0u64 }
@@ -1337,8 +1337,8 @@ fn prefill_attn_recr(m: bl.model.Model, all: [u8], il: u64, slot: u64, hc_batch:
     let ssm_norm_w: u64 = tensor_mt(m, all, "blk.$il.ssm_norm.weight").0
     let final_all: Vec<f32> = Vec.filled<f32>(B * 4096u64, 0.0f32)
     let attn_npu_on: bool = match std.sys.Env.var("Q4_ATTN_NPU") {
-        .Some(v) => v == "1",
-        .None => false,
+        .Some(v) => v != "0",
+        .None => true,
     }
     let attn_npu_pre: bool = if attn_npu_on { Q4Simd.q4_attn_npu_prepare(il, B, 4096u64) == 1u64 } else { false }
     let tcore0: u64 = if cp { std.perf.now_ns() } else { 0u64 }
@@ -1695,8 +1695,8 @@ fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u6
         let hgb1: u64 = Q4Simd.q4_gpu_prof_bytes()
         let thcm1: u64 = if cp { std.perf.now_ns() } else { 0u64 }
         let ffn_npu_on: bool = match std.sys.Env.var("Q4_FFN_NPU") {
-            .Some(v) => v == "1",
-            .None => false,
+            .Some(v) => v != "0",
+            .None => true,
         }
         let ffn_npu_pre: bool = if ffn_npu_on { Q4Simd.q4_ffn_npu_prepare(il, B, 2048u64) == 1u64 } else { false }
         prefill_hc_mix(m, all, il, true, hcb2, B, mut hcnorm_scratch, mut lo_scratch, mut lob_scratch, mut gate_scratch, mut mixed_scratch, mut inject_scratch, cp)

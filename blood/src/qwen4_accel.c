@@ -1255,7 +1255,9 @@ typedef struct {
     const float *wg;
 } MoePass;
 
-#define MOE_QDEPTH 16
+#define MOE_QDEPTH 4
+#define MOE_READ_CHUNK 3207168ULL
+#define MOE_QBUF_STRIDE 3211264ULL
 
 typedef struct {
     int fd;
@@ -1271,7 +1273,7 @@ typedef struct {
     MoePass *passes;
     MoeCtx *ctx[2];
     const uint16_t *qx;
-    uint16_t *iq;
+    uint16_t *iq[2];
     uint16_t *oq[2];
     float *acc;
     uint64_t B;
@@ -1282,6 +1284,7 @@ typedef struct {
     pthread_cond_t cv;
     uint8_t *qbuf[2];
     uint64_t qri[2][MOE_QDEPTH];
+    uint64_t qshift[2][MOE_QDEPTH];
     int qready[2][MOE_QDEPTH];
     int slot_e[2][256], slot_ne[2], next_local[2], consumed[2], readers_active[2];
     int qhead[2], qtail[2], qcount[2], qdone[2];
@@ -1290,6 +1293,12 @@ typedef struct {
     int stop, err;
     double copy_ms, acc_ms, pread_ms, memcpy_ms;
     double rd_t0[2], rd_t1[2];
+    pthread_t exec_th;
+    int exec_post, exec_done, exec_rc, exec_s, exec_k, exec_stop;
+    MoeCtx *exec_ctx;
+    uint16_t *exec_iq, *exec_oq;
+    double exec_ms_acc;
+    uint64_t exec_calls;
 } MoeRun;
 
 typedef struct {
@@ -1301,12 +1310,14 @@ typedef struct {
 // next local expert in order, waits for its ring slot, and preads the payload;
 // the main thread consumes ready slots in order. This gives Q concurrent
 // preads per half while readers overlap the main thread's copy and NPU exec.
-#define MOE_READERS 4
+#define MOE_READERS 2
 static void *moe_copy_main(void *arg) {
     MoeCopyArg *ca = (MoeCopyArg *)arg;
     MoeRun *o = ca->o;
     int s = ca->slot;
-    int fd = open(o->dpath, O_RDONLY);
+    int odirect = 1;
+    int fd = open(o->dpath, O_RDONLY | O_DIRECT);
+    if (fd < 0) { odirect = 0; fd = open(o->dpath, O_RDONLY); }
     if (fd < 0) {
         pthread_mutex_lock(&o->mu);
         o->err = 1;
@@ -1333,17 +1344,31 @@ static void *moe_copy_main(void *arg) {
         int e = o->slot_e[s][m];
         uint64_t off = o->offs[e];
         int qt = m % MOE_QDEPTH;
-        uint8_t *dst = o->qbuf[s] + (size_t)qt * (size_t)o->P;
+        uint8_t *dst = o->qbuf[s] + (size_t)qt * (size_t)MOE_QBUF_STRIDE;
         double a = accel_now_ns();
         off_t pos = (off_t)(MOE_DENSE_HDR + off);
+        size_t shift = 0, rdlen = (size_t)o->P;
+        off_t rpos = pos;
+        if (odirect) {
+            rpos = pos & ~(off_t)4095;
+            shift = (size_t)(pos - rpos);
+            rdlen = (shift + (size_t)o->P + 4095u) & ~(size_t)4095u;
+        }
         size_t done = 0;
-        while (done < (size_t)o->P) {
-            ssize_t got = pread(fd, dst + done, (size_t)o->P - done, pos + (off_t)done);
-            if (got <= 0) break;
-            done += (size_t)got;
+        if (odirect) {
+            ssize_t got = pread(fd, dst, rdlen, rpos);
+            if (got > 0) done = (size_t)got;
+        } else {
+            while (done < (size_t)o->P) {
+                ssize_t got = pread(fd, dst + done, (size_t)o->P - done, pos + (off_t)done);
+                if (got <= 0) break;
+                done += (size_t)got;
+            }
+            shift = 0;
+            rdlen = (size_t)o->P;
         }
         pread_ns += accel_now_ns() - a;
-        if (done != (size_t)o->P) {
+        if (done != rdlen) {
             fprintf(stderr, "moe_npu_stream: dense read failed blk expert=%d off=%llu done=%zu P=%llu\n",
                     e, (unsigned long long)off, done, (unsigned long long)o->P);
             pthread_mutex_lock(&o->mu);
@@ -1356,6 +1381,7 @@ static void *moe_copy_main(void *arg) {
         pthread_mutex_lock(&o->mu);
         int eidx = o->route_idx[e];
         o->qri[s][qt] = (uint64_t)eidx;
+        o->qshift[s][qt] = (uint64_t)shift;
         o->qready[s][qt] = eidx + 1;
         pthread_cond_broadcast(&o->cv);
         pthread_mutex_unlock(&o->mu);
@@ -1370,6 +1396,52 @@ static void *moe_copy_main(void *arg) {
     pthread_cond_broadcast(&o->cv);
     pthread_mutex_unlock(&o->mu);
     close(fd);
+    return NULL;
+}
+
+static void *moe_exec_main(void *arg) {
+    MoeRun *o = (MoeRun *)arg;
+    qnn_graph_execute_fn graph_execute = (qnn_graph_execute_fn)g_ms.graph_execute;
+    for (;;) {
+        pthread_mutex_lock(&o->mu);
+        while (!o->exec_post && !o->exec_stop)
+            pthread_cond_wait(&o->cv, &o->mu);
+        if (o->exec_stop && !o->exec_post) {
+            pthread_mutex_unlock(&o->mu);
+            break;
+        }
+        MoeCtx *c = o->exec_ctx;
+        uint16_t *ib = o->exec_iq;
+        uint16_t *ob = o->exec_oq;
+        int es = o->exec_s;
+        int ek = o->exec_k;
+        o->exec_post = 0;
+        pthread_mutex_unlock(&o->mu);
+        wr_u32(c->in_t, Q4_QNN_TV2_OFF_type, Q4_QNN_TENSOR_TYPE_APP_WRITE);
+        wr_u32(c->in_t, Q4_QNN_TV2_OFF_memType, Q4_QNN_TENSORMEMTYPE_RAW);
+        wr_ptr(c->in_t, Q4_QNN_TV2_OFF_BUF_DATA, ib);
+        wr_u32(c->in_t, Q4_QNN_TV2_OFF_BUF_SIZE, (uint32_t)(o->bg * MOE_D * 2u));
+        wr_u32(c->out_t, Q4_QNN_TV2_OFF_type, Q4_QNN_TENSOR_TYPE_APP_READ);
+        wr_u32(c->out_t, Q4_QNN_TV2_OFF_memType, Q4_QNN_TENSORMEMTYPE_RAW);
+        wr_ptr(c->out_t, Q4_QNN_TV2_OFF_BUF_DATA, ob);
+        wr_u32(c->out_t, Q4_QNN_TV2_OFF_BUF_SIZE, (uint32_t)(o->bg * MOE_D * 2u));
+        double e0 = accel_now_ns();
+        uint64_t rc = graph_execute(c->graph, c->in_t, 1u, c->out_t, 1u, NULL, NULL);
+        double e1 = accel_now_ns();
+        pthread_mutex_lock(&o->mu);
+        if (rc == 0) {
+            o->exec_ms_acc += (e1 - e0) / 1e6;
+            o->exec_calls++;
+            o->acc_ready[es] = ek + 1;
+        } else {
+            o->exec_rc = (int)rc;
+            o->err = 1;
+            o->stop = 1;
+        }
+        o->exec_done = 1;
+        pthread_cond_broadcast(&o->cv);
+        pthread_mutex_unlock(&o->mu);
+    }
     return NULL;
 }
 
@@ -1533,12 +1605,13 @@ static int moe_stream_block(uint64_t il, const float *x, uint64_t B,
         qx = (uint16_t *)malloc((size_t)B * MOE_D * sizeof(uint16_t));
         qx_owned = 1;
     }
-    uint16_t *iq = (uint16_t *)malloc(bg * MOE_D * sizeof(uint16_t));
+    uint16_t *iq[2] = { (uint16_t *)malloc(bg * MOE_D * sizeof(uint16_t)),
+                        (uint16_t *)malloc(bg * MOE_D * sizeof(uint16_t)) };
     uint16_t *oq[2] = { (uint16_t *)malloc(bg * MOE_D * sizeof(uint16_t)),
                         (uint16_t *)malloc(bg * MOE_D * sizeof(uint16_t)) };
     float *acc = (float *)calloc((size_t)B * MOE_D, sizeof(float));
     MoePass *passes = NULL;
-    if (!etok || !ew || !qx || !iq || !oq[0] || !oq[1] || !acc) {
+    if (!etok || !ew || !qx || !iq[0] || !iq[1] || !oq[0] || !oq[1] || !acc) {
         fprintf(stderr, "moe_npu_stream: alloc failed blk=%llu\n", (unsigned long long)il);
         goto fail_early;
     }
@@ -1616,7 +1689,7 @@ static int moe_stream_block(uint64_t il, const float *x, uint64_t B,
     o.ctx[0] = &ctx[0];
     o.ctx[1] = &ctx[1];
     o.qx = qx;
-    o.iq = iq;
+    o.iq[0] = iq[0]; o.iq[1] = iq[1];
     o.oq[0] = oq[0];
     o.oq[1] = oq[1];
     o.acc = acc;
@@ -1633,7 +1706,7 @@ static int moe_stream_block(uint64_t il, const float *x, uint64_t B,
     o.slot_ne[1] = n1;
     memset(o.qready, 0, sizeof(o.qready));
     for (int s = 0; s < 2; ++s) {
-        o.qbuf[s] = (uint8_t *)malloc((size_t)MOE_QDEPTH * (size_t)P);
+        if (posix_memalign((void **)&o.qbuf[s], 4096, (size_t)MOE_QDEPTH * (size_t)MOE_QBUF_STRIDE) != 0) o.qbuf[s] = NULL;
         if (!o.qbuf[s]) {
             fprintf(stderr, "moe_npu_stream: queue alloc failed blk=%llu\n", (unsigned long long)il);
             goto fail_early;
@@ -1642,7 +1715,6 @@ static int moe_stream_block(uint64_t il, const float *x, uint64_t B,
         o.qhead[s] = 0; o.next_local[s] = 0; o.consumed[s] = 0; o.qdone[s] = 0;
     }
 
-    posix_fadvise(fd, 0, 0, POSIX_FADV_SEQUENTIAL);
     pthread_t tc[2][MOE_READERS], ta;
     MoeCopyArg ca[2][MOE_READERS];
     int ncreated[2] = {0, 0};
@@ -1654,9 +1726,10 @@ static int moe_stream_block(uint64_t il, const float *x, uint64_t B,
             ncreated[s]++;
         }
     }
-    int ta_ok = tc_ok && (pthread_create(&ta, NULL, moe_acc_main, &o) == 0);
-    double wait_copy_ms = 0.0, wait_acc_ms = 0.0, exec_ms = 0.0, prep_ms = 0.0;
-    uint64_t calls = 0;
+    pthread_t te;
+    int te_ok = tc_ok && (pthread_create(&te, NULL, moe_exec_main, &o) == 0);
+    int ta_ok = tc_ok && te_ok && (pthread_create(&ta, NULL, moe_acc_main, &o) == 0);
+    double wait_copy_ms = 0.0, wait_acc_ms = 0.0, prep_ms = 0.0;
     if (!ta_ok) {
         fprintf(stderr, "moe_npu_stream: worker thread create failed blk=%llu\n", (unsigned long long)il);
         pthread_mutex_lock(&o.mu);
@@ -1665,36 +1738,56 @@ static int moe_stream_block(uint64_t il, const float *x, uint64_t B,
         pthread_cond_broadcast(&o.cv);
         pthread_mutex_unlock(&o.mu);
     } else {
-        qnn_graph_execute_fn graph_execute = (qnn_graph_execute_fn)g_ms.graph_execute;
+        int exec_busy = 0;
         for (int k = 0; k < npass; ++k) {
             const MoePass *ps = &passes[k];
             int es = ps->slot;
             int s = k & 1;
             int do_copy = 0;
-            pthread_mutex_lock(&o.mu);
+            if (o.err || o.stop) break;
             if (ps->is_first) {
+                pthread_mutex_lock(&o.mu);
                 double w0 = accel_now_ns();
                 while (o.qready[es][o.qhead[es]] != ps->eidx + 1 &&
                        !o.err && !o.stop && !o.qdone[es])
                     pthread_cond_wait(&o.cv, &o.mu);
                 wait_copy_ms += (accel_now_ns() - w0) / 1e6;
-                if (o.qready[es][o.qhead[es]] == ps->eidx + 1) {
-                    do_copy = 1;
-                    pthread_mutex_unlock(&o.mu);
-                } else {
-                    o.err = 1;
-                }
+                if (o.qready[es][o.qhead[es]] == ps->eidx + 1) do_copy = 1;
+                else o.err = 1;
+                pthread_mutex_unlock(&o.mu);
             }
-            if (do_copy) {
+            if (do_copy && !o.err) {
+                pthread_mutex_lock(&o.mu);
+                while (exec_busy && o.exec_ctx == &ctx[es] && !o.exec_done && !o.err && !o.stop)
+                    pthread_cond_wait(&o.cv, &o.mu);
+                if (exec_busy && o.exec_done) {
+                    exec_busy = 0;
+                    if (o.exec_rc) { o.err = 1; o.stop = 1; }
+                }
+                if (o.err) {
+                    pthread_cond_broadcast(&o.cv);
+                    pthread_mutex_unlock(&o.mu);
+                    break;
+                }
+                pthread_mutex_unlock(&o.mu);
                 double c0 = accel_now_ns();
-                memcpy(ctx[es].wptr, o.qbuf[es] + (size_t)o.qhead[es] * (size_t)P, (size_t)P);
+                memcpy(ctx[es].wptr, o.qbuf[es] + (size_t)o.qhead[es] * (size_t)MOE_QBUF_STRIDE + (size_t)o.qshift[es][o.qhead[es]], (size_t)P);
                 o.memcpy_ms += (accel_now_ns() - c0) / 1e6;
                 pthread_mutex_lock(&o.mu);
                 o.qready[es][o.qhead[es]] = 0;
                 o.qhead[es] = (o.qhead[es] + 1) % MOE_QDEPTH;
                 o.consumed[es]++;
                 pthread_cond_broadcast(&o.cv);
+                pthread_mutex_unlock(&o.mu);
             }
+            double p0 = accel_now_ns();
+            memset(iq[s], 0, bg * MOE_D * sizeof(uint16_t));
+            for (int ss = 0; ss < ps->ntok; ++ss) {
+                uint64_t t = ps->toks[ss];
+                memcpy(iq[s] + (size_t)ss * MOE_D, qx + t * MOE_D, MOE_D * sizeof(uint16_t));
+            }
+            prep_ms += (accel_now_ns() - p0) / 1e6;
+            pthread_mutex_lock(&o.mu);
             if (!o.err) {
                 double w0 = accel_now_ns();
                 while (!o.acc_free[s] && !o.err && !o.stop)
@@ -1703,56 +1796,49 @@ static int moe_stream_block(uint64_t il, const float *x, uint64_t B,
                 if (o.acc_free[s]) o.acc_free[s] = 0;
                 else o.err = 1;
             }
-            if (o.err) {
-                o.stop = 1;
+            if (!o.err && exec_busy) {
+                double w0 = accel_now_ns();
+                while (exec_busy && !o.exec_done && !o.err && !o.stop)
+                    pthread_cond_wait(&o.cv, &o.mu);
+                wait_acc_ms += (accel_now_ns() - w0) / 1e6;
+                if (exec_busy && o.exec_done) {
+                    exec_busy = 0;
+                    if (o.exec_rc) { o.err = 1; o.stop = 1; }
+                }
+            }
+            if (!o.err && !o.stop) {
+                o.exec_ctx = &ctx[es];
+                o.exec_iq = iq[s];
+                o.exec_oq = oq[s];
+                o.exec_s = s;
+                o.exec_k = k;
+                o.exec_done = 0;
+                o.exec_post = 1;
+                exec_busy = 1;
                 pthread_cond_broadcast(&o.cv);
-                pthread_mutex_unlock(&o.mu);
-                break;
+            } else {
+                o.err = 1; o.stop = 1;
             }
-            pthread_mutex_unlock(&o.mu);
-
-            double p0 = accel_now_ns();
-            memset(iq, 0, bg * MOE_D * sizeof(uint16_t));
-            for (int ss = 0; ss < ps->ntok; ++ss) {
-                uint64_t t = ps->toks[ss];
-                memcpy(iq + (size_t)ss * MOE_D, qx + t * MOE_D, MOE_D * sizeof(uint16_t));
-            }
-            prep_ms += (accel_now_ns() - p0) / 1e6;
-
-            MoeCtx *c = &ctx[es];
-            wr_u32(c->in_t, Q4_QNN_TV2_OFF_type, Q4_QNN_TENSOR_TYPE_APP_WRITE);
-            wr_u32(c->in_t, Q4_QNN_TV2_OFF_memType, Q4_QNN_TENSORMEMTYPE_RAW);
-            wr_ptr(c->in_t, Q4_QNN_TV2_OFF_BUF_DATA, iq);
-            wr_u32(c->in_t, Q4_QNN_TV2_OFF_BUF_SIZE, (uint32_t)(bg * MOE_D * 2u));
-            wr_u32(c->out_t, Q4_QNN_TV2_OFF_type, Q4_QNN_TENSOR_TYPE_APP_READ);
-            wr_u32(c->out_t, Q4_QNN_TV2_OFF_memType, Q4_QNN_TENSORMEMTYPE_RAW);
-            wr_ptr(c->out_t, Q4_QNN_TV2_OFF_BUF_DATA, oq[s]);
-            wr_u32(c->out_t, Q4_QNN_TV2_OFF_BUF_SIZE, (uint32_t)(bg * MOE_D * 2u));
-            double e0 = accel_now_ns();
-            uint64_t rc = graph_execute(c->graph, c->in_t, 1u, c->out_t, 1u, NULL, NULL);
-            double e1 = accel_now_ns();
-            if (rc != 0) {
-                fprintf(stderr, "moe_npu_stream: graphExecute failed rc=0x%x blk=%llu pass=%d\n",
-                        (unsigned)rc, (unsigned long long)il, k);
-                pthread_mutex_lock(&o.mu);
-                o.err = 1;
-                o.stop = 1;
-                pthread_cond_broadcast(&o.cv);
-                pthread_mutex_unlock(&o.mu);
-                break;
-            }
-            exec_ms += (e1 - e0) / 1e6;
-            calls++;
-            pthread_mutex_lock(&o.mu);
-            o.acc_ready[s] = k + 1;
             pthread_cond_broadcast(&o.cv);
             pthread_mutex_unlock(&o.mu);
+            if (o.err) break;
         }
+        pthread_mutex_lock(&o.mu);
+        if (exec_busy) {
+            while (!o.exec_done && !o.stop && !o.err)
+                pthread_cond_wait(&o.cv, &o.mu);
+            if (o.exec_rc) { o.err = 1; o.stop = 1; }
+            exec_busy = 0;
+        }
+        pthread_cond_broadcast(&o.cv);
+        pthread_mutex_unlock(&o.mu);
     }
     pthread_mutex_lock(&o.mu);
     o.stop = 1;
+    o.exec_stop = 1;
     pthread_cond_broadcast(&o.cv);
     pthread_mutex_unlock(&o.mu);
+    if (te_ok) pthread_join(te, NULL);
     if (ta_ok) pthread_join(ta, NULL);
     for (int s = 0; s < 2; ++s)
         for (int q = 0; q < ncreated[s]; ++q) pthread_join(tc[s][q], NULL);
@@ -1773,15 +1859,15 @@ static int moe_stream_block(uint64_t il, const float *x, uint64_t B,
         double d1_ms = (o.rd_t1[1] - o.rd_t0[1]) / 1e6;
         fprintf(stderr, "moe_npu_stream: blk=%llu B=%llu experts=%d passes=%d bg=%zu total_ms=%.1f setup_ms=%.1f wait_copy_ms=%.1f wait_acc_ms=%.1f exec_ms=%.1f copy_ms=%.1f pread_ms=%.1f memcpy_ms=%.1f rd_span_ms=%.1f d0_ms=%.1f d1_ms=%.1f prep_ms=%.1f acc_ms=%.1f calls=%llu rss_kb=%llu\n",
                 (unsigned long long)il, (unsigned long long)B, nexp, npass, bg,
-                total_ms, setup_ms, wait_copy_ms, wait_acc_ms, exec_ms,
+                total_ms, setup_ms, wait_copy_ms, wait_acc_ms, o.exec_ms_acc,
                 o.copy_ms, o.pread_ms, o.memcpy_ms, span_ms, d0_ms, d1_ms, prep_ms, o.acc_ms,
-                (unsigned long long)calls, (unsigned long long)accel_rss_kb());
+                (unsigned long long)o.exec_calls, (unsigned long long)accel_rss_kb());
         fflush(stderr);
     }
     posix_fadvise(fd, 0, 0, POSIX_FADV_DONTNEED);
     free(o.qbuf[0]); free(o.qbuf[1]);
     free(passes);
-    free(acc); free(oq[0]); free(oq[1]); free(iq); free(ew); free(etok);
+    free(acc); free(oq[0]); free(oq[1]); free(iq[0]); free(iq[1]); free(ew); free(etok);
     if (qx_owned) free(qx);
     moe_ctx_free(&ctx[0]);
     moe_ctx_free(&ctx[1]);
@@ -1791,7 +1877,7 @@ static int moe_stream_block(uint64_t il, const float *x, uint64_t B,
 fail_early:
     free(o.qbuf[0]); free(o.qbuf[1]);
     free(passes);
-    free(acc); free(oq[0]); free(oq[1]); free(iq); free(ew); free(etok);
+    free(acc); free(oq[0]); free(oq[1]); free(iq[0]); free(iq[1]); free(ew); free(etok);
     if (qx_owned) free(qx);
     moe_ctx_free(&ctx[0]);
     moe_ctx_free(&ctx[1]);
@@ -1814,7 +1900,7 @@ int q4_accel_moe_stream(uint64_t il, const float *x, uint64_t B,
 }
 
 // ---------------------------------------------------------------------------
-// Opt-in QKV dense matmul NPU hook (Q4_QKV_NPU=1, default off).
+// QKV dense matmul NPU hook (default on; Q4_QKV_NPU=0 disables).
 // One embedded context per hook, loaded on demand for the current layer and
 // the previous layer context freed before the next load. This keeps one HTP
 // session and one context resident while running every recurrent layer
@@ -1963,7 +2049,7 @@ static void qkv_npu_report(void) {
 static void qkv_npu_ensure_env(void) {
     if (g_qkv.enabled) return;
     const char *e = getenv("Q4_QKV_NPU");
-    g_qkv.enabled = (e && strcmp(e, "1") == 0);
+    g_qkv.enabled = !(e && strcmp(e, "0") == 0);
     const char *ls = getenv("Q4_QKV_NPU_LAYER");
     if (ls && *ls) { g_qkv.all_layers = 0; g_qkv.layer = strtoull(ls, NULL, 10); }
     else { g_qkv.all_layers = 1; g_qkv.layer = 0; }
@@ -2369,8 +2455,8 @@ int q4_qkv_npu_wait(uint64_t il, float *y, size_t ylen, uint64_t B, uint64_t row
 }
 
 // ---------------------------------------------------------------------------
-// Opt-in attention-output and shared-FFN NPU hooks (Q4_ATTN_NPU=1,
-// Q4_FFN_NPU=1; both default off). One base context binary per hook with an
+// Attention-output and shared-FFN NPU hooks (default on; Q4_ATTN_NPU=0,
+// Q4_FFN_NPU=0 disable). One base context binary per hook with an
 // external HTP weights buffer; per-layer prepared weight blobs and io scales
 // are uploaded before each layer. Attention output runs on the 30 recurrent
 // layers (il % 4 != 3); shared FFN runs on all 40 layers.
@@ -2464,7 +2550,7 @@ static void ffn_npu_report(void) { dense_npu_report_one(&g_ffn, &g_ffn_cfg); }
 static int dense_npu_ensure(DenseNpuState *s, const DenseNpuCfg *cfg) {
     if (!s->enabled) {
         const char *e = getenv(cfg->env);
-        s->enabled = (e && strcmp(e, "1") == 0);
+        s->enabled = !(e && strcmp(e, "0") == 0);
         const char *ls = getenv(cfg->layer_env);
         const char *be = getenv(cfg->bin_env);
         if (ls && *ls) { s->all_layers = 0; s->layer = strtoull(ls, NULL, 10); }

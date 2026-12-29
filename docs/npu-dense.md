@@ -657,3 +657,55 @@ failed` in this environment), log `bench/s59_moe_npu_b1024.log`:
   The CPU routed MoE section in the all-layer dense run is 19.59 s, so
   even the improved NPU MoE path is still ~4.8 s slower than CPU MoE and
   `Q4_MOE_NPU` stays off by default.
+
+### 10.4 Engine MoE reader matched to readbench (`qkv16`/`qkv17`)
+
+The engine MoE reader was changed to use O_DIRECT and aligned buffers,
+queue depth `MOE_QDEPTH 4`, and the readbench chunk length 3,207,168 B
+(3,211,264 B when the alignment shift needs an extra page), with two
+reader threads per file half (four total). Logs: `bench/s60_moe_npu_b1024_qkv16.log`
+(first O_DIRECT build) and `bench/s60_moe_npu_b1024_qkv17.log` (copy/NPU
+execute overlap added).
+
+- `qkv16`: routed MoE 40-block total **21,040.3 ms**, read span
+  18,482.8 ms, integrated read **1.405 GB/s**.
+- `qkv17` (copy of next pass overlapped with graphExecute): routed MoE
+  40-block total **18,481.5 ms** (setup 1,925.7, exec 10,977.7, memcpy
+  3,496.4, wait_copy 1,981.1, prep 508.2); read span **15,956.8 ms**
+  for 8,097 experts / 25.94 GB = **1.626 GB/s**; chunk 45,507.474 ms
+  with only the layer-0 QKV hook active to initialize HTP.
+- One-line cause of the remaining gap to readbench: **copy/exec stalling
+  the queue** - with Q=4 and a slower main consumer, readers block on
+  free ring slots; O_DIRECT alignment matches, there is no mmap/page
+  cache path, and `rd_span` tracks block wall time (15.96 s), not raw
+  disk time. The standalone readbench has no copy/execute consumer.
+- Real all-layer chunk with all three dense hooks default-on and
+  `Q4_MOE_NPU=1` on top (`qkv19`, B=1024 LAST, log
+  `bench/s60_all3_moe_b1024_qkv19.log`): **39,969.903 ms** (~40.0 s);
+  routed MoE section 21,128.133 ms; 40-block MoE stream total
+  18,385.8 ms (setup 1,190.3, exec 12,952.2, memcpy 3,639.6, wait_copy
+  683.1, prep 508.7); read span **16,691.0 ms** for 8,042 experts =
+  **1.54 GB/s** integrated. The CPU routed MoE section in the all-layer
+  dense run is 19.59 s, so even with the fixed reader the NPU MoE
+  section stays ~1.5 s slower than CPU MoE; `Q4_MOE_NPU` stays off.
+
+### 10.5 Default-on dense path and stopped deploy
+
+`qkv19` makes `Q4_QKV_NPU`, `Q4_ATTN_NPU` and `Q4_FFN_NPU` default on
+(set any to `0` to disable); `Q4_MOE_NPU` stays off. Accuracy gates on
+the candidate moved, so the deploy was stopped and the old
+`/data/local/tmp/qwen4_stack_16k_cache` server (PID 25062/25070) kept
+running on :8090:
+
+| Gate | Required `sum_nll` | Candidate `qkv19` | Result |
+|---|---:|---:|---|
+| B=31 | 148.5033031716549 | 171.47222540830182 | moved |
+| B=255 | 708.2320104637785 | 779.9323329878566 | moved |
+| B=1024 | 2276.7647116676585 | 2659.7849921405023 | moved |
+
+All three dense hooks ran (QKV 30/30, attn 30/30, FFN 40/40 calls) in
+logs `bench/s60_gate_b31_default_qkv19.log`,
+`bench/s60_gate_b255_default_qkv19.log` and
+`bench/s60_gate_b1024_default_qkv19.log`. The old binary was not
+replaced, `:8090/healthz` stayed `ok`, and the session/memory deploy
+checks were not run because the deploy stopped at the accuracy gates.
