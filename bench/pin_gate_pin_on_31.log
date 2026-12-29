@@ -1,0 +1,3 @@
+q4_pin: cpus mask=0x78 n=64
+ppl_result: count=31 sum_nll=148.5033031716549 nll_per_token=4.7904291345695125 ppl=120.35300521799144
+ppl_done count=31

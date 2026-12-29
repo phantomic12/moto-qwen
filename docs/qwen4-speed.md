@@ -2071,3 +2071,151 @@ larger penalty. The q8 load sharing across 4 rows saves only 8 of 88 vector
 instructions per ib/tile (~9%) and needs 16 accumulators (spill risk), and the
 4 worker threads already share the same q8 rows through cache. The SMMLA
 kernel was reverted and no flag was left on; tree clean.
+
+## Step 41: 85 s chunk profile and dynamic row stealing (`Q4_PREFILL_DYN`, default off) (2026-12-29)
+
+### Where the 85,056.9 ms chunk goes now
+
+Baseline profile: B=1024, PPL, `Q4_THREADS=4 Q4_ACCEL=off Q4_PREFILL_BATCH=1024
+Q4_PROFILE=1 Q4_PPL=1 Q4_KV=q8_0 Q4_CHUNK_PROFILE=1
+Q4_PREFILL_LAST_LOGITS=1`, all batch/fast defaults on, server stopped,
+log `bench/pref_kernel_moe2_r5_on.log` (median `bench/moe2_rotate.json` on arm,
+avg big clock 1,842.5 MHz, start 46.8 C, peak 84.0 C, chunk **85,056.9 ms**).
+
+Per-stage table:
+
+| Stage | ms | Share |
+|---|---:|---:|
+| attention QKV projection | 24,218.1 | 28.47% |
+| attention scores and softmax | 5,383.6 | 6.33% |
+| attention output projection | 10,593.1 | 12.45% |
+| attention KV write | 41.7 | 0.05% |
+| dense shared FFN | 3,601.8 | 4.23% |
+| routed expert MoE (not touched) | 23,230.4 | 27.31% |
+| MoE router, quant, grouping | 1,259.8 | 1.48% |
+| norm and elementwise (HC, PLE, QK norm, embed) | 16,430.4 | 19.32% |
+| lm_head and sampling (last token) | 97.1 | 0.11% |
+| remainder | 201.0 | 0.24% |
+| **measured chunk total** | **85,056.9** | **100%** |
+
+Detail inside `norm_elementwise`: `hc_mix` 10,482.7 ms (HC low-rank
+projection 7,992.8, HC norm 1,350.4, gate/sigmoid 545), `ple_ms` 5,139.4
+(PLE BF16 projection 3,774.1), `full_attn_prep` 505.4, `embed` 102.0,
+`hc_combine` 201.0.
+
+Per-kernel profile (`q4_kernel_prof`, same run):
+
+| Kernel | Type | Shape rows x cols | Calls | Wall ms | Quant ms | Spin ms | GMAC/s | GFLOP/s |
+|---|---|---:|---:|---:|---:|---:|---:|---:|
+| QKV recurrent qkv+gate | Q4_K | 12288x2048 | 30 | 19,840.1 | 54.6 | **8,849.7** | 38.97 | 77.93 |
+| QKV recurrent beta/alpha | Q8_0 | 64x2048 | 30 | 276.5 | 63.9 | 58.1 | 14.56 | 29.13 |
+| QKV full-attn q | Q5_K | 8192x2048 | 10 | 3,571.0 | 18.8 | 1,341.2 | 48.11 | 96.22 |
+| QKV full-attn k+v | Q5_K | 512x2048 | 20 | 529.3 | 32.9 | 214.5 | 40.57 | 81.15 |
+| Attn output ssm_out | Q4_K | 2048x4096 | 30 | 8,422.2 | 326.9 | **3,831.1** | 30.60 | 61.20 |
+| Attn output attn_output | Q5_K | 2048x4096 | 10 | 2,070.6 | 110.3 | 889.0 | 41.48 | 82.97 |
+| Dense FFN gate+up | Q5_K | 512x2048 | 80 | 2,345.6 | 133.4 | 982.5 | 36.62 | 73.24 |
+| Dense FFN down | Q5_K | 2048x512 | 40 | 1,133.2 | 24.4 | 512.3 | 37.90 | 75.81 |
+
+The largest item is QKV Q4_K (19,840 ms); 8,850 ms of it is barrier spin
+wait while the main thread waits for slower workers. Total spin in the dense
+batch kernels is about 16.6 s of the 85 s chunk. Cause: `q4_parallel_rows_min`
+splits equal rows per thread with a static split, but this phone has unequal
+cores (prime 3.19 GHz, 2.8 GHz performance cluster, 2.0 GHz efficiency cores)
+and thermal caps that change per core over a long run. Fast threads finish
+their fixed share and wait.
+
+### Fix tried and rejected: CPU pinning (`Q4_PIN_CPUS`)
+
+Added a hex affinity mask flag `Q4_PIN_CPUS` in the row pool (commit f356886,
+default off). Mask 0x78 (CPUs 3-6, the four equal 2.8 GHz performance cores)
+looked strong in cool-start runs (start 40 C): chunk 67,944 ms (taskset test)
+and 70,200 ms (code flag) at 2.39-2.44 GHz, with QKV Q4_K spin down from
+8.85 s to 0.45-0.54 s. But under sustained heat the rotated runs showed the
+pinned arm at 1.69-1.70 GHz and slower than unpinned:
+
+| Run | Arm | Start/peak C | Avg big clock MHz | Chunk total ms | QKV Q4_K spin ms |
+|---|---|---:|---:|---:|---:|
+| r1 | off | 46.8 / 86.4 | 1960.2 | 80,079.6 | 8,064.7 |
+| r2 | 0x78 | 46.4 / 70.8 | 1685.8 | 89,846.5 | 545.1 |
+| r3 | 0x78 | 47.6 / 71.2 | 1701.9 | 90,054.2 | 730.0 |
+| r4 | off | 47.2 / 80.0 | 1809.8 | 85,571.1 | 8,806.9 |
+
+Pinning to one cluster lost the prime core and put all four threads on the
+thermally capped cluster. `Q4_PIN_CPUS` stays in the tree default off and was
+not shipped as the fix (the r5/r6 runs were stopped once the result was
+clear). The gates with pin off/on were bit-exact (B31 148.5033031716549, B255
+708.2320104637785, B1024 2276.7647116676585, serve logits sha256
+f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c).
+
+### Shipped fix: dynamic work stealing (`Q4_PREFILL_DYN=1`, default off)
+
+`q4_parallel_rows_batch` in `blood/src/qwen4_simd.c` now selects the existing
+2-row dynamic pool (`q4_parallel_rows_min_mode(..., allow_dyn=1)`) for the 10
+batched prefill call sites (QKV Q4_K/Q5_K/Q8_0 and fast kernels, attention
+output, dense shared FFN, HC fast, PLE BF16). Fast cores take more rows; slow
+cores take fewer; each row is still computed by one thread in the same
+arithmetic order, so results stay bit-identical. Default is off (`Q4_PREFILL_DYN=1`
+enables; unset keeps the old static split).
+
+Rotated 3-run chunk bench (`bench/dyn_rotate.json`, binary
+`/data/local/tmp/qwen4_stack_dyntest`, sha256
+`becdb1751db8c2e0f5ce16d95d52ed36d1104af59e5ee90d03a7b56fcef0c17c`,
+logs `bench/pref_kernel_dyn_r*.log`, order off,on,on,off,on,off, cooled to
+~46-48 C before each run):
+
+| Run | Arm | Start/peak C | Avg big clock MHz | QKV section ms | Chunk total ms | QKV Q4_K spin ms |
+|---|---|---:|---:|---:|---:|---:|
+| r1 | off | 45.2 / 81.2 | 1796.1 | 24,072.8 | 85,368.9 | 8,424.6 |
+| r2 | on | 45.2 / 82.4 | 1814.1 | 20,649.1 | 78,044.1 | 5.5 |
+| r3 | on | 46.4 / 85.2 | 1804.2 | 20,847.2 | 78,751.4 | 5.1 |
+| r4 | off | 46.8 / 80.8 | 1787.5 | 24,525.1 | 86,537.9 | 8,944.8 |
+| r5 | on | 47.2 / 84.4 | 1754.7 | 21,350.7 | 80,654.5 | 5.5 |
+| r6 | off | 47.6 / 79.6 | 1699.1 | 25,808.3 | 90,944.1 | 9,300.3 |
+| **Median** | **off** | 46.8 / 80.8 | **1787.5** | **24,525.1** | **86,537.9** | **8,944.8** |
+| **Median** | **on** | 46.4 / 84.4 | **1804.2** | **20,847.2** | **78,751.4** | **5.5** |
+
+Chunk total median **86,537.9 -> 78,751.4 ms (-7,786.5 ms, -9.0%, 1.099x)**
+with the on arm clock 16.7 MHz (0.9%) higher. QKV section median
+**24,525.1 -> 20,847.2 ms (-3,677.9 ms, -15.0%)**; `norm_elementwise` median
+**17,108.1 -> 15,346.8 ms (-1,761.3 ms)**; dense FFN and attention output also
+drop because their spin is gone. The single cool-start run at 1.79 GHz gave
+76,317.2 ms.
+
+### Gates (bit-exact, off vs on)
+
+- B=31 `sum_nll=148.5033031716549` (both arms)
+- B=255 `sum_nll=708.2320104637785` (both arms)
+- full 1,024 tokens `sum_nll=2276.7647116676585` (both arms)
+- serve prefill logits for `What is 2+2?` (993,280 B) sha256
+  `f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c` (both arms)
+
+Logs `bench/dyn_gate_dyn_{off,on}_{31,255,1024}.log`,
+`bench/dyn_dyn_logits_{off,on}` dump sha checked; session/log files under
+`bench/agent_128k_batched_t4_dyn_fresh.*`, `bench/pref_dyn_session_fresh.json`.
+
+### Deployment and fresh 8-turn session
+
+- Final default-off build `bench/build_maxseq.sh 16384 16k_cache` (with
+  `Q4_PREFILL_DYN` present, default off), 1,085,392 B, sha256
+  `becdb1751db8c2e0f5ce16d95d52ed36d1104af59e5ee90d03a7b56fcef0c17c`,
+  deployed to `/data/local/tmp/qwen4_stack_16k_cache`.
+- Restarted `:8090` with fresh KV `/data/local/tmp/qwen4chat/kv_dyn_fresh`,
+  `LLAMA_CTX=16384 Q4_KV=q8_0 Q4_ACCEL=off Q4_THREADS=4 Q4_PREFILL_BATCH=1024
+  Q4_PREFILL_DYN=1`; `/healthz` = `ok`, server left running (pid 27995/28002).
+  The code default stays off; the running server sets the flag explicitly.
+- Fresh default-on-flag 8-turn session (`bench/agent_128k_batched_t4_dyn_fresh.*`):
+  start 43.2 C, peak 77.2 C, avg 70.6 C, avg big clock **1,747.0 MHz**, min
+  MemAvailable **5,066 MiB**, peak server VmHWM after session 4,785,720 kB
+  (4.56 GiB); prefill **104.51 s**, decode **79.50 s** (414.1 ms/token),
+  total **187.48 s**, wall 197.2 s. Prefix reuse held on turns 2-8 and replies
+  stayed the same tool calls.
+- Against the prior `moe2` fresh session (prefill 106.00 s, decode 66.30 s,
+  total 175.27 s at avg clock 1,964.0 MHz), this session total is 12.2 s
+  higher because the phone ran at a **lower average clock** (1,747 vs
+  1,964 MHz, -11.0%) and the unchanged decode path slowed with it (79.50 vs
+  66.30 s). Normalising prefill to the baseline clock gives about 93 s
+  (~12% faster), matching the controlled chunk bench; the decode difference is
+  clock drift, not code. Peak temperature was lower (77.2 vs 82.0 C) at the
+  lower clock.
+
+Status: `Q4_PREFILL_DYN` measures good on the controlled chunk bench and gates. It remains opt-in in the binary for now; the fix to try next if wanted is making it the default and/or further kernel work on the remaining QKV Q4_K 20.8 s, while the routed MoE (23-24 s) is out of scope for this turn.
