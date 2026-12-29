@@ -1,0 +1,68 @@
+import csv
+import re
+from pathlib import Path
+
+
+def read_rows(path: Path):
+    if not path.exists():
+        raise FileNotFoundError(f"missing input file: {path}")
+    with path.open("r", encoding="utf-8", newline="") as handle:
+        reader = csv.DictReader(handle)
+        for line_no, row in enumerate(reader, start=2):
+            cleaned = {}
+            for key, value in row.items():
+                if key is None:
+                    continue
+                text = (value or "").strip()
+                if not text:
+                    cleaned[key] = None
+                else:
+                    cleaned[key] = re.sub(r"\s+", " ", text)
+            cleaned["_line"] = line_no
+            yield cleaned
+
+
+def summarize(path: Path, key: str):
+    values = []
+    skipped = 0
+    for row in read_rows(path):
+        value = row.get(key)
+        if value is None:
+            skipped += 1
+            continue
+        try:
+            values.append(float(value))
+        except ValueError:
+            skipped += 1
+    if not values:
+        return {"count": 0, "mean": None, "min": None, "max": None, "skipped": skipped}
+    return {
+        "count": len(values),
+        "mean": sum(values) / len(values),
+        "min": min(values),
+        "max": max(values),
+        "skipped": skipped,
+    }
+
+
+def print_report(path: Path, columns):
+    for column in columns:
+        result = summarize(path, column)
+        count = result["count"]
+        if count == 0:
+            print(f"{column}: no numeric values ({result['skipped']} skipped)")
+            continue
+        mean = result["mean"]
+        low = result["min"]
+        high = result["max"]
+        print(f"{column}: count={count} mean={mean:.3f} min={low:.3f} max={high:.3f}")
+
+
+if __name__ == "__main__":
+    import sys
+
+    if len(sys.argv) < 2:
+        raise SystemExit("usage: report.py FILE [COLUMN ...]")
+    target = Path(sys.argv[1])
+    names = sys.argv[2:] or ["latency_ms", "memory_mb", "score"]
+    print_report(target, names)

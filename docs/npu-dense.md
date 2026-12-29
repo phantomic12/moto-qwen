@@ -815,3 +815,57 @@ and check both clauses before deploying. `bench/s63_gate_b*_newcal_fullnpu.log`
 also records the all-four-hook diagnostic (`Q4_MOE_NPU=1` added) for reference:
 B=31 148.05705560678368, B=255 708.2221215376034, B=1024 2275.9230373526025;
 `Q4_MOE_NPU` remains off.
+
+### 10.8 Independent-corpus reference-bar gate: fail, no deploy (2026-12-29)
+
+The single 5,776-token text could hide cancellation between paths, so the gate
+was repeated on a corpus of 12 independent passages of 400-527 tokens (4 prose
+`passage01-04`, 4 code `passage05-08`, 4 technical `passage09-12`) plus the
+three existing step29 sets (`B=31`, `B=255`, `B=1024`), for 15 sets total.
+Passages are in `bench/npu_corpus/` with their llama.cpp token files and phone
+logs under `bench/npu_corpus/phone_out/`.
+
+Reference: same BF16 llama.cpp forward (`tools/ref_llama_ppl.cpp` mode `multi`,
+4 sequences per batch, `Q4_REF_BATCH=2048`, F32 KV, 8 threads). Reference scores
+are in `ref_bf16_group1.txt` (passage01-04) and `ref_bf16_rest.txt`
+(passage05-12); the existing three values come from `bench/s65_ref_bf16_score3.txt`.
+CPU is the default `qkv25` path; NPU is `qkv19` with
+`Q4_QKV_NPU=1 Q4_ATTN_NPU=1 Q4_FFN_NPU=1` and `Q4_MOE_NPU` unset/off.
+`Q4_THREADS=8`, `Q4_ACCEL=off`, `Q4_PREFILL_BATCH=1024`, `Q4_KV=q8_0`.
+
+New deploy bar: NPU wins or ties on at least 2/3 of the 15 sets (>=10), NPU
+mean per-set distance to the BF16 reference is no worse than CPU, and no single
+set is worse than CPU by more than 2%. Distance is absolute `sum_nll` distance.
+
+| Set | Kind | B | BF16 ref | CPU | NPU dense | CPU dist | NPU dist | Winner | NPU vs CPU NLL |
+|---|---|---:|---:|---:|---:|---:|---:|---|---:|
+| passage01 | prose | 399 | 828.692051 | 827.072155 | 828.574337 | 1.619896 | 0.117714 | NPU | +0.182% |
+| passage02 | prose | 424 | 783.508030 | 784.941511 | 786.164382 | 1.433481 | 2.656352 | CPU | +0.156% |
+| passage03 | prose | 443 | 800.130499 | 805.583084 | 809.584173 | 5.452585 | 9.453674 | CPU | +0.497% |
+| passage04 | prose | 421 | 833.358494 | 832.196905 | 829.154975 | 1.161589 | 4.203519 | CPU | -0.366% |
+| passage05 | code | 526 | 209.179556 | 210.760997 | 210.165290 | 1.581440 | 0.985734 | NPU | -0.283% |
+| passage06 | code | 479 | 92.944753 | 95.341352 | 95.038126 | 2.396598 | 2.093373 | NPU | -0.318% |
+| passage07 | code | 434 | 253.461984 | 255.260547 | 255.823021 | 1.798563 | 2.361036 | CPU | +0.220% |
+| passage08 | code | 441 | 218.461958 | 217.452018 | 221.315828 | 1.009940 | 2.853870 | CPU | +1.777% |
+| passage09 | technical | 456 | 925.953982 | 918.408805 | 926.092367 | 7.545177 | 0.138385 | NPU | +0.837% |
+| passage10 | technical | 427 | 696.625608 | 697.331743 | 689.047065 | 0.706135 | 7.578542 | CPU | -1.188% |
+| passage11 | technical | 441 | 721.141296 | 732.815177 | 733.196541 | 11.673880 | 12.055245 | CPU | +0.052% |
+| passage12 | technical | 423 | 837.900476 | 834.792997 | 844.587362 | 3.107479 | 6.686886 | CPU | +1.173% |
+| step29_B31 | existing | 31 | 147.968161 | 148.503303 | 147.524418 | 0.535142 | 0.443744 | NPU | -0.659% |
+| step29_B255 | existing | 255 | 705.125329 | 708.232010 | 706.789888 | 3.106682 | 1.664560 | NPU | -0.204% |
+| step29_B1024 | existing | 1024 | 2276.917235 | 2276.764712 | 2275.083760 | 0.152524 | 1.833475 | CPU | -0.074% |
+
+Result: **bar failed, no deploy**. NPU wins 6/15 and CPU wins 9/15 (ties 0);
+the win-count bar needs 10/15. NPU mean distance is **3.675074** vs CPU
+**2.885407**, so the mean-distance clause also fails. The 2% NLL clause passes
+(max NPU worse is passage08 at +1.777%); on a distance-ratio reading several
+sets fail too, but the bar fails on both primary clauses regardless. Sets where
+CPU is closer to the reference: passage02, passage03, passage04, passage07,
+passage08, passage10, passage11, passage12, step29_B1024. The NPU path is not
+systematically closer on independent passages; the earlier single-text result
+was not enough to deploy. `Q4_MOE_NPU` stays off; dense hooks stay opt-in; old
+binary `/data/local/tmp/qwen4_stack_16k_cache` (md5
+`34eb07aef049a90339960dc63f49e0ed`, PID 25062/25070) remains on `:8090`; no
+arm64 build, session benchmark, two-prompt check, or 16k memory check was run.
+Full table and logs: `bench/npu_corpus/results.md`, `results.tsv`,
+`bench/npu_corpus/phone_out/`, and `bench/npu_corpus/ref_bf16_*.txt`.

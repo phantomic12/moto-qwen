@@ -134,6 +134,100 @@ int main(int argc, char ** argv) {
         }
         llama_batch_free(batch);
         llama_free(ctx);
+    } else if (mode == "multi") {
+        // ref_llama_ppl MODEL multi OUTRESULT TOKFILE [TOKFILE ...]
+        if (argc < 5) { fprintf(stderr, "usage: multi OUTRESULT TOKFILE [TOKFILE ...]\n"); return 2; }
+        struct Set { std::string path, name; std::vector<int32_t> toks; int B; };
+        std::vector<Set> sets;
+        for (int a = 4; a < argc; ++a) {
+            Set s;
+            s.path = argv[a];
+            size_t slash = s.path.find_last_of("/\\");
+            s.name = (slash == std::string::npos) ? s.path : s.path.substr(slash + 1);
+            s.toks = read_tokens(s.path);
+            if (s.toks.size() < 2) { fprintf(stderr, "short token file %s\n", s.path.c_str()); return 1; }
+            s.B = (int)s.toks.size() - 1;
+            if (s.B > 1024) { fprintf(stderr, "set too long %s B=%d\n", s.path.c_str(), s.B); return 1; }
+            sets.push_back(std::move(s));
+        }
+        int nth = 8;
+        const char * e = getenv("Q4_THREADS");
+        if (e) nth = atoi(e);
+        int max_batch = 2048;
+        const char * be = getenv("Q4_REF_BATCH");
+        if (be) max_batch = atoi(be);
+        if (max_batch < 256 || max_batch > 8192) { fprintf(stderr, "bad Q4_REF_BATCH\n"); return 1; }
+        llama_context_params cp = llama_context_default_params();
+        cp.n_ctx = (uint32_t)(max_batch * 2);
+        cp.n_batch = (uint32_t)max_batch;
+        cp.n_ubatch = (uint32_t)max_batch;
+        cp.n_seq_max = 4;
+        cp.n_threads = nth;
+        cp.n_threads_batch = nth;
+        cp.type_k = GGML_TYPE_F32;
+        cp.type_v = GGML_TYPE_F32;
+        cp.kv_unified = false;
+        cp.flash_attn_type = LLAMA_FLASH_ATTN_TYPE_DISABLED;
+        llama_context * ctx = llama_init_from_model(model, cp);
+        if (!ctx) { fprintf(stderr, "context failed\n"); return 1; }
+        int nv = llama_vocab_n_tokens(vocab);
+        FILE * fo = fopen(argv[3], "w");
+        if (!fo) { fprintf(stderr, "cannot write %s\n", argv[3]); return 1; }
+        size_t idx = 0;
+        while (idx < sets.size()) {
+            std::vector<size_t> grp;
+            int total = 0;
+            while (idx < sets.size() && grp.size() < 4 && total + sets[idx].B <= max_batch) {
+                total += sets[idx].B;
+                grp.push_back(idx);
+                idx++;
+            }
+            if (grp.empty()) { fprintf(stderr, "cannot batch set %s\n", sets[idx].path.c_str()); return 1; }
+            llama_memory_clear(llama_get_memory(ctx), true);
+            llama_batch batch = llama_batch_init(total, 0, (int)grp.size());
+            batch.n_tokens = total;
+            int t = 0;
+            for (size_t gi = 0; gi < grp.size(); ++gi) {
+                Set & s = sets[grp[gi]];
+                for (int p = 0; p < s.B; ++p) {
+                    batch.token[t] = s.toks[p];
+                    batch.pos[t] = p;
+                    batch.n_seq_id[t] = 1;
+                    batch.seq_id[t][0] = (llama_seq_id)gi;
+                    batch.logits[t] = 1;
+                    t++;
+                }
+            }
+            int rc = llama_decode(ctx, batch);
+            if (rc != 0) { fprintf(stderr, "multi decode failed rc=%d\n", rc); return 1; }
+            t = 0;
+            for (size_t gi = 0; gi < grp.size(); ++gi) {
+                Set & s = sets[grp[gi]];
+                double sum = 0.0;
+                for (int p = 0; p < s.B; ++p) {
+                    const float * lg = llama_get_logits_ith(ctx, t);
+                    if (!lg) { fprintf(stderr, "missing logits %s pos %d\n", s.name.c_str(), p); return 1; }
+                    double mx = -1e300;
+                    for (int v = 0; v < nv; ++v) if ((double)lg[v] > mx) mx = (double)lg[v];
+                    double se = 0.0;
+                    for (int v = 0; v < nv; ++v) se += exp((double)lg[v] - mx);
+                    int tgt = s.toks[p + 1];
+                    sum += mx + log(se) - (double)lg[tgt];
+                    t++;
+                }
+                double nll = sum / (double)s.B;
+                double ppl = exp(nll);
+                fprintf(fo, "ref_result: set=%s B=%d sum_nll=%.17g nll_per_token=%.17g ppl=%.17g\n",
+                        s.name.c_str(), s.B, sum, nll, ppl);
+                fflush(fo);
+                printf("ref_result: set=%s B=%d sum_nll=%.17g nll_per_token=%.17g ppl=%.17g\n",
+                       s.name.c_str(), s.B, sum, nll, ppl);
+                fflush(stdout);
+            }
+            llama_batch_free(batch);
+        }
+        fclose(fo);
+        llama_free(ctx);
     } else {
         fprintf(stderr, "bad mode %s\n", mode.c_str());
         return 2;

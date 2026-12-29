@@ -1,0 +1,52 @@
+typedef struct {
+    unsigned char *data;
+    size_t capacity;
+    size_t head;
+    size_t tail;
+    size_t count;
+} ring_buffer;
+
+static int ring_init(ring_buffer *rb, size_t capacity) {
+    if (rb == NULL || capacity == 0) return -1;
+    rb->data = (unsigned char *)malloc(capacity);
+    if (rb->data == NULL) return -1;
+    rb->capacity = capacity;
+    rb->head = 0;
+    rb->tail = 0;
+    rb->count = 0;
+    return 0;
+}
+
+static void ring_free(ring_buffer *rb) {
+    if (rb != NULL) {
+        free(rb->data);
+        rb->data = NULL;
+        rb->capacity = 0;
+        rb->head = rb->tail = rb->count = 0;
+    }
+}
+
+static size_t ring_write(ring_buffer *rb, const unsigned char *src, size_t len) {
+    size_t written = 0;
+    if (rb == NULL || src == NULL || rb->data == NULL) return 0;
+    while (written < len && rb->count < rb->capacity) {
+        size_t index = (rb->tail + written) % rb->capacity;
+        rb->data[index] = src[written];
+        written++;
+    }
+    rb->tail = (rb->tail + written) % rb->capacity;
+    rb->count += written;
+    return written;
+}
+
+static size_t ring_read(ring_buffer *rb, unsigned char *dst, size_t len) {
+    size_t read_len = 0;
+    if (rb == NULL || dst == NULL || rb->data == NULL) return 0;
+    while (read_len < len && rb->count > 0) {
+        dst[read_len] = rb->data[rb->head];
+        rb->head = (rb->head + 1) % rb->capacity;
+        rb->count--;
+        read_len++;
+    }
+    return read_len;
+}

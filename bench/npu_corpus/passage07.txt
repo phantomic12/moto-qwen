@@ -1,0 +1,51 @@
+#!/bin/sh
+# Copy changed files to a dated backup directory.
+set -eu
+
+SOURCE="${1:-.}"
+DEST="${2:-/var/backups/project}"
+STAMP="$(date +%Y%m%d-%H%M%S)"
+TARGET="$DEST/$STAMP"
+
+mkdir -p "$TARGET"
+
+find "$SOURCE" -type f \
+    ! -path '*/.git/*' \
+    ! -path '*/node_modules/*' \
+    ! -name '*.swp' \
+    -print | while IFS= read -r file; do
+        rel="${file#"$SOURCE"/}"
+        dir="$(dirname "$rel")"
+        mkdir -p "$TARGET/$dir"
+        cp -p "$file" "$TARGET/$rel"
+        echo "saved $rel"
+    done
+
+if [ ! -f "$TARGET/manifest.txt" ]; then
+    echo "no files copied" >&2
+    rmdir "$TARGET"
+    exit 1
+fi
+
+(
+    cd "$TARGET"
+    find . -type f ! -name manifest.txt | sort | while IFS= read -r item; do
+        size="$(wc -c < "$item" | tr -d ' ')"
+        sum="$(cksum "$item" | awk '{print $1 ":" $2}')"
+        printf '%s %s %s\n' "$sum" "$size" "$item"
+    done
+) > "$TARGET/manifest.txt"
+
+echo "backup complete: $TARGET"
+
+# Remove backups older than the retention count.
+RETENTION="${RETENTION:-5}"
+count=0
+for dir in $(ls -1dt "$DEST"/20* 2>/dev/null); do
+    count=$((count + 1))
+    if [ "$count" -gt "$RETENTION" ]; then
+        case "$dir" in
+            "$DEST"/20*) rm -rf -- "$dir"; echo "removed old backup $dir" ;;
+        esac
+    fi
+done

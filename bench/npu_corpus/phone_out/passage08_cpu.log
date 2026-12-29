@@ -1,0 +1,29 @@
+ppl_result: count=441 sum_nll=217.45201753671736 nll_per_token=0.4930884751399487 ppl=1.6373653811120747
+q4_chunk_profile: B=441 total_ms=41226.893 timed_ms=41153.460 remainder_ms=73.433
+q4_chunk_section: section=attention_qkv_projection ms=5440.134 share_pct=13.20
+q4_chunk_section: section=attention_scores_softmax ms=1301.285 share_pct=3.16
+q4_chunk_section: section=attention_output_projection ms=2199.884 share_pct=5.34
+q4_chunk_section: section=attention_kv_write ms=14.828 share_pct=0.04
+q4_chunk_section: section=dense_shared_ffn ms=1218.027 share_pct=2.95
+q4_chunk_section: section=routed_expert_moe ms=13056.326 share_pct=31.67
+q4_chunk_section: section=moe_router_quant_group ms=466.850 share_pct=1.13
+q4_chunk_section: section=norm_elementwise ms=4076.586 share_pct=9.89
+q4_chunk_section: section=lm_head_sampling ms=13379.540 share_pct=32.45
+q4_chunk_section: section=remainder ms=73.433 share_pct=0.18
+q4_chunk_fa: score_ms=651.932 softmax_ms=176.046 value_ms=624.537 gate_ms=252.741
+q4_chunk_recr: conv_ms=209.547 head_ms=769.626
+q4_chunk_norm: hc_norm_ms=250.732 hc_gate_ms=413.154 hc_comb_ms=95.223 hc_lo_ms=39.183 hc_spin_ms=0.000 ple_post_ms=21.326 ple_emb_ms=64.299 ple_spin_ms=3.392
+q4_chunk_detail: attn_recr_core_ms=1044.432 attn_full_scores_ms=256.854 hc_mix_ms=3069.211 hc_combine_ms=95.283 hc_norm_ms=251.242 hc_lowrank_proj_ms=2363.408 ple_ms=670.999 ple_proj_ms=583.412 full_attn_prep_ms=176.379 embed_ms=64.713 lm_head_final_ms=91.343 ppl_head_prep_ms=339.736 ppl_head_matmul_ms=12232.218 ppl_softmax_ms=716.243 hc_spin_ms=0.000 ple_spin_ms=3.392
+q4_kernel_prof: kind=hc path=hcfast type=Q8_0 rows=260 cols=8192 calls=80 tokens=35280 bytes_read=724172800 macs=75143577600 total_ms=1330.749 quant_ms=337.000 pool_ms=980.103 spin_ms=218.279 compute_ms=993.748 gmac_s=56.467 gflops=112.934 compute_gflops=151.233
+q4_kernel_prof: kind=hc path=hcfast type=Q4_K rows=8192 cols=256 calls=80 tokens=35280 bytes_read=377487360 macs=73987522560 total_ms=1032.134 quant_ms=30.575 pool_ms=1000.898 spin_ms=14.405 compute_ms=1001.559 gmac_s=71.684 gflops=143.368 compute_gflops=147.745
+q4_kernel_prof: kind=qkv path=batched type=Q4_K rows=12288 cols=2048 calls=30 tokens=13230 bytes_read=1698693120 macs=332943851520 total_ms=4099.398 quant_ms=40.907 pool_ms=4054.596 spin_ms=32.398 compute_ms=4058.491 gmac_s=81.218 gflops=162.435 compute_gflops=164.073
+q4_kernel_prof: kind=qkv path=batched type=Q8_0 rows=64 cols=2048 calls=30 tokens=13230 bytes_read=16711680 macs=1734082560 total_ms=152.808 quant_ms=40.143 pool_ms=111.600 spin_ms=29.911 compute_ms=112.665 gmac_s=11.348 gflops=22.696 compute_gflops=30.783
+q4_kernel_prof: kind=attn_oproj path=batched type=Q4_K rows=2048 cols=4096 calls=30 tokens=13230 bytes_read=566231040 macs=110981283840 total_ms=1514.673 quant_ms=143.068 pool_ms=1368.213 spin_ms=14.042 compute_ms=1371.606 gmac_s=73.271 gflops=146.542 compute_gflops=161.827
+q4_kernel_prof: kind=dense_ffn path=hcfast type=Q5_K rows=512 cols=2048 calls=80 tokens=35280 bytes_read=230686720 macs=36993761280 total_ms=853.975 quant_ms=112.407 pool_ms=738.385 spin_ms=83.409 compute_ms=741.568 gmac_s=43.319 gflops=86.639 compute_gflops=99.772
+q4_kernel_prof: kind=dense_ffn path=hcfast type=Q5_K rows=2048 cols=512 calls=40 tokens=17640 bytes_read=115343360 macs=18496880640 total_ms=313.576 quant_ms=19.768 pool_ms=293.564 spin_ms=9.202 compute_ms=293.808 gmac_s=58.987 gflops=117.974 compute_gflops=125.911
+q4_kernel_prof: kind=ple path=batched type=BF16 rows=8192 cols=2048 calls=1 tokens=441 bytes_read=134217728 macs=7398752256 total_ms=467.739 quant_ms=0.736 pool_ms=466.769 spin_ms=0.765 compute_ms=467.003 gmac_s=15.818 gflops=31.636 compute_gflops=31.686
+q4_kernel_prof: kind=ple path=batched type=BF16 rows=2048 cols=2048 calls=1 tokens=441 bytes_read=33554432 macs=1849688064 total_ms=115.212 quant_ms=0.737 pool_ms=114.356 spin_ms=1.066 compute_ms=114.475 gmac_s=16.055 gflops=32.109 compute_gflops=32.316
+q4_kernel_prof: kind=qkv path=batched type=Q5_K rows=8192 cols=2048 calls=10 tokens=4410 bytes_read=461373440 macs=73987522560 total_ms=1014.436 quant_ms=15.080 pool_ms=998.545 spin_ms=10.473 compute_ms=999.357 gmac_s=72.935 gflops=145.869 compute_gflops=148.070
+q4_kernel_prof: kind=qkv path=batched type=Q5_K rows=512 cols=2048 calls=20 tokens=8820 bytes_read=57671680 macs=9248440320 total_ms=171.938 quant_ms=25.333 pool_ms=145.915 spin_ms=10.006 compute_ms=146.605 gmac_s=53.789 gflops=107.578 compute_gflops=126.168
+q4_kernel_prof: kind=attn_oproj path=batched type=Q5_K rows=2048 cols=4096 calls=10 tokens=4410 bytes_read=230686720 macs=36993761280 total_ms=645.409 quant_ms=46.067 pool_ms=598.153 spin_ms=7.968 compute_ms=599.342 gmac_s=57.318 gflops=114.637 compute_gflops=123.448
+ppl_done count=441
