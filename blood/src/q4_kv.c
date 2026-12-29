@@ -11,6 +11,7 @@
 #include <fcntl.h>
 #include <unistd.h>
 #include <errno.h>
+#include <sys/mman.h>
 
 extern void q4_prof_add(uint64_t slot, uint64_t ns);
 static int q4kv_prof_on(void) {
@@ -1843,10 +1844,16 @@ static void q4_prefill_ple_emb_row(void *vc, uint64_t t) {
     uint64_t mixed2 = (curtok * 23703573157769ULL) ^ (ctx1 * 20109073645365ULL);
     uint64_t mixed3 = mixed2 ^ (ctx2 * 8052911324071ULL);
     float *dst = c->out + t * 2048ULL;
+    const uint8_t *blks[16];
     for (uint64_t h = 0; h < 16ULL; ++h) {
         uint64_t mixed = h < 8ULL ? mixed2 : mixed3;
         uint64_t row = (mixed % q4_ple_vocab(h)) + q4_ple_offset(h);
-        const uint8_t *blk = c->w + c->ple_base + row * 72ULL;
+        blks[h] = c->w + c->ple_base + row * 72ULL;
+        const uintptr_t pg = (uintptr_t)blks[h] & ~(uintptr_t)4095u;
+        madvise((void *)pg, 4096u, MADV_WILLNEED);
+    }
+    for (uint64_t h = 0; h < 16ULL; ++h) {
+        const uint8_t *blk = blks[h];
         float *o = dst + h * 128ULL;
         for (int bi = 0; bi < 4; ++bi) {
             const uint8_t *b = blk + bi * 18;
