@@ -454,3 +454,84 @@ adb -s ZY22JH55BV shell 'cd /data/local/tmp && env Q4_THREADS=8 Q4_ACCEL=off Q4_
 Expected gate: `count=1024 sum_nll=2275.0857162333823` (W8; CPU is
 2276.7647116676585). A block-32 PPL run first needs the block-32 contexts
 built for all selected experts and the engine hook changed to load them.
+
+## 7. W4 go/no-go: drop it (2026-12-29, PC estimate)
+
+Target: beat the measured 21.8 s CPU time for the 40-block routed-expert
+section. Current W8 engine path is 27.2 s because it reads the dense payload at
+about 1.3 GB/s. All numbers below are offline estimates from measured pieces;
+no phone run was made this turn.
+
+### 7.1 A16 K-split fallback: no-go
+
+- **Graph executions:** the 80 MatMuls are inside one QNN graph, so one
+  `graphExecute` per expert pass, not 80 calls. The layer-11 B64 routing has
+  192 experts and 259 passes (1.35 passes/expert; 43 overflow experts need a
+  second pass). At the 40-block average (202.4 experts/layer x 1.35) that is
+  about 273 passes/block and 10,930 graph executions over 40 blocks. Each
+  execution still runs 80 FullyConnected ops, 78 Adds + 2 Muls, and 82
+  StridedSlices.
+- **Per-call cost:** one W8 full-expert B64 graph executes in 0.97-1.10 ms and
+  the measured fixed HTP call floor is 0.87-0.99 ms. The only measured HTP
+  blockwise comparison is the 64-MatMul head: 127.5 ms vs 23.3 ms for one
+  MatMul (5.5x). Scaled to a 1.1 ms expert call that is about 6.0 ms/call;
+  even an optimistic 2.6 ms/call gives 28.4 s execution over 10,930 calls.
+  At 6.0 ms/call it is 65.6 s. This excludes weight transfer.
+- **Per-block time:** layer 11 is 259 calls x 2.6-6.0 ms = 0.67-1.55 s exec,
+  plus 192 expert loads x 6 MiB / 1.3 GB/s = 0.93 s read. Overlapped, that is
+  about 0.9-1.6 s/block (36-64 s over 40 blocks) before 150-200 ms/block setup
+  (another 6-8 s), against 21.8 s target (0.545 s/block) and W8 27.2 s
+  (0.68 s/block).
+- **Read alone kills it:** the 40-block sweep read 25,992,753,920 B, which is
+  8,113 expert uses of the 3,203,840 B W8 payload. With a 6 MiB prepared blob
+  per expert, 8,113 x 6 MiB = 51.0 GB, or **39.3 s at 1.3 GB/s** for read only.
+- **Memory:** one 6 MiB buffer fits easily (phone had about 3.17 GB
+  `MemAvailable` in the pipeline test); two in flight cost 12 MiB and fit.
+  Forty live contexts need 40 x 6 MiB = 240 MiB of weights buffers plus
+  40 x 4,984,832 B = 199 MiB of context binaries/graph state, about 440 MiB.
+  That fits 7 GB RAM in theory but breaks the measured ~250 MB resident rule
+  (a 288 MB context dropped `MemAvailable` by 300-360 MiB and lost end to end
+  to page-cache eviction). The streaming design only needs 2-4 live contexts,
+  so memory is not the main blocker; the 6 MiB read and 80-MatMul time are.
+
+### 7.2 F16-activation `BW_FLOAT_BLOCK`: no-go
+
+- **Mixed graph is allowed:** QNN is mixed precision per tensor; one context
+  can hold A16 `UFIXED_POINT_16` input, a `Convert` to FP16, FP16 MatMul/FC
+  with `SFIXED_POINT_8` block-32 weights, SwiGLU in FP16, then `Convert` back
+  to `UFIXED_POINT_16` output. `HtpOpDefSupplement.html` lists Convert
+  `UFIXED_POINT_16 -> FLOAT_16` and `FLOAT_16 -> UFIXED_POINT_16`, and
+  FP16 MatMul/FC with `BW_FLOAT_BLOCK`. So the rest of the engine can stay
+  A16. Stock `qnn-onnx-converter` 2.53 still cannot emit W4
+  `BW_FLOAT_BLOCK`; this needs a converter fix or a hand-built QNN model.
+- **Payload/read:** symmetric block-32 raw bytes = 1,572,864 weights +
+  98,304 x 8 B metadata = **2,359,296 B** (26.4% less than W8 3,203,840 B).
+  At 1.3 GB/s raw read over 8,113 expert loads is 14.7 s; if QNN pads the
+  dense payload to a 3 MiB buffer it is 19.6 s, vs 20.0 s for the W8 dense
+  payload. The measured W8 total 27.2 s = about 20 s read + 7.2 s setup/copy/
+  exec. Keeping that 7.2 s gives a floor of **21.9 s** (raw 2.36 MB) or
+  **26.8 s** (3 MiB padded). Even the raw case is already at the 21.8 s target
+  before conversion and FP16 exec differences.
+- **Convert cost:** per B64 call, A16->FP16 input and FP16->A16 output each
+  read+write 64 x 2,048 x 2 B = 524,288 B, so 1,048,576 B/call. Over 10,930
+  calls that is 11.5 GB on-chip, which is more bytes than the 0.845 MB x 8,113
+  = 6.85 GB of storage read saved. On HTP on-chip at ~20 GB/s this is ~0.6 s,
+  not the whole gain, but it adds two Convert op dispatches per call. If done
+  on the host with a scalar loop it is similar to the measured ~1 ms/call
+  prep (10.7 s over 40 blocks) and does eat the 5.3 s best-case read saving.
+  Either way the 5.3 s raw-read saving is gone once the ~7.2 s fixed cost is
+  kept; the 3 MiB case is already 5 s over target.
+
+### 7.3 Recommendation
+
+**Drop W4 for the 21.8 s target.** The A16 K-split fallback is far worse: a
+6 MiB prepared blob per expert reads 39.3 s over 40 blocks at 1.3 GB/s before
+the 80-FC execution, and the 80-MatMul graph adds an estimated 28-66 s of
+execution. The F16 `BW_FLOAT_BLOCK` route is the only one close enough to
+test: raw 2.36 MB removes about 5.3 s of read, but QNN's 8 B/block metadata,
+likely 3 MiB buffer padding, ~7.2 s fixed setup, and 1.05 MB/call boundary
+convert leave a floor of 21.9-26.8 s before convert, at or over the 21.8 s
+target, and it needs a converter/model-build change first. Spend the next run
+on the W8 path or on reducing engine read overhead, not on W4. The deciding
+number is **39.3 s**: the 6 MiB per-expert blob read alone for the A16
+K-split fallback over the 40-block sweep at 1.3 GB/s.
