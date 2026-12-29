@@ -2219,3 +2219,24 @@ Logs `bench/dyn_gate_dyn_{off,on}_{31,255,1024}.log`,
   lower clock.
 
 Status: `Q4_PREFILL_DYN` measures good on the controlled chunk bench and gates. It remains opt-in in the binary for now; the fix to try next if wanted is making it the default and/or further kernel work on the remaining QKV Q4_K 20.8 s, while the routed MoE (23-24 s) is out of scope for this turn.
+
+## Step 42: dynamic row stealing for HC/PLE elementwise helpers
+
+Profiled the 15,173 ms `norm_elementwise` section at the default dynamic
+prefill path (avg big clock 1,814 MHz): HC low-rank projection 7,573.1 ms,
+PLE projection 2,874.7 ms (`ple_ms` 4,208.2), HC norm 1,388.8, HC combine
+200.0, full-attn prep 500.0, embed 157.9. Measured pool barrier spin with new
+`hc_spin_ms` / `ple_spin_ms` fields in `q4_chunk_detail`:
+
+| Arm (same binary, static vs dyn) | Avg big clock | HC spin | PLE spin | Norm section |
+|---|---:|---:|---:|---:|
+| `Q4_PREFILL_DYN=0` | 2,300.8 MHz | 382.813 ms | 84.473 ms | 14,252.6 ms |
+| default (dyn on) | 2,742.0 MHz | 3.888 ms | 2.217 ms | 12,732.9 ms |
+
+The static path spent about 467 ms (3.3%) in barrier spin across `q4_hc_run`
+(norm/lo/gate/combine) and PLE emb/post; dynamic stealing cut that to 6 ms.
+The rest is compute/memory, not spin (HC low-rank projection alone 6.4-7.1 s,
+PLE projection 2.4-2.9 s). `q4_hc_run`, `q4_prefill_ple_emb` and
+`q4_prefill_ple_post` now use the dynamic stealer when `Q4_PREFILL_DYN` is on
+(default); `=0` keeps the static split. Output rows are independent, so
+gates stay bit-identical.

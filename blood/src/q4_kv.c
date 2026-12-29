@@ -31,6 +31,11 @@ uint64_t q4_kv_prof_bytes(void) { return g_kv_read_bytes; }
 void q4_kv_prof_reset_bytes(void) { g_kv_read_bytes = 0; }
 static uint64_t g_pref_hc_norm_ns = 0, g_pref_hc_gate_ns = 0, g_pref_hc_comb_ns = 0;
 static uint64_t g_pref_recr_ns = 0, g_pref_full_attn_ns = 0;
+static uint64_t g_pref_hc_spin_ns = 0, g_pref_ple_spin_ns = 0;
+extern uint64_t q4_pool_spin_ns(void);
+extern int q4_prefill_dyn_on(void);
+uint64_t q4_pref_hc_spin_ns(void) { return g_pref_hc_spin_ns; }
+uint64_t q4_pref_ple_spin_ns(void) { return g_pref_ple_spin_ns; }
 uint64_t q4_pref_hc_norm_ns(void) { return g_pref_hc_norm_ns; }
 uint64_t q4_pref_hc_gate_ns(void) { return g_pref_hc_gate_ns; }
 uint64_t q4_pref_hc_comb_ns(void) { return g_pref_hc_comb_ns; }
@@ -39,6 +44,7 @@ uint64_t q4_pref_full_attn_ns(void) { return g_pref_full_attn_ns; }
 void q4_pref_prof_reset(void) {
     g_pref_hc_norm_ns = 0; g_pref_hc_gate_ns = 0; g_pref_hc_comb_ns = 0;
     g_pref_recr_ns = 0; g_pref_full_attn_ns = 0;
+    g_pref_hc_spin_ns = 0; g_pref_ple_spin_ns = 0;
 }
 
 static uint16_t f32_to_fp16(float f) {
@@ -1481,8 +1487,14 @@ static uint64_t q4_hc_par_min(void) {
     return 512ULL;
 }
 static void q4_hc_run(void (*fn)(void *, uint64_t), void *ctx, uint64_t B) {
-    if (B >= q4_hc_par_min()) q4_parallel_rows_force(fn, ctx, B);
-    else for (uint64_t t = 0; t < B; ++t) fn(ctx, t);
+    uint64_t s0 = q4_pool_spin_ns();
+    if (B >= q4_hc_par_min()) {
+        if (q4_prefill_dyn_on()) q4_parallel_rows_force_dyn(fn, ctx, B);
+        else q4_parallel_rows_force(fn, ctx, B);
+    } else {
+        for (uint64_t t = 0; t < B; ++t) fn(ctx, t);
+    }
+    g_pref_hc_spin_ns += q4_pool_spin_ns() - s0;
 }
 typedef struct {
     const float *hc; const float *nw;
@@ -1726,8 +1738,14 @@ void q4_prefill_ple_emb(uint64_t B, const uint64_t *ids, size_t ids_len,
     Q4PleEmbCtx c;
     c.B = B; c.start = start; c.ple_base = ple_base;
     c.ids = ids; c.w = w; c.out = out;
-    if (B >= 8ULL) q4_parallel_rows_force(q4_prefill_ple_emb_row, &c, B);
-    else for (uint64_t t = 0; t < B; ++t) q4_prefill_ple_emb_row(&c, t);
+    uint64_t ps0 = q4_pool_spin_ns();
+    if (B >= 8ULL) {
+        if (q4_prefill_dyn_on()) q4_parallel_rows_force_dyn(q4_prefill_ple_emb_row, &c, B);
+        else q4_parallel_rows_force(q4_prefill_ple_emb_row, &c, B);
+    } else {
+        for (uint64_t t = 0; t < B; ++t) q4_prefill_ple_emb_row(&c, t);
+    }
+    g_pref_ple_spin_ns += q4_pool_spin_ns() - ps0;
 }
 
 /* Blood std.f32.exp (std/math/exp.blood): Estrin degree-7 Taylor with 2^k scaling. */
@@ -1871,10 +1889,20 @@ void q4_prefill_ple_post(uint64_t B, const float *pka, size_t pka_len,
         uint64_t nt = B - t0;
         if (nt > chunk) nt = chunk;
         c.t0 = t0; c.nt = nt; c.hist = ple_hist;
-        if (nt >= 8ULL) q4_parallel_rows_force(q4_prefill_ple_post_row1, &c, nt);
-        else for (uint64_t lt = 0; lt < nt; ++lt) q4_prefill_ple_post_row1(&c, lt);
-        if (nt >= 8ULL) q4_parallel_rows_force(q4_prefill_ple_post_row2, &c, nt);
-        else for (uint64_t lt = 0; lt < nt; ++lt) q4_prefill_ple_post_row2(&c, lt);
+        uint64_t ps0 = q4_pool_spin_ns();
+        if (nt >= 8ULL) {
+            if (q4_prefill_dyn_on()) q4_parallel_rows_force_dyn(q4_prefill_ple_post_row1, &c, nt);
+            else q4_parallel_rows_force(q4_prefill_ple_post_row1, &c, nt);
+        } else {
+            for (uint64_t lt = 0; lt < nt; ++lt) q4_prefill_ple_post_row1(&c, lt);
+        }
+        if (nt >= 8ULL) {
+            if (q4_prefill_dyn_on()) q4_parallel_rows_force_dyn(q4_prefill_ple_post_row2, &c, nt);
+            else q4_parallel_rows_force(q4_prefill_ple_post_row2, &c, nt);
+        } else {
+            for (uint64_t lt = 0; lt < nt; ++lt) q4_prefill_ple_post_row2(&c, lt);
+        }
+        g_pref_ple_spin_ns += q4_pool_spin_ns() - ps0;
         for (uint64_t sh = 0; sh < 9ULL; ++sh) {
             uint64_t idx = nt + sh;
             const float *src = idx < 9ULL ? ple_hist + idx * 8192ULL

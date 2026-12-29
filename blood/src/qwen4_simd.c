@@ -267,6 +267,7 @@ static void q4_parallel_rows_batch(q4_row_fn fn, void *ctx, uint64_t rows, uint6
     else
         q4_parallel_rows_min(fn, ctx, rows, minrows);
 }
+int q4_prefill_dyn_on(void) { return q4_prefill_dyn_enabled(); }
 
 // ---------------------------------------------------------------------------
 // Expert pager/cache: copies expert matrices into a bounded LRU heap cache
@@ -2225,14 +2226,17 @@ void q4_chunk_prof_print(uint64_t total_ns, uint64_t B) {
         fprintf(stderr, "q4_chunk_section: section=%s ms=%.3f share_pct=%.2f\n",
                 rows[i].name, (double)rows[i].ns / 1e6, (double)rows[i].ns * 100.0 / tot);
     }
-    fprintf(stderr, "q4_chunk_detail: attn_recr_core_ms=%.3f attn_full_scores_ms=%.3f hc_mix_ms=%.3f hc_combine_ms=%.3f hc_norm_ms=%.3f hc_lowrank_proj_ms=%.3f ple_ms=%.3f ple_proj_ms=%.3f full_attn_prep_ms=%.3f embed_ms=%.3f lm_head_final_ms=%.3f ppl_head_prep_ms=%.3f ppl_head_matmul_ms=%.3f ppl_softmax_ms=%.3f\n",
+    extern uint64_t q4_pref_hc_spin_ns(void);
+    extern uint64_t q4_pref_ple_spin_ns(void);
+    fprintf(stderr, "q4_chunk_detail: attn_recr_core_ms=%.3f attn_full_scores_ms=%.3f hc_mix_ms=%.3f hc_combine_ms=%.3f hc_norm_ms=%.3f hc_lowrank_proj_ms=%.3f ple_ms=%.3f ple_proj_ms=%.3f full_attn_prep_ms=%.3f embed_ms=%.3f lm_head_final_ms=%.3f ppl_head_prep_ms=%.3f ppl_head_matmul_ms=%.3f ppl_softmax_ms=%.3f hc_spin_ms=%.3f ple_spin_ms=%.3f\n",
             (double)g_chunk_prof_ns[1] / 1e6, (double)g_chunk_prof_ns[2] / 1e6,
             (double)g_chunk_prof_ns[8] / 1e6, (double)g_chunk_prof_ns[9] / 1e6,
             (double)g_chunk_prof_ns[18] / 1e6, (double)g_chunk_prof_ns[19] / 1e6,
             (double)g_chunk_prof_ns[10] / 1e6, (double)g_chunk_prof_ns[20] / 1e6,
             (double)g_chunk_prof_ns[11] / 1e6, (double)g_chunk_prof_ns[12] / 1e6,
             (double)g_chunk_prof_ns[13] / 1e6, (double)g_chunk_prof_ns[14] / 1e6,
-            (double)g_chunk_prof_ns[15] / 1e6, (double)g_chunk_prof_ns[16] / 1e6);
+            (double)g_chunk_prof_ns[15] / 1e6, (double)g_chunk_prof_ns[16] / 1e6,
+            (double)q4_pref_hc_spin_ns() / 1e6, (double)q4_pref_ple_spin_ns() / 1e6);
     q4_gpu_pref_prof_print();
     fflush(stderr);
 }
