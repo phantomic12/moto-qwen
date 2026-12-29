@@ -2234,6 +2234,17 @@ void q4_chunk_prof_print(uint64_t total_ns, uint64_t B) {
     fprintf(stderr, "q4_chunk_fa: score_ms=%.3f softmax_ms=%.3f value_ms=%.3f gate_ms=%.3f\n",
             (double)faph[0] / 1e6, (double)faph[1] / 1e6,
             (double)faph[2] / 1e6, (double)faph[3] / 1e6);
+    extern uint64_t q4_pref_hc_norm_ns(void);
+    extern uint64_t q4_pref_hc_gate_ns(void);
+    extern uint64_t q4_pref_hc_comb_ns(void);
+    extern uint64_t q4_pref_hc_lo_ns(void);
+    extern uint64_t q4_pref_ple_post_ns(void);
+    extern uint64_t q4_pref_ple_emb_ns(void);
+    fprintf(stderr, "q4_chunk_norm: hc_norm_ms=%.3f hc_gate_ms=%.3f hc_comb_ms=%.3f hc_lo_ms=%.3f hc_spin_ms=%.3f ple_post_ms=%.3f ple_emb_ms=%.3f ple_spin_ms=%.3f\n",
+            (double)q4_pref_hc_norm_ns() / 1e6, (double)q4_pref_hc_gate_ns() / 1e6,
+            (double)q4_pref_hc_comb_ns() / 1e6, (double)q4_pref_hc_lo_ns() / 1e6,
+            (double)q4_pref_hc_spin_ns() / 1e6, (double)q4_pref_ple_post_ns() / 1e6,
+            (double)q4_pref_ple_emb_ns() / 1e6, (double)q4_pref_ple_spin_ns() / 1e6);
     fprintf(stderr, "q4_chunk_detail: attn_recr_core_ms=%.3f attn_full_scores_ms=%.3f hc_mix_ms=%.3f hc_combine_ms=%.3f hc_norm_ms=%.3f hc_lowrank_proj_ms=%.3f ple_ms=%.3f ple_proj_ms=%.3f full_attn_prep_ms=%.3f embed_ms=%.3f lm_head_final_ms=%.3f ppl_head_prep_ms=%.3f ppl_head_matmul_ms=%.3f ppl_softmax_ms=%.3f hc_spin_ms=%.3f ple_spin_ms=%.3f\n",
             (double)g_chunk_prof_ns[1] / 1e6, (double)g_chunk_prof_ns[2] / 1e6,
             (double)g_chunk_prof_ns[8] / 1e6, (double)g_chunk_prof_ns[9] / 1e6,
