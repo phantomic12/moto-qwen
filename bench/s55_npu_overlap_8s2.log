@@ -1,0 +1,4 @@
+[overlap-ctx] ctx/qkv_b1024_a16.htp.bin bytes=44216320 graph=qkv_b1024_a16 in_elems=2097152 out_elems=12582912
+[overlap-cal] cpu_shape=18x8192 threads=4 cal_reps=2000 cal_ms=146.861 target_ms=8500 reps=115756
+[overlap] cpu_alone_ms=6976.762 npu_alone_ms=2635.057 both_ms=7380.395 cpu_worker_last_ms=7379.208 npu_both_ms=2092.245 cpu_reps=115756 npu_iters=30 npu_gmac_s_alone=293.388 npu_gmac_s_both=369.505 overlap_gain_ms=2231.424
+[overlap-sink] 14120696410.819761

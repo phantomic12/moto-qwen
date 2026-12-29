@@ -9,5 +9,5 @@ SYS=/home/yoav/blood/ndk/android-ndk-r27c/toolchains/llvm/prebuilt/linux-x86_64/
 podman run --rm --security-opt label=disable --userns=keep-id \
   -v /home/yoav:/home/yoav -e HOME=/home/yoav -w "$WORK" d4f828389f8a \
   $CC --target=aarch64-linux-android21 --sysroot=$SYS -O2 \
-  -I"$SDK/include/QNN" -I"$SDK/include" qnn_dense_probe.c -ldl -lm -o qnn_dense_probe
+  -I"$SDK/include/QNN" -I"$SDK/include" qnn_dense_probe.c -ldl -lm -pthread -o qnn_dense_probe
 ls -la "$WORK/qnn_dense_probe"

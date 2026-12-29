@@ -162,6 +162,78 @@ with one fused FFN context) and the chunk is **~31-34 s**. That is **~30-33
 tokens/s** at 1,024 tokens, about 1.7-1.8x the current 56.9 s chunk, still far
 from a 2 s (500 tok/s) chunk.
 
+## 5a. CPU/NPU overlap test
+
+`qnn_dense_probe overlap` runs a 4-thread CPU norm dummy (18 rows x 8192
+floats, RMS norm + scale) sized to about 8 s, and the QKV b1024 A16 context
+(30 graph calls per NPU-alone run), three ways. All times are wall ms in the
+same process:
+
+| Run | CPU alone | NPU alone (30 calls) | Both started at once | NPU work in both |
+|---|---:|---:|---:|---:|
+| target 8000 ms | 6,172.9 | 2,626.7 | 6,106.8 | 2,075.0 |
+| target 8500 ms | 6,976.8 | 2,635.1 | 7,380.4 | - |
+| target 9200 ms | 7,174.6 | 2,620.6 | 7,157.9 | - |
+| target 10400 ms | 9,756.6 | 2,582.4 | 9,776.6 | 2,091.8 |
+
+Logs: `bench/s55_npu_overlap.log`, `s55_npu_overlap_8s.log`,
+`s55_npu_overlap_8s2.log`, `s55_npu_overlap_8s3.log`.
+
+**Result: the CPU and NPU execute at the same time on this phone.** In the
+~7.2 s run the NPU-alone time is 2,620.6 ms, and with both running the CPU
+finishes in 7,157.9 ms (17 ms less than CPU alone, within noise); the NPU part
+finishes in ~2.1 s while the CPU is busy. In the ~9.8 s run both is 9,776.6 ms
+against CPU alone 9,756.6 ms. The NPU work is essentially free against longer
+CPU work (85-100% hidden), so a CPU/NPU pipeline is worth building.
+
+## 5b. Custom HTP OpPackage attempt (native block-32 W8 MatMul)
+
+Built `blood.OpPackage` with one op `W8MatMulBlock32` (inputs: quantized x,
+one raw int8 weight `[N,K]`, one float block-32 scale `[N,K/32]`; scalar HTP
+reference loop), and an x86_64 and hexagon-v73 build of
+`libbloodOpPackage.so` in the podman image. Built a single-FC QKV A16 model
+(`qkv_native_b1024_a16.htp.bin`, 28,356,608 B) with
+`qnn-context-binary-generator --op_packages x86_64/libbloodOpPackage.so:bloodInterfaceProvider`;
+context generation succeeded after patching the weight tensor quant params to
+SCALE_OFFSET and adding the S tensor. Fully static C++/gcc runtime link (no
+DT_NEEDED) was also tried for the hexagon-v73 op package.
+
+**QNN 2.53 HTP custom OpPackage does not load on this phone in this setup:**
+`QnnBackend_registerOpPackage(..., target=HTP)` returns rc=0 on the host, but
+deserializing the context calls the DSP Skel and fails with `Failed to register
+op package ... on deviceId 0 ... err = 4005` / `Failed to register op package
+on the Skel side ... err 4007`; `backendRegisterOpPackageFromBinary` returns
+0xfa3 (`Register Op Package from binary is not supported!`). No native
+single-FC GMAC/s was therefore measured. (QNN 2.53's HTP Makefile expects
+Hexagon SDK 5.5.5/tools 8.7.06 for v73; only Hexagon SDK 6.7.0/tools 21.0.04
+is available here, which may also contribute to the Skel load failure.)
+Logs: `bench/s55_npu_native_opkg_fail.log`.
+
+Fallback is the existing graph already used in sections 1-2: the 64 (QKV) or
+16 (FFN down) block-32 MatMuls are chained as separate ops inside one context
+with activations kept on the NPU, so there is no per-split int8 round trip.
+With that graph the B=1024 A8 drop does **not** go away: QKV B=256 A8 is
+443.4 GMAC/s but B=1024 A8 is 147.2 GMAC/s, below A16 B=1024 (305.5 GMAC/s).
+Shared FFN B=1024 is 286.8 GMAC/s (A8) and 137.7 GMAC/s (A16).
+
+## 5c. Chunk arithmetic with overlap
+
+Using the measured dense rates (QKV 970.394 GMAC / 305.5 GMAC/s = 3.18 s,
+attention output 343.597 GMAC / ~300 GMAC/s = 1.15 s, shared FFN 128.849 GMAC
+/ 286.8 GMAC/s = 0.45 s, routed MoE NPU 13.02 s) gives **NPU 17.80 s**; CPU
+kept work is **13.43 s**. Serial is 17.80 + 13.43 = **31.23 s** of compute, or
+~31-34 s with 0.42 s UFS read and weight-buffer moves: **~30-33 tokens/s** at
+1,024 tokens.
+
+With CPU/NPU overlap (measured above: 7.16 s CPU and 2.62 s NPU, both in
+7.16 s), the compute time becomes max(13.43, 17.80) = **17.80 s** (CPU work
+hidden under the longer NPU work). Add 0.42 s UFS read = **18.22 s**; with
+1.7 s of weight-buffer moves serialized this is ~19.9 s. So the chunk is
+**~18-20 s** instead of ~31 s, which is **1024/20 = 51** to **1024/18 = 57
+tokens/s** at 1,024 tokens. This assumes all dense and routed-MoE NPU work can
+be overlapped with the CPU work; the probe measured overlap only for the QKV
+context against the CPU norm dummy.
+
 ## 6. Build steps if the dense NPU path is pursued (not built this turn)
 
 1. **One-turn native block-32 check (small):** build a single-op block-32 W8

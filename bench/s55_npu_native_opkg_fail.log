@@ -1,0 +1,170 @@
+QnnDsp <I> QnnLog_create started.
+QnnDsp <V> Registered a new graph environment 0 with priority: 100, num hvx threads: 1001, num hmx threads: 1001
+QnnDsp <W> Initializing HtpProvider
+QnnDsp <V> Creating default router
+QnnDsp <V> RouterFastRPC create
+QnnDsp <V> HTP: Initializing the router
+QnnDsp <V> Detected Snapdragon SOC SM8550 with 4 SOCs
+QnnDsp <V> TRACE loadPlatformInfo: post-filter numHwDevices=1
+QnnDsp <V> Allocating PlatformInfo struct size 140
+QnnDsp <I> Platform Info: domainMap missing entry for device: 0 Index: 0
+QnnDsp <V> Async property not supported or not activated. Skipping setup async threads
+QnnDsp <V> Detected Snapdragon SOC SM8550 with 4 SOCs
+QnnDsp <V> TRACE loadPlatformInfo: post-filter numHwDevices=1
+QnnDsp <V> Allocating PlatformInfo struct size 140
+QnnDsp <I> Platform Info: domainMap missing entry for device: 0 Index: 0
+QnnDsp <V> HTP: Initializing the graph registry
+QnnDsp <V> HTP: Initializing the context registry
+QnnDsp <V> HTP: Initializing the device registry
+QnnDsp <V> HTP: Initializing the tensor counter
+QnnDsp <V> HTP: setting isExitCalled to false
+QnnDsp <V> HTP: setting ssrInProgress to false
+QnnDsp <V> HTP: FinalCleanupFn fnPtr is nullptr
+QnnDsp <V> HTP: initializing mem registry
+QnnDsp <V> HTP: initializing mmap registry
+QnnDsp <V> HTP: Initializing the logger lifecycle manager
+QnnDsp <V> HTP: creating RSM registry
+QnnDsp <V> RsmRegistry: dlopen("libcompressched.so") failed: dlopen failed: library "libcompressched.so" not found — RSM unavailable
+QnnDsp <V> HTP: libcompressched RSM API not available on this platform
+QnnDsp <V> HTP: constructing bundle
+QnnDsp <V> Set default graph environment 0 remoteHandle 0
+QnnDsp <V> Opened default graph env, envRemoteHandle 0
+QnnDsp <I> exit with 0
+QnnDsp <I> exit with 0
+QnnDsp <V> HTP: initialization completed successfully
+QnnDsp <I> QnnLog_create exit.
+Creating backend with QnnGraphTransformerAdapterQnnDsp <I> QnnBackend_create started. backend = 0xc0cbe258
+QnnDsp <V> Oem key validation infra not found, limiting oemMaxPriority to HIGHEST
+QnnDsp <V> Backend handle created: 1
+QnnDsp <V> Set default graph environment 0 remoteHandle 0
+QnnDsp <V> Opened default graph env, envRemoteHandle 0
+QnnDsp <I> QnnBackend_create done successfully. backend = 0xc0cbe258
+QnnDsp <V> Deactivated logger with handle 0x1
+QnnGraphTransformer createBackend done, status = 0x0QnnDsp <I> QnnBackend_registerOpPackage started, backend = 0x1
+QnnDsp <V> ELF package flags: 0x73
+QnnDsp <V> Creating a new architecture bucket for op package architecture 73
+QnnDsp <V> No hardware device ID for off-chip found
+QnnDsp <V> Wake up free backend (id: 1)'s thread(s)
+QnnDsp <I> QnnBackend_registerOpPackage done successfully. Backend = 0x1
+QnnDsp <V> Deactivated logger with handle 0x1
+[oppkg] path=libbloodOpPackage.so iface=bloodInterfaceProvider target=HTP rc=0x0
+[ctx] ctx/qkv_native_b1024_a16.htp.bin bytes=28356608 graph=qkv_native_b1024_a16 in_elems=2097152 out_elems=12582912
+QnnDsp <I> QnnContext_createFromBinary started. backend = 0x1, device = 0x1
+QnnDsp <V> Creating deserializer for version 4.0.6
+QnnDsp <V> Multicore support is unavailable
+QnnDsp <V> 8 isInit true
+QnnDsp <W> This META does not have Alloc2 Support
+QnnDsp <V> 16 isInit true
+QnnDsp <W> This META does not have Alloc2 Support
+QnnDsp <V> Found transport session 0xb4000070a1bb99c8 for deviceId 0x0 coreId 0x0 pdId 0x0!
+QnnDsp <V> Found transport session 0xb4000070a1bb99c8 for deviceId 0x0 coreId 0x0 pdId 0x0!
+QnnDsp <V> DspTransport call priority: requested=100 effective=100 threadGroups=disabled handle=0xb400007081bcb690
+QnnDsp <V> transport run [status = 0]
+QnnDsp <V> Found transport session 0xb4000070a1bb99c8 for deviceId 0x0 coreId 0x0 pdId 0x0!
+QnnDsp <V> Context create from binary with context 0x1
+QnnDsp <V> Context Binary contains 1 graphs
+QnnDsp <V> Graph memory usage summary, context id 1, shared graph weights size 0
+QnnDsp <V> Const-extent pickle detected : (total, meta, weights) size = 28344320, 24576, 28315648
+QnnDsp <V> Spill-fill parse: barrel has 1 blobs, graphNumCores=1, graphBlobBufferSize=28344320
+QnnDsp <V> Spill-fill parse: blobIdx=0 blobId=65537 blobOffset=12288 blobSize=28327936 blobFormat=0
+QnnDsp <V> Spill-fill parse: reading coreId=0 of 1 from blobIdx=0
+QnnDsp <V> Spill-fill parse: coreId=0 blobIdx=0 spillFillBufferSize=0
+QnnDsp <V> Spill-fill summary: graphNumCores=1 parsedCoreCount=1 totalSpillFillBufferSize=0
+QnnDsp <V> Number of HVX threads to be used not explicitly specified. Max available (4) will be used.
+QnnDsp <V> Added 1 to registered graph env 0
+QnnDsp <V> Successfully opened graph env handle, envId 0
+QnnDsp <V> Registered to graph env, envId 0 
+QnnDsp <V> DLBC is set to 0 for graph 0
+QnnDsp <V> DLBC_WEIGHTS is set to 0 for graph 0
+QnnDsp <V> SPARSE_WEIGHTS_COMPRESSION is set to 0 for graph 0
+QnnDsp <V> NUM_CORES is set to 1 for graph 0
+QnnDsp <V> SLC_ALLOCATOR is set to 0 for graph 0
+QnnDsp <V> DSP ARCH graph is set to 73 for graph 0
+QnnDsp <V> BF16 is set to 0 for graph 0
+QnnDsp <V> USE_EXTENDED_UDMA_IO is set to 0 for graph 0
+QnnDsp <V> Context Binary Graph 0 'qkv_native_b1024_a16' added for the processing on devKey {0,0,0}
+QnnDsp <V> Get graph estimates from single core barrel
+QnnDsp <V> Context 1 graph qkv_native_b1024_a16 estimated PD size ~92.02MB, including nonSharedWeight 29360128 B I/O 29360128 B runlist 29381376 B spillfill 0 B 
+QnnDsp <V> Graph memory usage summary, context id 1, graph name:qkv_native_b1024_a16, hexagon graph id 256 in graph info: nonShared Wts/constSize 29360128, graphIOTensorSize 29360128 vtcm 8388608 spillFillBufferSizes 0, OpDataSize 3072
+QnnDsp <V> Runtime graph map insert: graphId=1 devConfig={0,0,0}
+QnnDsp <V> Device supports multicore op pkg optim = false, dev model = 43, required =122
+QnnDsp <V> Setting context 1 adapter buffer size estimate to 0
+QnnDsp <V> Setting context 1 shared weight near size estimate to 0
+QnnDsp <V> Setting context 1 reserved space to 96490240
+QnnDsp <V> [OPTRACE] contextCreateFromBinary set reserveOptraceBuffer to false for context 1
+QnnDsp <W> m_CFBCallbackInfoObj is not initialized, return emptyList
+QnnDsp <W> m_CFBCallbackInfoObj is not initialized, return emptyList
+QnnDsp <V> Allocation is not required because no updatable component in serialize bin
+QnnDsp <V> Found transport session 0xb4000070a1bb99c8 for deviceId 0x0 coreId 0x0 pdId 0x0!
+QnnDsp <V> Found transport session 0xb4000070a1bb99c8 for deviceId 0x0 coreId 0x0 pdId 0x0!
+QnnDsp <V> Device type is queried as 0
+QnnDsp <V> Found transport session 0xb4000070a1bb99c8 for deviceId 0x0 coreId 0x0 pdId 0x0!
+QnnDsp <V> Preemption type is queried as 2147483647
+QnnDsp <V> 8 isInit true
+QnnDsp <W> This META does not have Alloc2 Support
+QnnDsp <V> 8 isInit true
+QnnDsp <W> This META does not have Alloc2 Support
+QnnDsp <V> Found transport session 0xb4000070a1bb99c8 for deviceId 0x0 coreId 0x0 pdId 0x0!
+QnnDsp <V> Found transport session 0xb4000070a1bb99c8 for deviceId 0x0 coreId 0x0 pdId 0x0!
+QnnDsp <V> DspTransport call priority: requested=100 effective=100 threadGroups=disabled handle=0xb400007081bcb690
+QnnDsp <V> transport run [status = 0]
+QnnDsp <V> Successfully retrieve preemption type as 0
+QnnDsp <V> Found transport session 0xb4000070a1bb99c8 for deviceId 0x0 coreId 0x0 pdId 0x0!
+QnnDsp <V> Preemption type is set as 0
+QnnDsp <V> The preemption type for this device is 0
+QnnDsp <V> The preemption type for devConfig {0,0,0} is 0
+QnnDsp <V> Context 1 estimated PD size requirement is ~92.02MB, including largest Graph estimate 96490240 B
+QnnDsp <V> Getting transport session for device 0, core 0, pd 0
+QnnDsp <V> Found transport session 0xb4000070a1bb99c8 for deviceId 0x0 coreId 0x0 pdId 0x0!
+QnnDsp <V> PD 0 chosen for context 1, estimated future space on pd ~92.02 MB device priority is -1, graph priority is 100
+QnnDsp <V> Trying to deserialize contextId 1 on pdId 0 with deviceId 0 coreId 0
+QnnDsp <V> Mapping is not required because no updatable component in serialize bin, group id: 0, context id: 1
+QnnDsp <V> 72 isInit true
+QnnDsp <W> This META does not have Alloc2 Support
+QnnDsp <V> Found transport session 0xb4000070a1bb99c8 for deviceId 0x0 coreId 0x0 pdId 0x0!
+QnnDsp <V> Found transport session 0xb4000070a1bb99c8 for deviceId 0x0 coreId 0x0 pdId 0x0!
+QnnDsp <V> DspTransport call priority: requested=100 effective=100 threadGroups=disabled handle=0xb400007081bcb690
+QnnDsp <V> transport run [status = 0]
+QnnDsp <E> Failed to register op package packagePath libbloodOpPackage.so, on deviceId: 0, coreId 0, pdId 0, err = 4005
+QnnDsp <E> Failed to register op package packagePath libbloodOpPackage.so on deviceId: 0, coreId 0, pdId 0, err = 4007
+QnnDsp <E> Failed to register op package on the Skel side
+QnnDsp <E> Failed to register op packages on deviceId 0, coreId 0, pdId 0, err: 4007
+QnnDsp <V> Found transport session 0xb4000070a1bb99c8 for deviceId 0x0 coreId 0x0 pdId 0x0!
+QnnDsp <V> Preemption type is queried as 0
+QnnDsp <V> The preemption type for this device is 0
+QnnDsp <V> The preemption type for devConfig {0,0,0} is 0
+QnnDsp <E> Context 1 failed on pd 0
+QnnDsp <E> context create from binary failed on contextId 1, err = 4007
+QnnDsp <W> m_CFBCallbackInfoObj is not initialized, return emptyList
+QnnDsp <V> Graph Rpc memory was not initialized for graph 1
+QnnDsp <E> Fail to create context from binary with err 4007
+QnnDsp <V> SSR Handler Entry
+QnnDsp <V> SSR not encountered
+QnnDsp <V> Found transport session 0xb4000070a1bb99c8 for deviceId 0x0 coreId 0x0 pdId 0x0!
+QnnDsp <V> Found transport session 0xb4000070a1bb99c8 for deviceId 0x0 coreId 0x0 pdId 0x0!
+QnnDsp <V> pauseDevicePolling for priority 100 currPriority 100
+QnnDsp <V> 48 isInit true
+QnnDsp <W> This META does not have Alloc2 Support
+QnnDsp <V> 40 isInit true
+QnnDsp <W> This META does not have Alloc2 Support
+QnnDsp <V> Found transport session 0xb4000070a1bb99c8 for deviceId 0x0 coreId 0x0 pdId 0x0!
+QnnDsp <V> Found transport session 0xb4000070a1bb99c8 for deviceId 0x0 coreId 0x0 pdId 0x0!
+QnnDsp <V> DspTransport call priority: requested=100 effective=100 threadGroups=disabled handle=0xb400007081bcb690
+QnnDsp <V> transport run [status = 0]
+QnnDsp <W> m_CFBCallbackInfoObj is not initialized, return emptyList
+QnnDsp <V> Graph Rpc memory was not initialized for graph 1
+QnnDsp <V> Freeing shared spill-fill buffer
+QnnDsp <V> No groupId found for this context:0x1
+QnnDsp <V> ContextFree remove DSP size reserve from PdManager for context 1 on pd 0
+QnnDsp <V> htpContext Info does not appear in PD Manager, do nothing, likely duplicate remove.
+QnnDsp <V> Found transport session 0xb4000070a1bb99c8 for deviceId 0x0 coreId 0x0 pdId 0x0!
+QnnDsp <V> Preemption type is queried as 0
+QnnDsp <V> The preemption type for this device is 0
+QnnDsp <V> The preemption type for devConfig {0,0,0} is 0
+QnnDsp <V> Unmapping is not required because no updatable component in serialize bin
+QnnDsp <V> Async property not supported. Skipping deregister Async context
+QnnDsp <V> Decrementing ref counter for default graph env. 1 remaining in group. 1 in registry
+QnnDsp <V> Wake up free backend (id: 1)'s thread(s)
+QnnDsp <E> Failed to create context from binary with err 0xfa7
+QnnDsp <V> Deactivated logger with handle 0x1
+[error] contextCreateFromBinary

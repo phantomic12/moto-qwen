@@ -13,6 +13,10 @@
  *   qnn_dense_probe ufs <file> <bytes> [trials]
  *       Drops the page cache for the range with posix_fadvise(DONTNEED), then
  *       streams <bytes> with 4 MiB pread calls and prints GB/s for each trial.
+ *   qnn_dense_probe overlap <ctx.bin> <x.f32> <B> <npu_iters> <target_ms>
+ *       Runs a 4-thread CPU norm dummy (18 rows x 8192 floats, RMS norm +
+ *       scale) sized to target_ms by itself: CPU alone, NPU alone (<npu_iters>
+ *       graph calls), and both started together.  Prints all three wall times.
  *
  * Input x.f32 is quantized with the graph input scale/offset; output is
  * dequantized only if an out path is given (not needed for timing).
@@ -28,6 +32,8 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <unistd.h>
+#include <stdarg.h>
+#include <pthread.h>
 
 #include "QnnInterface.h"
 #include "QnnTypes.h"
@@ -54,6 +60,10 @@ typedef void *(*rpcmem_alloc_fn)(int, uint32_t, int);
 typedef int (*rpcmem_to_fd_fn)(void *);
 typedef void (*rpcmem_free_fn)(void *);
 
+static void qnn_log_cb(const char *fmt, QnnLog_Level_t level, uint64_t timestamp, va_list args) {
+    (void)level; (void)timestamp;
+    vfprintf(stderr, fmt, args);
+}
 static double now_ms(void) {
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);
@@ -71,6 +81,7 @@ typedef struct {
     Qnn_DeviceHandle_t device;
 } qnn_env_t;
 
+static void *read_file(const char *path, long *n_out);
 static int qnn_open(qnn_env_t *e, void **htp_out, void **sys_out) {
     void *htp = dlopen("libQnnHtp.so", RTLD_NOW | RTLD_LOCAL);
     if (!htp) { printf("[error] dlopen HTP: %s\n", dlerror()); return 1; }
@@ -84,7 +95,30 @@ static int qnn_open(qnn_env_t *e, void **htp_out, void **sys_out) {
     const QnnSystemInterface_t **sp = NULL; uint32_t nsp = 0;
     if (!gs || gs(&sp, &nsp) != QNN_SUCCESS || !sp || !nsp) { printf("[error] getSysProviders\n"); return 1; }
     e->qsys = sp[0]->QNN_SYSTEM_INTERFACE_VER_NAME;
-    if (e->qnn.backendCreate(NULL, NULL, &e->backend) != QNN_SUCCESS) { printf("[error] backendCreate\n"); return 1; }
+    Qnn_LogHandle_t logger = NULL;
+    if (getenv("QNN_LOG") && e->qnn.logCreate) {
+        e->qnn.logCreate(qnn_log_cb, QNN_LOG_LEVEL_VERBOSE, &logger);
+    }
+    if (e->qnn.backendCreate(logger, NULL, &e->backend) != QNN_SUCCESS) { printf("[error] backendCreate\n"); return 1; }
+    const char *opp = getenv("QNN_OP_PKG");
+    if (opp && opp[0]) {
+        const char *iface = getenv("QNN_OP_PKG_IFACE");
+        if (!iface || !iface[0]) iface = "bloodInterfaceProvider";
+        const char *tgt = getenv("QNN_OP_PKG_TARGET");
+        if (!tgt || !tgt[0]) tgt = "HTP";
+        Qnn_ErrorHandle_t rc;
+        if (getenv("QNN_OP_PKG_BIN") && e->qnn.backendRegisterOpPackageFromBinary) {
+            long bn = 0;
+            void *bb = read_file(opp, &bn);
+            if (!bb || bn <= 0) { printf("[error] read op pkg\n"); return 1; }
+            rc = e->qnn.backendRegisterOpPackageFromBinary(e->backend, bb, (uint64_t)bn, iface, tgt);
+            printf("[oppkg] bin=%s bytes=%ld iface=%s target=%s rc=0x%lx\n", opp, bn, iface, tgt, (unsigned long)rc);
+        } else {
+            rc = e->qnn.backendRegisterOpPackage(e->backend, opp, iface, tgt);
+            printf("[oppkg] path=%s iface=%s target=%s rc=0x%lx\n", opp, iface, tgt, (unsigned long)rc);
+        }
+        if (rc != QNN_SUCCESS) return 1;
+    }
     if (e->qnn.deviceCreate(NULL, NULL, &e->device) != QNN_SUCCESS) { printf("[error] deviceCreate\n"); return 1; }
     *htp_out = htp; *sys_out = syslib;
     return 0;
@@ -292,6 +326,169 @@ static int cmd_move(const char *ctx_path, int reps) {
     return ok > 0 ? 0 : 1;
 }
 
+#define OV_ROWS 18
+#define OV_COLS 8192
+#define OV_THREADS 4
+static float *g_ov_x, *g_ov_s;
+static volatile double g_ov_sink;
+typedef struct { int tid; long reps; double ms; } ov_cpu_t;
+static void *ov_cpu_worker(void *arg) {
+    ov_cpu_t *c = (ov_cpu_t *)arg;
+    double t0 = now_ms();
+    double sink = 0.0;
+    for (long r = 0; r < c->reps; ++r) {
+        for (int row = c->tid; row < OV_ROWS; row += OV_THREADS) {
+            const float *x = g_ov_x + (size_t)row * OV_COLS;
+            double ss = 0.0;
+            for (int i = 0; i < OV_COLS; ++i) ss += (double)x[i] * (double)x[i];
+            float inv = 1.0f / (sqrtf((float)(ss / OV_COLS)) + 1e-6f);
+            double acc = 0.0;
+            for (int i = 0; i < OV_COLS; ++i) acc += (double)(x[i] * inv * g_ov_s[i]);
+            sink += acc;
+        }
+    }
+    double t1 = now_ms();
+    g_ov_sink += sink;
+    c->ms = t1 - t0;
+    return NULL;
+}
+static void ov_cpu_run(long reps, double *wall_ms, double *worker_ms) {
+    pthread_t th[OV_THREADS];
+    ov_cpu_t c[OV_THREADS];
+    double t0 = now_ms();
+    for (int i = 0; i < OV_THREADS; ++i) {
+        c[i].tid = i; c[i].reps = reps; c[i].ms = 0.0;
+        pthread_create(&th[i], NULL, ov_cpu_worker, &c[i]);
+    }
+    double last = 0.0;
+    for (int i = 0; i < OV_THREADS; ++i) {
+        pthread_join(th[i], NULL);
+        if (c[i].ms > last) last = c[i].ms;
+    }
+    *wall_ms = now_ms() - t0;
+    *worker_ms = last;
+}
+typedef struct {
+    qnn_env_t *e;
+    Qnn_GraphHandle_t graph;
+    Qnn_Tensor_t *in_t, *out_t;
+    int iters;
+    double ms;
+    int rc;
+} ov_npu_t;
+static void *ov_npu_worker(void *arg) {
+    ov_npu_t *n = (ov_npu_t *)arg;
+    Qnn_Tensor_t inputs[1] = { *n->in_t }, outputs[1] = { *n->out_t };
+    double t0 = now_ms();
+    Qnn_ErrorHandle_t rc = QNN_SUCCESS;
+    for (int i = 0; i < n->iters; ++i) {
+        rc = n->e->qnn.graphExecute(n->graph, inputs, 1, outputs, 1, NULL, NULL);
+        if (rc != QNN_SUCCESS) break;
+    }
+    n->ms = now_ms() - t0;
+    n->rc = (int)rc;
+    return NULL;
+}
+static int cmd_overlap(const char *ctx_path, const char *x_path, uint64_t B, int npu_iters, double target_ms) {
+    qnn_env_t e; void *htp = NULL, *sys = NULL;
+    if (qnn_open(&e, &htp, &sys)) return 1;
+    long n = 0; void *bin = read_file(ctx_path, &n);
+    if (!bin) return 1;
+    graph_info_t gi;
+    if (get_graph_info(&e, bin, (size_t)n, &gi)) { printf("[error] graph info\n"); return 1; }
+    printf("[overlap-ctx] %s bytes=%ld graph=%s in_elems=%zu out_elems=%zu\n", ctx_path, n, gi.name, gi.n_in, gi.n_out);
+    if (gi.n_in != B * 2048ull) { printf("[error] input elems %zu != B*2048 %llu\n", gi.n_in, (unsigned long long)(B * 2048)); return 1; }
+    float in_scale = gi.in_t.v2.quantizeParams.scaleOffsetEncoding.scale;
+    int32_t in_off = gi.in_t.v2.quantizeParams.scaleOffsetEncoding.offset;
+    Qnn_ContextHandle_t ctx = NULL;
+    if (e.qnn.contextCreateFromBinary(e.backend, e.device, NULL, bin, (size_t)n, &ctx, NULL) != QNN_SUCCESS) {
+        printf("[error] contextCreateFromBinary\n"); return 1;
+    }
+    Qnn_GraphHandle_t graph = NULL;
+    if (e.qnn.graphRetrieve(ctx, gi.name, &graph) != QNN_SUCCESS) { printf("[error] graphRetrieve\n"); return 1; }
+    free(bin); bin = NULL;
+
+    size_t in_bytes = gi.n_in * 2, out_bytes = gi.n_out * 2;
+    void *in_buf = calloc(1, in_bytes), *out_buf = calloc(1, out_bytes);
+    float *x = (float *)calloc(gi.n_in, sizeof(float));
+    if (!in_buf || !out_buf || !x) { printf("[error] alloc\n"); return 1; }
+    FILE *xf = fopen(x_path, "rb");
+    if (!xf || fread(x, sizeof(float), gi.n_in, xf) != gi.n_in) { perror(x_path); return 1; }
+    fclose(xf);
+    for (size_t i = 0; i < gi.n_in; ++i) {
+        double q = (double)x[i] / (double)in_scale - (double)in_off;
+        long r = lround(q);
+        if (r < 0) r = 0; if (r > 65535) r = 65535;
+        if (gi.in_t.v2.dataType == QNN_DATATYPE_UFIXED_POINT_8) { ((uint8_t *)in_buf)[i] = (uint8_t)r; if (r > 255) ((uint8_t *)in_buf)[i] = 255; }
+        else ((uint16_t *)in_buf)[i] = (uint16_t)r;
+    }
+    gi.in_t.v2.type = QNN_TENSOR_TYPE_APP_WRITE;
+    gi.in_t.v2.memType = QNN_TENSORMEMTYPE_RAW;
+    gi.in_t.v2.clientBuf.data = in_buf;
+    gi.in_t.v2.clientBuf.dataSize = (uint32_t)in_bytes;
+    gi.out_t.v2.type = QNN_TENSOR_TYPE_APP_READ;
+    gi.out_t.v2.memType = QNN_TENSORMEMTYPE_RAW;
+    gi.out_t.v2.clientBuf.data = out_buf;
+    gi.out_t.v2.clientBuf.dataSize = (uint32_t)out_bytes;
+    Qnn_Tensor_t inputs[1] = { gi.in_t }, outputs[1] = { gi.out_t };
+    if (e.qnn.graphExecute(graph, inputs, 1, outputs, 1, NULL, NULL) != QNN_SUCCESS) {
+        printf("[error] warm graphExecute\n"); return 1;
+    }
+
+    g_ov_x = (float *)malloc(sizeof(float) * OV_ROWS * OV_COLS);
+    g_ov_s = (float *)malloc(sizeof(float) * OV_COLS);
+    if (!g_ov_x || !g_ov_s) { printf("[error] ov alloc\n"); return 1; }
+    for (int i = 0; i < OV_ROWS * OV_COLS; ++i) g_ov_x[i] = (float)(((i * 2654435761u) % 1000u) - 500) / 500.0f;
+    for (int i = 0; i < OV_COLS; ++i) g_ov_s[i] = 0.5f + (float)(i % 17) * 0.01f;
+
+    long cal_reps = 2000;
+    double cal_ms = 0, cal_worker = 0;
+    ov_cpu_run(cal_reps, &cal_ms, &cal_worker);
+    long cpu_reps = (long)llround((double)cal_reps * target_ms / (cal_ms > 0.001 ? cal_ms : 0.001));
+    if (cpu_reps < 1) cpu_reps = 1;
+    printf("[overlap-cal] cpu_shape=%dx%d threads=%d cal_reps=%ld cal_ms=%.3f target_ms=%.0f reps=%ld\n",
+           OV_ROWS, OV_COLS, OV_THREADS, cal_reps, cal_ms, target_ms, cpu_reps);
+
+    double cpu_wall = 0, cpu_worker = 0;
+    ov_cpu_run(cpu_reps, &cpu_wall, &cpu_worker);
+
+    ov_npu_t npu = { &e, graph, &gi.in_t, &gi.out_t, npu_iters, 0.0, 0 };
+    pthread_t nth;
+    double t0 = now_ms();
+    pthread_create(&nth, NULL, ov_npu_worker, &npu);
+    pthread_join(nth, NULL);
+    double npu_wall = now_ms() - t0;
+    if (npu.rc != 0) { printf("[error] npu worker rc=0x%x\n", npu.rc); return 1; }
+
+    pthread_t cth[OV_THREADS];
+    ov_cpu_t cc[OV_THREADS];
+    ov_npu_t npu2 = { &e, graph, &gi.in_t, &gi.out_t, npu_iters, 0.0, 0 };
+    double b0 = now_ms();
+    for (int i = 0; i < OV_THREADS; ++i) {
+        cc[i].tid = i; cc[i].reps = cpu_reps; cc[i].ms = 0.0;
+        pthread_create(&cth[i], NULL, ov_cpu_worker, &cc[i]);
+    }
+    pthread_t nth2;
+    pthread_create(&nth2, NULL, ov_npu_worker, &npu2);
+    double cpu_last = 0.0;
+    for (int i = 0; i < OV_THREADS; ++i) { pthread_join(cth[i], NULL); if (cc[i].ms > cpu_last) cpu_last = cc[i].ms; }
+    pthread_join(nth2, NULL);
+    double both_wall = now_ms() - b0;
+    if (npu2.rc != 0) { printf("[error] npu both rc=0x%x\n", npu2.rc); return 1; }
+    double macs = (double)B * 25165824.0 * (double)npu_iters;
+    printf("[overlap] cpu_alone_ms=%.3f npu_alone_ms=%.3f both_ms=%.3f "
+           "cpu_worker_last_ms=%.3f npu_both_ms=%.3f cpu_reps=%ld npu_iters=%d "
+           "npu_gmac_s_alone=%.3f npu_gmac_s_both=%.3f overlap_gain_ms=%.3f\n",
+           cpu_wall, npu_wall, both_wall, cpu_last, npu2.ms, cpu_reps, npu_iters,
+           macs / (npu_wall * 1e6), macs / (npu2.ms * 1e6),
+           cpu_wall + npu_wall - both_wall);
+    printf("[overlap-sink] %.6f\n", g_ov_sink);
+    free(g_ov_x); free(g_ov_s); free(x); free(in_buf); free(out_buf);
+    e.qnn.contextFree(ctx, NULL);
+    qnn_close(&e); dlclose(htp); dlclose(sys);
+    return 0;
+}
+
 static int cmd_ufs(const char *path, uint64_t bytes, int trials) {
     int fd = open(path, O_RDONLY);
     if (fd < 0) { perror(path); return 1; }
@@ -323,7 +520,8 @@ int main(int argc, char **argv) {
     if (argc < 2) {
         fprintf(stderr, "usage: %s exec <ctx.bin> <x.f32> <B> <layers> <macs_per_token> <iters> [out.f32]\n"
                         "       %s move <ctx.bin> <reps>\n"
-                        "       %s ufs <file> <bytes> [trials]\n", argv[0], argv[0], argv[0]);
+                        "       %s ufs <file> <bytes> [trials]\n"
+                        "       %s overlap <ctx.bin> <x.f32> <B> <npu_iters> <target_ms>\n", argv[0], argv[0], argv[0], argv[0]);
         return 2;
     }
     if (!strcmp(argv[1], "exec") && argc >= 8) {
@@ -335,6 +533,9 @@ int main(int argc, char **argv) {
     }
     if (!strcmp(argv[1], "ufs") && argc >= 4) {
         return cmd_ufs(argv[2], strtoull(argv[3], NULL, 10), argc > 4 ? atoi(argv[4]) : 3);
+    }
+    if (!strcmp(argv[1], "overlap") && argc >= 7) {
+        return cmd_overlap(argv[2], argv[3], strtoull(argv[4], NULL, 10), atoi(argv[5]), strtod(argv[6], NULL));
     }
     fprintf(stderr, "bad arguments\n");
     return 2;
