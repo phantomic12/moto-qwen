@@ -2507,3 +2507,11 @@ token-tile loop `t0` inside it; the non-fast row path decodes each row once
 (`q4_row_decode`) before all tokens. The ceiling ratio for the proposed
 schedule change is therefore 1.0: no decoded weight bytes can be removed by
 grouping token tiles.
+
+## Step 51: grouped per-expert execution
+
+No code change needed. The existing path already builds per-expert lists after
+routing and runs each expert's gate, up and down over all its tokens with each
+weight block decoded once per row. Per-token accumulation order is untouched,
+so gates stay bit-identical. Step 50 instruments and verifies this schedule;
+the MoE kernels and their arithmetic are unchanged.
