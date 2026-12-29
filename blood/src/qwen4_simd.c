@@ -250,6 +250,23 @@ void q4_parallel_rows_force_dyn(void (*fn)(void *, uint64_t), void *ctx, uint64_
     q4_parallel_rows_min_mode(fn, ctx, rows, 8u, 1);
 }
 
+// Q4_PREFILL_DYN: dynamic 2-row work stealing for the batched prefill kernels
+// so fast cores take more rows than slow ones (default off).
+static int q4_prefill_dyn_enabled(void) {
+    static int mode = -1;
+    if (mode < 0) {
+        const char *e = getenv("Q4_PREFILL_DYN");
+        mode = (e && e[0] == '1') ? 1 : 0;
+    }
+    return mode;
+}
+static void q4_parallel_rows_batch(q4_row_fn fn, void *ctx, uint64_t rows, uint64_t minrows) {
+    if (q4_prefill_dyn_enabled())
+        q4_parallel_rows_min_mode(fn, ctx, rows, minrows, 1);
+    else
+        q4_parallel_rows_min(fn, ctx, rows, minrows);
+}
+
 // ---------------------------------------------------------------------------
 // Expert pager/cache: copies expert matrices into a bounded LRU heap cache
 // keyed by (offset, rows, cols, op). Hits use the cached copy; misses memcpy
@@ -2543,7 +2560,7 @@ Q4_DOT4_TARGET void q4_matvec_batch_q4k_q8(const uint8_t *w, size_t wlen, uint64
     c.op = Q4_OP_Q4K; c.w = w; c.abs_off = abs_off; c.rows = rows; c.cols = cols;
     c.rb = (cols / 256u) * 144u; c.nt = nt; c.q8_all = q8_all; c.qd_all = qd_all;
     c.bs_all = bs_all; c.y = y;
-    q4_parallel_rows_min(q4_qkv_batch_row, &c, rows, 8u);
+    q4_parallel_rows_batch(q4_qkv_batch_row, &c, rows, 8u);
 }
 
 Q4_DOT4_TARGET void q4_matvec_batch_q5k_q8(const uint8_t *w, size_t wlen, uint64_t abs_off,
@@ -2555,7 +2572,7 @@ Q4_DOT4_TARGET void q4_matvec_batch_q5k_q8(const uint8_t *w, size_t wlen, uint64
     c.op = Q4_OP_Q5K; c.w = w; c.abs_off = abs_off; c.rows = rows; c.cols = cols;
     c.rb = (cols / 256u) * 176u; c.nt = nt; c.q8_all = q8_all; c.qd_all = qd_all;
     c.bs_all = bs_all; c.y = y;
-    q4_parallel_rows_min(q4_qkv_batch_row, &c, rows, 8u);
+    q4_parallel_rows_batch(q4_qkv_batch_row, &c, rows, 8u);
 }
 
 #if defined(Q4_USE_NEON)
@@ -2673,9 +2690,9 @@ Q4_DOT4_TARGET void q4_matvec_batch_q4k_q8_qkv_fast(const uint8_t *w, size_t wle
     c.rb = (cols / 256u) * 144u; c.nt = nt; c.q8_all = q8_all; c.qd_all = qd_all;
     c.bs_all = bs_all; c.y = y;
     if ((cols & 255u) == 0u && cols >= 256u)
-        q4_parallel_rows_min(q4_qkv_batch_q4k_fast_row, &c, rows, 8u);
+        q4_parallel_rows_batch(q4_qkv_batch_q4k_fast_row, &c, rows, 8u);
     else
-        q4_parallel_rows_min(q4_qkv_batch_row, &c, rows, 8u);
+        q4_parallel_rows_batch(q4_qkv_batch_row, &c, rows, 8u);
 }
 #endif
 
@@ -2846,7 +2863,7 @@ Q4_DOT4_TARGET void q4_matvec_batch_q5k_q8_fast(const uint8_t *w, size_t wlen, u
     c.op = Q4_OP_Q5K; c.w = w; c.abs_off = abs_off; c.rows = rows; c.cols = cols;
     c.rb = (cols / 256u) * 176u; c.nt = nt; c.q8_all = q8_all; c.qd_all = qd_all;
     c.bs_all = bs_all; c.y = y;
-    q4_parallel_rows_min(q4_qkv_batch_q5k_fast_row, &c, rows, 8u);
+    q4_parallel_rows_batch(q4_qkv_batch_q5k_fast_row, &c, rows, 8u);
 #else
     q4_matvec_batch_q5k_q8(w, wlen, abs_off, rows, cols, q8_all, qd_all, bs_all, nt, y);
 #endif
@@ -2861,7 +2878,7 @@ Q4_DOT4_TARGET void q4_matvec_batch_q8_0_q8(const uint8_t *w, size_t wlen, uint6
     c.op = Q4_OP_Q80; c.w = w; c.abs_off = abs_off; c.rows = rows; c.cols = cols;
     c.rb = (cols / 32u) * 34u; c.nt = nt; c.q8_all = q8_all; c.qd_all = qd_all;
     c.y = y;
-    q4_parallel_rows_min(q4_qkv_batch_row, &c, rows, 8u);
+    q4_parallel_rows_batch(q4_qkv_batch_row, &c, rows, 8u);
 }
 
 #if defined(Q4_USE_NEON)
@@ -3097,7 +3114,7 @@ Q4_DOT4_TARGET void q4_matvec_batch_q8_0_q8_fast(const uint8_t *w, size_t wlen, 
     c.rb = (cols / 32u) * 34u; c.nt = nt; c.q8_all = q8_all; c.qd_all = qd_all;
     c.y = y;
     uint64_t tiles = (rows + Q4_HC_Q80_TILE - 1u) / Q4_HC_Q80_TILE;
-    q4_parallel_rows_min(q4_qkv_batch_q8_0_tile_row, &c, tiles, 8u);
+    q4_parallel_rows_batch(q4_qkv_batch_q8_0_tile_row, &c, tiles, 8u);
 #else
     q4_matvec_batch_q8_0_q8(w, wlen, abs_off, rows, cols, q8_all, qd_all, nt, y);
 #endif
@@ -3114,9 +3131,9 @@ Q4_DOT4_TARGET void q4_matvec_batch_q4k_q8_fast(const uint8_t *w, size_t wlen, u
     c.rb = (cols / 256u) * 144u; c.nt = nt; c.q8_all = q8_all; c.qd_all = qd_all;
     c.bs_all = bs_all; c.y = y;
     if (cols == 256u)
-        q4_parallel_rows_min(q4_qkv_batch_q4k1_fast_row, &c, rows, 8u);
+        q4_parallel_rows_batch(q4_qkv_batch_q4k1_fast_row, &c, rows, 8u);
     else
-        q4_parallel_rows_min(q4_qkv_batch_row, &c, rows, 8u);
+        q4_parallel_rows_batch(q4_qkv_batch_row, &c, rows, 8u);
 #else
     q4_matvec_batch_q4k_q8(w, wlen, abs_off, rows, cols, q8_all, qd_all, bs_all, nt, y);
 #endif
@@ -3183,7 +3200,7 @@ Q4_TARGET void q4_matvec_batch_bf16(const uint8_t *w, size_t wlen, uint64_t abs_
     Q4Bf16BatchCtx c; memset(&c, 0, sizeof c);
     c.w = w; c.abs_off = abs_off; c.rows = rows; c.cols = cols;
     c.rb = cols * 2u; c.nt = nt; c.x_all = x_all; c.y = y;
-    q4_parallel_rows_min(q4_bf16_batch_row, &c, rows, 8u);
+    q4_parallel_rows_batch(q4_bf16_batch_row, &c, rows, 8u);
 }
 
 static int q4_iq2xs_f32_enabled(void) {
