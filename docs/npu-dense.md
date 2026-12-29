@@ -689,23 +689,77 @@ execute overlap added).
   dense run is 19.59 s, so even with the fixed reader the NPU MoE
   section stays ~1.5 s slower than CPU MoE; `Q4_MOE_NPU` stays off.
 
-### 10.5 Default-on dense path and stopped deploy
+### 10.5 Default-on attempt stopped; source kept opt-in
 
-`qkv19` makes `Q4_QKV_NPU`, `Q4_ATTN_NPU` and `Q4_FFN_NPU` default on
-(set any to `0` to disable); `Q4_MOE_NPU` stays off. Accuracy gates on
-the candidate moved, so the deploy was stopped and the old
-`/data/local/tmp/qwen4_stack_16k_cache` server (PID 25062/25070) kept
-running on :8090:
+The `qkv19` build made `Q4_QKV_NPU`, `Q4_ATTN_NPU` and `Q4_FFN_NPU`
+default on. All three PPL gates moved, so the deploy stopped and the old
+server stayed on :8090. The investigation in 10.6 found and fixed a
+calibration bug, but the corrected W8 path still does not match the CPU
+gates exactly, so the source default was put back to opt-in (`=1` to
+enable). `qkv25` default CPU path B=31 gate is exact
+`148.5033031716549`; the old binary `/data/local/tmp/qwen4_stack_16k_cache`
+(PID 25062/25070, md5 `34eb07aef049a90339960dc63f49e0ed`) was never
+replaced and `:8090/healthz` stayed `ok`.
 
-| Gate | Required `sum_nll` | Candidate `qkv19` | Result |
-|---|---:|---:|---|
-| B=31 | 148.5033031716549 | 171.47222540830182 | moved |
-| B=255 | 708.2320104637785 | 779.9323329878566 | moved |
-| B=1024 | 2276.7647116676585 | 2659.7849921405023 | moved |
+### 10.6 Multi-layer accuracy bug: layer-0 calibration reused for every layer
 
-All three dense hooks ran (QKV 30/30, attn 30/30, FFN 40/40 calls) in
-logs `bench/s60_gate_b31_default_qkv19.log`,
-`bench/s60_gate_b255_default_qkv19.log` and
-`bench/s60_gate_b1024_default_qkv19.log`. The old binary was not
-replaced, `:8090/healthz` stayed `ok`, and the session/memory deploy
-checks were not run because the deploy stopped at the accuracy gates.
+Isolation runs, B=31 all tokens, one hook on all layers, log
+`bench/s61_iso_*_b31.log`:
+
+| Hook on all layers | `sum_nll` | CPU gate |
+|---|---:|---:|
+| QKV only | 147.64371010656475 | 148.5033031716549 |
+| Attention output only | 145.62093575467648 | 148.5033031716549 |
+| Shared FFN only | 180.2437114467982 | 148.5033031716549 |
+
+Shared FFN broke when repeated. Disabling prefetch and changing load
+order (`Q4_NPU_SYNC=1` and `Q4_NPU_SYNC=2`) still gave
+180.2437114467982 (`bench/s61_iso_ffn_b31_sync.log`,
+`bench/s61_iso_ffn_b31_sync2.log`), so it is not a context race.
+
+Hidden-state rel_L2, CPU vs FFN-only hooked path, B=8 fixed input, before
+the fix: layer 0 0.003130, layer 1 0.159822, layer 2 0.178904, layer 3
+0.178681, layer 4 0.169316, layer 5 0.175744. The jump is at layer 1.
+Layer-1-only hidden rel_L2 is 0.159625; direct NPU vs CPU layer-1 shared
+FFN output rel_L2 is 0.9052 (RMS 0.0656 vs 0.3158), while layer 0 is
+0.0073. The layer-1 graph was clamping the input.
+
+Root cause: `tools/npu/build_all_layers.sh` reused the layer-0
+calibration file for every layer, so every graph used layer-0 input
+scale/offset. FFN layer-0 calib range is [-2.7137, 2.4179] (input scale
+7.83025753e-5) but layer-1 input is [-5.9815, 2.9419] and layer 10 is
+[-6.2072, 2.3570]; QKV layer-10 min -23.6 is outside the layer-0 range
+[-16.7, 36.6]; attention layer-1 min -7.59 is outside the layer-0 range
+[-3.44, 7.35]. The W8 activation quantizer clipped the deeper layers.
+
+Fix: dump the real B=1024 CPU layer inputs for all layers (`Q4_CALIB_FFN_DIR`,
+`Q4_CALIB_QKV_DIR`, `Q4_CALIB_ATTN_DIR`) into `build/calib_<shape>_l<L>.raw`,
+and make `build_all_layers.sh` use the per-layer file. All 100 contexts
+(40 FFN, 30 QKV, 30 attention) were rebuilt and pushed to
+`/data/local/tmp/npu-dense/ctx`. FFN layer-1 input scale became
+1.36162562e-4, and hidden layer-1 rel_L2 dropped from 0.159625 to
+0.004979 (all-layer new-calibration FFN hidden 0-5: 0.003130, 0.006112,
+0.006994, 0.010661, 0.014169, 0.019580). FFN-only B=31 `sum_nll` became
+148.08840929281894 (`bench/s61_iso_ffn_b31_newcal.log`).
+
+Layer-index/weight checks: `Q4_NPU_SYNC=1` logs show every FFN load
+`il=L` used `ffn_shx_tree_lL_b1024_a16.htp.bin` / graph
+`ffn_shx_tree_lL_b1024_a16` (40/40 layers 0-39, no mismatch); QKV and
+attention loaded 30/30 recurrent layers only, never a full-attention
+layer (`il % 4 == 3`). `build_all_layers.sh` builds each layer with
+`--layer L`, which reads `blk.L.*` tensors.
+
+Corrected all-three-hook gates (`Q4_NPU_SYNC=1`), logs
+`bench/s62_gate_b*_newcal_all3.log`:
+
+| Gate | CPU required | Corrected NPU dense | Delta |
+|---|---:|---:|---:|
+| B=31 | 148.5033031716549 | 147.52441750603117 | -0.979 |
+| B=255 | 708.2320104637785 | 706.7898883763431 | -1.442 |
+| B=1024 | 2276.7647116676585 | 2275.083760264832 | -1.681 |
+
+The corrected path is close (0.07-0.66%) but not exact; the remainder is
+W8 block-32 quantization noise against CPU Q4_K/Q5_K, not the
+multi-layer clipping bug. Because the exact-gate rule was not met, no
+deploy was done; `Q4_MOE_NPU` also stays off. Session, memory, and serve
+logits gates were not run because the deploy stopped at the accuracy gates.

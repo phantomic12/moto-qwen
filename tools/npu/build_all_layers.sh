@@ -13,15 +13,15 @@ mkdir -p build/ctx build/libs build/logs
 case "$SHAPE" in
   qkv)
     NAME="qkv_l${L}_b1024_a16"
-    CALIB="build/qkv_l0_b1024_a16_calib.raw"
+    if [ -f "build/calib_qkv_l${L}.raw" ]; then CALIB="build/calib_qkv_l${L}.raw"; else CALIB="build/qkv_l0_b1024_a16_calib.raw"; fi
     ;;
   attn)
     NAME="attn_out_tree_l${L}_b1024_a16"
-    CALIB="build/attn_out_tree_l0_b1024_a16_calib.raw"
+    if [ -f "build/calib_attn_l${L}.raw" ]; then CALIB="build/calib_attn_l${L}.raw"; else CALIB="build/attn_out_tree_l0_b1024_a16_calib.raw"; fi
     ;;
   ffn)
     NAME="ffn_shx_tree_l${L}_b1024_a16"
-    CALIB="build/ffn_shx_tree_l0_b1024_a16_calib.raw"
+    if [ -f "build/calib_ffn_l${L}.raw" ]; then CALIB="build/calib_ffn_l${L}.raw"; else CALIB="build/ffn_shx_tree_l0_b1024_a16_calib.raw"; fi
     ;;
   *) echo "bad shape $SHAPE"; exit 2;;
 esac

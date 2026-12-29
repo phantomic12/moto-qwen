@@ -1900,7 +1900,7 @@ int q4_accel_moe_stream(uint64_t il, const float *x, uint64_t B,
 }
 
 // ---------------------------------------------------------------------------
-// QKV dense matmul NPU hook (default on; Q4_QKV_NPU=0 disables).
+// Opt-in QKV dense matmul NPU hook (Q4_QKV_NPU=1, default off).
 // One embedded context per hook, loaded on demand for the current layer and
 // the previous layer context freed before the next load. This keeps one HTP
 // session and one context resident while running every recurrent layer
@@ -2049,7 +2049,7 @@ static void qkv_npu_report(void) {
 static void qkv_npu_ensure_env(void) {
     if (g_qkv.enabled) return;
     const char *e = getenv("Q4_QKV_NPU");
-    g_qkv.enabled = !(e && strcmp(e, "0") == 0);
+    g_qkv.enabled = (e && strcmp(e, "1") == 0);
     const char *ls = getenv("Q4_QKV_NPU_LAYER");
     if (ls && *ls) { g_qkv.all_layers = 0; g_qkv.layer = strtoull(ls, NULL, 10); }
     else { g_qkv.all_layers = 1; g_qkv.layer = 0; }
@@ -2138,6 +2138,16 @@ static int qkv_npu_init_lib(void) {
     if (!g_qkv.exit_installed) { atexit(qkv_npu_report); g_qkv.exit_installed = 1; }
     g_qkv.state = 1;
     return 0;
+}
+
+static int npu_sync_env(void) {
+    const char *e = getenv("Q4_NPU_SYNC");
+    return e && (strcmp(e, "1") == 0 || strcmp(e, "2") == 0);
+}
+
+static int npu_free_first_env(void) {
+    const char *e = getenv("Q4_NPU_SYNC");
+    return e && strcmp(e, "2") == 0;
 }
 
 static void qkv_npu_select(uint64_t il) {
@@ -2287,6 +2297,10 @@ static void *qkv_prefetch_worker(void *arg) {
 
 static int qkv_npu_load_layer(uint64_t il) {
     if (g_qkv.loaded_layer == (int)il && g_qkv.context) return 0;
+    if (npu_free_first_env() && g_qkv.context) {
+        if (g_qkv.context_free) ((moe_ctx_free_fn)g_qkv.context_free)(g_qkv.context, NULL);
+        g_qkv.context = NULL; g_qkv.graph = NULL; g_qkv.loaded_layer = -1;
+    }
     if (g_qkv.pref_started) {
         pthread_join(g_qkv.pref_thread, NULL);
         g_qkv.pref_started = 0;
@@ -2304,6 +2318,7 @@ static int qkv_npu_load_layer(uint64_t il) {
 }
 
 static void qkv_prefetch_later(uint64_t il) {
+    if (npu_sync_env()) return;
     if (!g_qkv.all_layers || g_qkv.pref_started) return;
     if (il >= 40u) return;
     uint64_t next = (il % 4u == 2u) ? il + 2u : il + 1u;
@@ -2455,8 +2470,8 @@ int q4_qkv_npu_wait(uint64_t il, float *y, size_t ylen, uint64_t B, uint64_t row
 }
 
 // ---------------------------------------------------------------------------
-// Attention-output and shared-FFN NPU hooks (default on; Q4_ATTN_NPU=0,
-// Q4_FFN_NPU=0 disable). One base context binary per hook with an
+// Opt-in attention-output and shared-FFN NPU hooks (Q4_ATTN_NPU=1,
+// Q4_FFN_NPU=1; both default off). One base context binary per hook with an
 // external HTP weights buffer; per-layer prepared weight blobs and io scales
 // are uploaded before each layer. Attention output runs on the 30 recurrent
 // layers (il % 4 != 3); shared FFN runs on all 40 layers.
@@ -2550,7 +2565,7 @@ static void ffn_npu_report(void) { dense_npu_report_one(&g_ffn, &g_ffn_cfg); }
 static int dense_npu_ensure(DenseNpuState *s, const DenseNpuCfg *cfg) {
     if (!s->enabled) {
         const char *e = getenv(cfg->env);
-        s->enabled = !(e && strcmp(e, "0") == 0);
+        s->enabled = (e && strcmp(e, "1") == 0);
         const char *ls = getenv(cfg->layer_env);
         const char *be = getenv(cfg->bin_env);
         if (ls && *ls) { s->all_layers = 0; s->layer = strtoull(ls, NULL, 10); }
@@ -2808,6 +2823,10 @@ static void *dense_prefetch_worker(void *arg) {
 
 static int dense_npu_load_layer(DenseNpuState *s, const DenseNpuCfg *cfg, uint64_t il) {
     if (s->loaded_layer == (int)il && s->context) return 0;
+    if (npu_free_first_env() && s->context) {
+        if (s->context_free) ((moe_ctx_free_fn)s->context_free)(s->context, NULL);
+        s->context = NULL; s->graph = NULL; s->loaded_layer = -1;
+    }
     if (s->pref_started) {
         pthread_join(s->pref_thread, NULL);
         s->pref_started = 0;
@@ -2825,6 +2844,7 @@ static int dense_npu_load_layer(DenseNpuState *s, const DenseNpuCfg *cfg, uint64
 }
 
 static void dense_prefetch_later(DenseNpuState *s, const DenseNpuCfg *cfg, uint64_t il) {
+    if (npu_sync_env()) return;
     if (!s->all_layers || s->pref_started) return;
     if (il >= 40u) return;
     uint64_t next;
