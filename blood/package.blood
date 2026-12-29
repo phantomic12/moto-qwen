@@ -35,6 +35,8 @@ Package {
             "q4_prof_report",
             "q4_accel_head",
             "q4_accel_warmup",
+            "q4_qkv_npu_start",
+            "q4_qkv_npu_wait",
             "q4_gpu_gemm_f32",
             "q4_gpu_gemm_qkv_f32",
             "q4_gpu_gemm_hc_f32",

@@ -776,6 +776,236 @@ static void gpu_quant_q80(const float *x, uint64_t cols, int8_t *q8, float *qd) 
         }
     }
 }
+
+// ---------------------------------------------------------------------------
+// Test-only block-32 W8 dense weight path (Q4_DENSE_W8=1 absmax scale,
+// Q4_DENSE_W8=2 least-squares dequant scale correction).  Decodes each source
+// GGUF row to float, re-quantises independent 32-weight blocks to symmetric
+// int8 with an fp16 scale (GGUF Q8_0 layout), then runs the real CPU Q8_0
+// batch kernel on the generated buffer.  Default (env unset) is untouched.
+// ---------------------------------------------------------------------------
+static int q4_dense_w8_mode(void) {
+    const char *e = getenv("Q4_DENSE_W8");
+    if (!e || !*e || e[0] == '0') return 0;
+    if (e[0] == '2') return 2;
+    return 1;
+}
+static uint16_t w8_f32_to_f16_bits(float f) {
+    uint32_t u;
+    memcpy(&u, &f, 4);
+    uint32_t sign = (u >> 16) & 0x8000u;
+    int32_t exp = (int32_t)((u >> 23) & 0xffu) - 127;
+    uint32_t mant = u & 0x7fffffu;
+    uint32_t h;
+    if (((u >> 23) & 0xffu) == 0xffu) {
+        h = sign | 0x7c00u | (mant ? (uint32_t)((mant >> 13) | 1u) : 0u);
+    } else if (exp > 15) {
+        h = sign | 0x7c00u;
+    } else if (exp < -14) {
+        if (exp < -24) h = sign;
+        else {
+            uint32_t m = mant | 0x800000u;
+            uint32_t shift = (uint32_t)(-exp - 14 + 13);
+            uint32_t half = 1u << (shift - 1);
+            uint32_t r = m >> shift;
+            uint32_t rem = m & ((1u << shift) - 1u);
+            if (rem > half || (rem == half && (r & 1u))) r++;
+            h = sign | r;
+        }
+    } else {
+        uint32_t m = mant + 0xfffu + ((mant >> 13) & 1u);
+        uint32_t e = (uint32_t)(exp + 15);
+        if (m & 0x800000u) { e++; m &= 0x7fffffu; }
+        if (e >= 31) h = sign | 0x7c00u;
+        else h = sign | (e << 10) | ((m >> 13) & 0x3ffu);
+    }
+    return (uint16_t)h;
+}
+static float w8_f16_bits_to_f32(uint16_t h) {
+    uint32_t sign = ((uint32_t)(h & 0x8000u)) << 16;
+    uint32_t exp = (h >> 10) & 31u;
+    uint32_t mant = h & 1023u;
+    if (exp == 0u) {
+        if (mant == 0u) { float f; uint32_t u = sign; memcpy(&f, &u, 4); return f; }
+        while ((mant & 1024u) == 0u) { mant <<= 1; exp--; }
+        exp++;
+        mant &= 1023u;
+    } else if (exp == 31u) {
+        uint32_t u = sign | 0x7f800000u | (mant << 13);
+        float f; memcpy(&f, &u, 4); return f;
+    }
+    uint32_t u = sign | ((exp + 112u) << 23) | (mant << 13);
+    float f; memcpy(&f, &u, 4);
+    return f;
+}
+static void w8_scale_min(const uint8_t *blk, uint32_t j, int32_t *sc, int32_t *mn) {
+    if (j < 4u) {
+        *sc = (int32_t)(blk[4u + j] & 63u);
+        *mn = (int32_t)(blk[4u + 4u + j] & 63u);
+    } else {
+        int32_t s8 = (int32_t)blk[4u + j + 4u];
+        int32_t s4 = (int32_t)blk[4u + j - 4u];
+        int32_t sj = (int32_t)blk[4u + j];
+        *sc = (s8 & 15) | ((s4 >> 6) << 4);
+        *mn = (s8 >> 4) | ((sj >> 6) << 4);
+    }
+}
+typedef struct {
+    const uint8_t *w;
+    uint64_t abs_off, rows, cols, src_rb;
+    uint32_t type;
+    int mode;
+    uint8_t *out;
+    double *row_err, *row_norm;
+} W8ConvCtx;
+static void w8_conv_row(void *vc, uint64_t r) {
+    W8ConvCtx *c = (W8ConvCtx *)vc;
+    const uint8_t *row = c->w + c->abs_off + r * c->src_rb;
+    uint64_t cols = c->cols;
+    float vals[4096];
+    if (c->type == T_Q4_K) {
+        for (uint64_t bi = 0; bi < cols / 256u; ++bi) {
+            const uint8_t *blk = row + bi * 144u;
+            float d = w8_f16_bits_to_f32((uint16_t)(blk[0] | ((uint16_t)blk[1] << 8)));
+            float dmin = w8_f16_bits_to_f32((uint16_t)(blk[2] | ((uint16_t)blk[3] << 8)));
+            int32_t sc[8], mn[8];
+            for (uint32_t j = 0; j < 8u; ++j) w8_scale_min(blk, j, &sc[j], &mn[j]);
+            for (uint32_t j = 0; j < 4u; ++j) {
+                const uint8_t *qs = blk + 16u + 32u * j;
+                float *v0 = vals + bi * 256u + 64u * j;
+                float *v1 = v0 + 32u;
+                for (uint32_t p = 0; p < 32u; ++p) {
+                    v0[p] = d * (float)sc[2u * j] * (float)(qs[p] & 15u) - dmin * (float)mn[2u * j];
+                    v1[p] = d * (float)sc[2u * j + 1u] * (float)(qs[p] >> 4) - dmin * (float)mn[2u * j + 1u];
+                }
+            }
+        }
+    } else if (c->type == T_Q5_K) {
+        for (uint64_t bi = 0; bi < cols / 256u; ++bi) {
+            const uint8_t *blk = row + bi * 176u;
+            float d = w8_f16_bits_to_f32((uint16_t)(blk[0] | ((uint16_t)blk[1] << 8)));
+            float dmin = w8_f16_bits_to_f32((uint16_t)(blk[2] | ((uint16_t)blk[3] << 8)));
+            int32_t sc[8], mn[8];
+            for (uint32_t j = 0; j < 8u; ++j) w8_scale_min(blk, j, &sc[j], &mn[j]);
+            const uint8_t *qh = blk + 16u;
+            for (uint32_t j = 0; j < 4u; ++j) {
+                const uint8_t *qs = blk + 48u + 32u * j;
+                uint8_t hb0 = (uint8_t)(1u << (2u * j));
+                uint8_t hb1 = (uint8_t)(1u << (2u * j + 1u));
+                float *v0 = vals + bi * 256u + 64u * j;
+                float *v1 = v0 + 32u;
+                for (uint32_t p = 0; p < 32u; ++p) {
+                    int32_t lo = (int32_t)(qs[p] & 15u) + ((qh[p] & hb0) ? 16 : 0);
+                    int32_t hi = (int32_t)(qs[p] >> 4) + ((qh[p] & hb1) ? 16 : 0);
+                    v0[p] = d * (float)sc[2u * j] * (float)lo - dmin * (float)mn[2u * j];
+                    v1[p] = d * (float)sc[2u * j + 1u] * (float)hi - dmin * (float)mn[2u * j + 1u];
+                }
+            }
+        }
+    } else if (c->type == T_Q8_0) {
+        for (uint64_t bi = 0; bi < cols / 32u; ++bi) {
+            const uint8_t *blk = row + bi * 34u;
+            float d = w8_f16_bits_to_f32((uint16_t)(blk[0] | ((uint16_t)blk[1] << 8)));
+            for (uint32_t p = 0; p < 32u; ++p) vals[bi * 32u + p] = d * (float)(int8_t)blk[2u + p];
+        }
+    } else {
+        for (uint64_t i = 0; i < cols; ++i) vals[i] = 0.0f;
+    }
+    uint8_t *dst = c->out + r * (cols / 32u) * 34u;
+    double err = 0.0, norm = 0.0;
+    for (uint64_t bi = 0; bi < cols / 32u; ++bi) {
+        float *v = vals + bi * 32u;
+        float amax = 0.0f;
+        for (uint32_t p = 0; p < 32u; ++p) {
+            float a = fabsf(v[p]);
+            if (a > amax) amax = a;
+        }
+        float d = amax / 127.0f;
+        float id = amax != 0.0f ? 127.0f / amax : 0.0f;
+        int32_t q[32];
+        for (uint32_t p = 0; p < 32u; ++p) {
+            float x = v[p] * id;
+            float ax = fabsf(x);
+            int32_t ti = (int32_t)ax;
+            float frac = ax - (float)ti;
+            int32_t mag = frac > 0.5f ? ti + 1 : frac < 0.5f ? ti : ((ti & 1) == 0 ? ti : ti + 1);
+            int32_t qi = x < 0.0f ? -mag : mag;
+            if (qi > 127) qi = 127;
+            if (qi < -127) qi = -127;
+            q[p] = qi;
+        }
+        if (c->mode == 2 && amax != 0.0f) {
+            double num = 0.0, den = 0.0;
+            for (uint32_t p = 0; p < 32u; ++p) {
+                num += (double)v[p] * (double)q[p];
+                den += (double)q[p] * (double)q[p];
+            }
+            if (den > 0.0) d = (float)(num / den);
+        }
+        uint16_t db = w8_f32_to_f16_bits(d);
+        float dq = w8_f16_bits_to_f32(db);
+        uint8_t *blk = dst + bi * 34u;
+        blk[0] = (uint8_t)(db & 0xffu);
+        blk[1] = (uint8_t)(db >> 8);
+        for (uint32_t p = 0; p < 32u; ++p) {
+            blk[2u + p] = (uint8_t)(int8_t)q[p];
+            double e = (double)v[p] - (double)dq * (double)q[p];
+            err += e * e;
+            norm += (double)v[p] * (double)v[p];
+        }
+    }
+    c->row_err[r] = err;
+    c->row_norm[r] = norm;
+}
+static int gpu_batched_cpu(uint32_t type, const uint8_t *w, size_t wlen,
+                           uint64_t abs_off, uint64_t rows, uint64_t cols,
+                           const float *x, uint64_t B, float *y, int hc_fast);
+static int q4_dense_w8_gemm(const uint8_t *w, size_t wlen, uint64_t abs_off,
+                            uint64_t rows, uint64_t cols, uint32_t type,
+                            const float *x, size_t xlen, uint64_t B,
+                            float *y, size_t ylen) {
+    if (B == 0 || rows == 0 || cols == 0 || ylen < rows * B || xlen < cols * B) return -1;
+    if (type != T_Q4_K && type != T_Q5_K && type != T_Q8_0) return -1;
+    if ((cols % 32u) != 0u) return -1;
+    size_t src_rb = gpu_row_bytes(type, cols);
+    if (abs_off + rows * src_rb > wlen) return -1;
+    size_t dst_rb = (size_t)(cols / 32u) * 34u;
+    uint8_t *buf = (uint8_t *)malloc((size_t)rows * dst_rb);
+    double *errs = (double *)malloc((size_t)rows * sizeof(double));
+    double *norms = (double *)malloc((size_t)rows * sizeof(double));
+    if (!buf || !errs || !norms) { free(buf); free(errs); free(norms); return -1; }
+    W8ConvCtx c;
+    c.w = w; c.abs_off = abs_off; c.rows = rows; c.cols = cols; c.src_rb = src_rb;
+    c.type = type; c.mode = q4_dense_w8_mode(); c.out = buf; c.row_err = errs; c.row_norm = norms;
+    double t0 = gpu_now_ns();
+    q4_parallel_rows_force(w8_conv_row, &c, rows);
+    double t1 = gpu_now_ns();
+    static int print_count = 0;
+    if (print_count < 12) {
+        double se = 0.0, sn = 0.0;
+        for (uint64_t r = 0; r < rows; ++r) { se += errs[r]; sn += norms[r]; }
+        double rel = sn > 0.0 ? sqrt(se / sn) : 0.0;
+        fprintf(stderr, "q4_dense_w8: mode=%d type=%u shape=%llux%llu rel_l2=%.6g conv_ms=%.2f\n",
+                c.mode, (unsigned)type, (unsigned long long)rows, (unsigned long long)cols,
+                rel, (t1 - t0) / 1e6);
+        print_count++;
+    }
+    free(errs); free(norms);
+    int rc = gpu_batched_cpu(T_Q8_0, buf, (size_t)rows * dst_rb, 0, rows, cols, x, B, y, 1);
+    double t2 = gpu_now_ns();
+    if (print_count <= 12) {
+        static int gemm_count = 0;
+        if (gemm_count < 6) {
+            fprintf(stderr, "q4_dense_w8: gemm shape=%llux%llu B=%llu ms=%.2f\n",
+                    (unsigned long long)rows, (unsigned long long)cols,
+                    (unsigned long long)B, (t2 - t1) / 1e6);
+            gemm_count++;
+        }
+    }
+    free(buf);
+    return rc;
+}
+
 static void gpu_quant_bf16(const float *x, uint64_t n, uint16_t *out) {
     for (uint64_t i = 0; i < n; ++i) {
         uint32_t u;
@@ -1305,6 +1535,8 @@ void q4_gpu_gemm_qkv_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
                          uint64_t rows, uint64_t cols, uint32_t type,
                          const float *x, size_t xlen, uint64_t B,
                          float *y, size_t ylen) {
+    if (q4_dense_w8_mode() && q4_dense_w8_gemm(w, wlen, abs_off, rows, cols, type, x, xlen, B, y, ylen) == 0)
+        return;
     int old_kind = g_pref_kind;
     g_pref_kind = 1;
     if (!q4_prefill_batched_qkv_enabled()) {
@@ -1385,6 +1617,8 @@ void q4_gpu_gemm_ffn_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
                          uint64_t rows, uint64_t cols, uint32_t type,
                          const float *x, size_t xlen, uint64_t B,
                          float *y, size_t ylen) {
+    if (q4_dense_w8_mode() && q4_dense_w8_gemm(w, wlen, abs_off, rows, cols, type, x, xlen, B, y, ylen) == 0)
+        return;
     if (!q4_prefill_ffn_fast_enabled()) {
         q4_gpu_gemm_f32(w, wlen, abs_off, rows, cols, type, x, xlen, B, y, ylen);
         return;

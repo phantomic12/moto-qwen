@@ -1,0 +1,19 @@
+q4_dense_w8: mode=2 type=12 shape=12288x2048 rel_l2=0.00628564 conv_ms=42.34
+q4_dense_w8: gemm shape=12288x2048 B=31 ms=7.25
+q4_dense_w8: mode=2 type=8 shape=64x2048 rel_l2=0 conv_ms=2.83
+q4_dense_w8: gemm shape=64x2048 B=31 ms=0.41
+q4_dense_w8: mode=2 type=13 shape=512x2048 rel_l2=0.00709197 conv_ms=1.79
+q4_dense_w8: gemm shape=512x2048 B=31 ms=0.70
+q4_dense_w8: mode=2 type=13 shape=512x2048 rel_l2=0.0075211 conv_ms=1.78
+q4_dense_w8: gemm shape=512x2048 B=31 ms=0.63
+q4_dense_w8: mode=2 type=13 shape=2048x512 rel_l2=0.00708172 conv_ms=1.75
+q4_dense_w8: gemm shape=2048x512 B=31 ms=0.64
+q4_dense_w8: mode=2 type=12 shape=12288x2048 rel_l2=0.00685034 conv_ms=33.20
+q4_dense_w8: gemm shape=12288x2048 B=31 ms=6.93
+q4_dense_w8: mode=2 type=8 shape=64x2048 rel_l2=0 conv_ms=0.48
+q4_dense_w8: mode=2 type=13 shape=512x2048 rel_l2=0.00718754 conv_ms=1.69
+q4_dense_w8: mode=2 type=13 shape=512x2048 rel_l2=0.00720397 conv_ms=1.57
+q4_dense_w8: mode=2 type=13 shape=2048x512 rel_l2=0.00628741 conv_ms=1.70
+q4_dense_w8: mode=2 type=12 shape=12288x2048 rel_l2=0.0061188 conv_ms=33.52
+q4_dense_w8: mode=2 type=8 shape=64x2048 rel_l2=0 conv_ms=14.58
+ppl_result: count=31 sum_nll=148.30400291202693 nll_per_token=4.784000093936353 ppl=119.58173278458263

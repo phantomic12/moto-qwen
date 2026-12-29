@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include <fcntl.h>
 #include <pthread.h>
+#include <math.h>
 
 // Existing CPU kernel from qwen4_simd.c; used as fallback and verify reference.
 extern void q4_matvec_q4k_q8(const uint8_t *w, size_t wlen, uint64_t abs_off,
@@ -224,7 +225,8 @@ static int accel_init(void) {
     snprintf(dspdir, sizeof(dspdir), "%s", (e && *e) ? e : "");
     if (!dspdir[0]) snprintf(dspdir, sizeof(dspdir), "%s/dsp", dir);
     e = getenv("ADSP_LIBRARY_PATH");
-    if (e && *e) snprintf(dsp_env, sizeof(dsp_env), "%s:%s", dspdir, e);
+    if (e && strstr(e, dspdir)) snprintf(dsp_env, sizeof(dsp_env), "%s", e);
+    else if (e && *e) snprintf(dsp_env, sizeof(dsp_env), "%s:%s", dspdir, e);
     else snprintf(dsp_env, sizeof(dsp_env), "%s", dspdir);
     setenv("ADSP_LIBRARY_PATH", dsp_env, 1);
     snprintf(htplib, sizeof(htplib), "%s/libQnnHtp.so", libdir);
@@ -699,7 +701,8 @@ static int moe_init(void) {
     snprintf(dspdir, sizeof(dspdir), "%s", (e && *e) ? e : "");
     if (!dspdir[0]) snprintf(dspdir, sizeof(dspdir), "%s/dsp", dir);
     e = getenv("ADSP_LIBRARY_PATH");
-    if (e && *e) snprintf(dsp_env, sizeof(dsp_env), "%s:%s", dspdir, e);
+    if (e && strstr(e, dspdir)) snprintf(dsp_env, sizeof(dsp_env), "%s", e);
+    else if (e && *e) snprintf(dsp_env, sizeof(dsp_env), "%s:%s", dspdir, e);
     else snprintf(dsp_env, sizeof(dsp_env), "%s", dspdir);
     setenv("ADSP_LIBRARY_PATH", dsp_env, 1);
     snprintf(htplib, sizeof(htplib), "%s/libQnnHtp.so", libdir);
@@ -1684,4 +1687,302 @@ int q4_accel_moe_stream(uint64_t il, const float *x, uint64_t B,
     }
     if (g_ms.state != 1) return -1;
     return moe_stream_block(il, x, B, ids, gw, out);
+}
+
+// ---------------------------------------------------------------------------
+// Opt-in QKV dense matmul NPU hook (Q4_QKV_NPU=1, default off).
+// One context binary (B=1024, 2048 -> 12288, W8 block-32 K-split A16).
+// Runs graphExecute on a worker thread so CPU work (beta/alpha projection) can
+// execute in parallel; falls back to the caller's CPU kernel on init/run error.
+// ---------------------------------------------------------------------------
+typedef struct {
+    int state; // 0 uninit, 1 ready, -1 failed
+    int enabled;
+    uint64_t layer;
+    int verbose;
+    void *lib_htp;
+    void *lib_sys;
+    void *backend_create;
+    void *device_create;
+    void *context_from_bin;
+    void *graph_retrieve;
+    void *graph_execute;
+    void *sys_ctx_create;
+    void *sys_binary_info;
+    void *sysctx;
+    void *backend;
+    void *device;
+    void *context;
+    void *graph;
+    uint64_t in_t[Q4_QNN_TENSOR_SIZE / 8];
+    uint64_t out_t[Q4_QNN_TENSOR_SIZE / 8];
+    void *in_buf;
+    void *out_buf;
+    size_t n_in, n_out;
+    size_t in_bytes, out_bytes;
+    uint64_t bctx;
+    float in_scale;
+    int32_t in_off;
+    float out_scale;
+    int32_t out_off;
+    pthread_t thread;
+    int launched;
+    int rc;
+    double npu_t0, npu_t1;
+    double launch_t0, wait_t1;
+    double quant_t0, quant_t1, join_t, dequant_t1;
+    double totals_npu_ms, totals_cpu_ms, totals_overlap_ms, totals_wait_ms;
+    double totals_quant_ms, totals_dequant_ms, totals_wall_ms;
+    uint64_t calls;
+    int exit_installed;
+} QkvNpuState;
+static QkvNpuState g_qkv;
+static void qkv_npu_report(void) {
+    if (g_qkv.state == 1 && g_qkv.calls > 0) {
+        fprintf(stderr, "qkv_npu_report: calls=%llu total_npu_ms=%.3f total_cpu_ms=%.3f total_overlap_ms=%.3f total_wait_ms=%.3f total_quant_ms=%.3f total_dequant_ms=%.3f total_wall_ms=%.3f\n",
+                (unsigned long long)g_qkv.calls, g_qkv.totals_npu_ms, g_qkv.totals_cpu_ms,
+                g_qkv.totals_overlap_ms, g_qkv.totals_wait_ms,
+                g_qkv.totals_quant_ms, g_qkv.totals_dequant_ms, g_qkv.totals_wall_ms);
+    }
+}
+static int qkv_npu_init(void) {
+    if (g_qkv.state != 0) return g_qkv.state == 1 ? 0 : -1;
+    const char *bin_path = getenv("Q4_QKV_NPU_BIN");
+    if (!bin_path || !*bin_path) bin_path = "/data/local/tmp/npu-dense/ctx/qkv_layer0_b1024_a16.htp.bin";
+    const char *npudir = getenv("Q4_ACCEL_NPU_DIR");
+    if (!npudir || !*npudir) npudir = "/data/local/tmp/qnn-poc";
+    char libdir[512], dspdir[512], syslib[560], htplib[560], dsp_env[1024];
+    const char *e = getenv("Q4_ACCEL_LIBDIR");
+    if (e && *e) snprintf(libdir, sizeof(libdir), "%s", e);
+    else snprintf(libdir, sizeof(libdir), "%s/lib", npudir);
+    e = getenv("Q4_ACCEL_DSPDIR");
+    if (e && *e) snprintf(dspdir, sizeof(dspdir), "%s", e);
+    else snprintf(dspdir, sizeof(dspdir), "%s/dsp", npudir);
+    e = getenv("ADSP_LIBRARY_PATH");
+    if (e && strstr(e, dspdir)) snprintf(dsp_env, sizeof(dsp_env), "%s", e);
+    else if (e && *e) snprintf(dsp_env, sizeof(dsp_env), "%s:%s", dspdir, e);
+    else snprintf(dsp_env, sizeof(dsp_env), "%s", dspdir);
+    setenv("ADSP_LIBRARY_PATH", dsp_env, 1);
+    snprintf(htplib, sizeof(htplib), "%s/libQnnHtp.so", libdir);
+    snprintf(syslib, sizeof(syslib), "%s/libQnnSystem.so", libdir);
+    g_qkv.lib_htp = dlopen(htplib, RTLD_NOW | RTLD_LOCAL);
+    if (!g_qkv.lib_htp) { fprintf(stderr, "qkv_npu: dlopen %s failed: %s\n", htplib, dlerror()); return -1; }
+    typedef uint64_t (*get_providers_fn)(const void ***, uint32_t *);
+    get_providers_fn get_prov = (get_providers_fn)dlsym(g_qkv.lib_htp, "QnnInterface_getProviders");
+    if (!get_prov) { fprintf(stderr, "qkv_npu: dlsym providers failed\n"); return -1; }
+    const void **provs = NULL; uint32_t nprov = 0;
+    if (get_prov(&provs, &nprov) != 0 || !provs || nprov == 0 || !provs[0]) {
+        fprintf(stderr, "qkv_npu: QnnInterface_getProviders failed\n"); return -1;
+    }
+    g_qkv.backend_create = load_ptr(provs[0], Q4_QNN_IFACE_OFF_backendCreate);
+    g_qkv.device_create = load_ptr(provs[0], Q4_QNN_IFACE_OFF_deviceCreate);
+    g_qkv.context_from_bin = load_ptr(provs[0], Q4_QNN_IFACE_OFF_contextCreateFromBinary);
+    g_qkv.graph_retrieve = load_ptr(provs[0], Q4_QNN_IFACE_OFF_graphRetrieve);
+    g_qkv.graph_execute = load_ptr(provs[0], Q4_QNN_IFACE_OFF_graphExecute);
+    if (!g_qkv.backend_create || !g_qkv.device_create || !g_qkv.context_from_bin ||
+        !g_qkv.graph_retrieve || !g_qkv.graph_execute) {
+        fprintf(stderr, "qkv_npu: missing QNN interface function pointer\n"); return -1;
+    }
+    g_qkv.lib_sys = dlopen(syslib, RTLD_NOW | RTLD_LOCAL);
+    if (!g_qkv.lib_sys) { fprintf(stderr, "qkv_npu: dlopen %s failed: %s\n", syslib, dlerror()); return -1; }
+    get_providers_fn get_sys = (get_providers_fn)dlsym(g_qkv.lib_sys, "QnnSystemInterface_getProviders");
+    if (!get_sys) { fprintf(stderr, "qkv_npu: dlsym system providers failed\n"); return -1; }
+    const void **sprovs = NULL; uint32_t nsprov = 0;
+    if (get_sys(&sprovs, &nsprov) != 0 || !sprovs || nsprov == 0 || !sprovs[0]) {
+        fprintf(stderr, "qkv_npu: QnnSystemInterface_getProviders failed\n"); return -1;
+    }
+    g_qkv.sys_ctx_create = load_ptr(sprovs[0], Q4_QNN_SYSIFACE_OFF_systemContextCreate);
+    g_qkv.sys_binary_info = load_ptr(sprovs[0], Q4_QNN_SYSIFACE_OFF_systemContextGetBinaryInfo);
+    if (!g_qkv.sys_ctx_create || !g_qkv.sys_binary_info) {
+        fprintf(stderr, "qkv_npu: missing QNN system function pointer\n"); return -1;
+    }
+    size_t bsz = 0;
+    uint8_t *bin = accel_read_file(bin_path, &bsz);
+    if (!bin) { fprintf(stderr, "qkv_npu: cannot read context binary %s\n", bin_path); return -1; }
+    qnn_sys_ctx_create_fn sys_create = (qnn_sys_ctx_create_fn)g_qkv.sys_ctx_create;
+    qnn_sys_binary_info_fn sys_info = (qnn_sys_binary_info_fn)g_qkv.sys_binary_info;
+    if (sys_create(&g_qkv.sysctx) != 0 || !g_qkv.sysctx) { fprintf(stderr, "qkv_npu: systemContextCreate failed\n"); free(bin); return -1; }
+    const void *info = NULL; uint64_t info_size = 0;
+    if (sys_info(g_qkv.sysctx, bin, (uint64_t)bsz, &info, &info_size) != 0 || !info) {
+        fprintf(stderr, "qkv_npu: systemContextGetBinaryInfo failed\n"); free(bin); return -1;
+    }
+    uint32_t info_ver = rd_u32(info, Q4_QNN_BININFO_OFF_VERSION);
+    size_t off_num_graphs, off_graphs;
+    if (info_ver == 1u) { off_num_graphs = Q4_QNN_BININFO_V1_OFF_numGraphs; off_graphs = Q4_QNN_BININFO_V1_OFF_graphs; }
+    else if (info_ver == 2u) { off_num_graphs = Q4_QNN_BININFO_V2_OFF_numGraphs; off_graphs = Q4_QNN_BININFO_V2_OFF_graphs; }
+    else { off_num_graphs = Q4_QNN_BININFO_V3_OFF_numGraphs; off_graphs = Q4_QNN_BININFO_V3_OFF_graphs; }
+    uint32_t ngraphs = rd_u32(info, off_num_graphs);
+    const uint8_t *ginfo = NULL;
+    memcpy(&ginfo, (const uint8_t *)info + off_graphs, sizeof(ginfo));
+    if (ngraphs < 1u || !ginfo) { fprintf(stderr, "qkv_npu: binary has no graphs\n"); free(bin); return -1; }
+    const char *graph_name = NULL;
+    memcpy(&graph_name, ginfo + Q4_QNN_GRAPHINFO_V1_OFF_NAME, sizeof(graph_name));
+    uint32_t num_in = rd_u32(ginfo, Q4_QNN_GRAPHINFO_V1_OFF_NUM_IN);
+    uint32_t num_out = rd_u32(ginfo, Q4_QNN_GRAPHINFO_V1_OFF_NUM_OUT);
+    const uint8_t *in_meta = NULL; const uint8_t *out_meta = NULL;
+    memcpy(&in_meta, ginfo + Q4_QNN_GRAPHINFO_V1_OFF_INPUTS, sizeof(in_meta));
+    memcpy(&out_meta, ginfo + Q4_QNN_GRAPHINFO_V1_OFF_OUTPUTS, sizeof(out_meta));
+    if (num_in < 1u || num_out < 1u || !in_meta || !out_meta || !graph_name) {
+        fprintf(stderr, "qkv_npu: bad graph metadata\n"); free(bin); return -1;
+    }
+    memcpy(g_qkv.in_t, in_meta, Q4_QNN_TENSOR_SIZE);
+    memcpy(g_qkv.out_t, out_meta, Q4_QNN_TENSOR_SIZE);
+    if (rd_u32(g_qkv.in_t, Q4_QNN_TENSOR_OFF_VERSION) != Q4_QNN_TENSOR_VERSION_2 ||
+        rd_u32(g_qkv.out_t, Q4_QNN_TENSOR_OFF_VERSION) != Q4_QNN_TENSOR_VERSION_2 ||
+        rd_u32(g_qkv.in_t, Q4_QNN_TV2_OFF_dataType) != Q4_QNN_DATATYPE_UFIXED_POINT_16 ||
+        rd_u32(g_qkv.out_t, Q4_QNN_TV2_OFF_dataType) != Q4_QNN_DATATYPE_UFIXED_POINT_16 ||
+        rd_u32(g_qkv.in_t, Q4_QNN_TV2_OFF_QUANT_ENC) != Q4_QNN_QUANT_ENCODING_SCALE_OFFSET ||
+        rd_u32(g_qkv.out_t, Q4_QNN_TV2_OFF_QUANT_ENC) != Q4_QNN_QUANT_ENCODING_SCALE_OFFSET) {
+        fprintf(stderr, "qkv_npu: unsupported tensor metadata (expected UFIXED16 scale-offset)\n"); free(bin); return -1;
+    }
+    g_qkv.n_in = tensor_elems(g_qkv.in_t);
+    g_qkv.n_out = tensor_elems(g_qkv.out_t);
+    if (g_qkv.n_in % 2048u != 0u || g_qkv.n_out % 12288u != 0u ||
+        g_qkv.n_in / 2048u != g_qkv.n_out / 12288u) {
+        fprintf(stderr, "qkv_npu: shape mismatch in=%zu out=%zu (expected B*2048 -> B*12288)\n", g_qkv.n_in, g_qkv.n_out);
+        free(bin); return -1;
+    }
+    g_qkv.bctx = g_qkv.n_in / 2048u;
+    g_qkv.in_bytes = g_qkv.n_in * 2u;
+    g_qkv.out_bytes = g_qkv.n_out * 2u;
+    g_qkv.in_scale = rd_f32(g_qkv.in_t, Q4_QNN_TV2_OFF_QUANT_SCALE);
+    g_qkv.in_off = rd_i32(g_qkv.in_t, Q4_QNN_TV2_OFF_QUANT_OFFSET);
+    g_qkv.out_scale = rd_f32(g_qkv.out_t, Q4_QNN_TV2_OFF_QUANT_SCALE);
+    g_qkv.out_off = rd_i32(g_qkv.out_t, Q4_QNN_TV2_OFF_QUANT_OFFSET);
+    g_qkv.in_buf = calloc(1, g_qkv.in_bytes);
+    g_qkv.out_buf = calloc(1, g_qkv.out_bytes);
+    if (!g_qkv.in_buf || !g_qkv.out_buf) { fprintf(stderr, "qkv_npu: calloc io failed\n"); free(bin); return -1; }
+    qnn_backend_create_fn backend_create = (qnn_backend_create_fn)g_qkv.backend_create;
+    qnn_device_create_fn device_create = (qnn_device_create_fn)g_qkv.device_create;
+    qnn_ctx_from_bin_fn ctx_from_bin = (qnn_ctx_from_bin_fn)g_qkv.context_from_bin;
+    qnn_graph_retrieve_fn graph_retrieve = (qnn_graph_retrieve_fn)g_qkv.graph_retrieve;
+    uint64_t rc_b = backend_create(NULL, NULL, &g_qkv.backend);
+    uint64_t rc_d = device_create(NULL, NULL, &g_qkv.device);
+    uint64_t rc_c = ctx_from_bin(g_qkv.backend, g_qkv.device, NULL, bin, (uint64_t)bsz, &g_qkv.context, NULL);
+    uint64_t rc_g = graph_retrieve(g_qkv.context, graph_name, &g_qkv.graph);
+    if (rc_b != 0 || rc_d != 0 || rc_c != 0 || rc_g != 0) {
+        fprintf(stderr, "qkv_npu: init failed rc_b=0x%llx rc_d=0x%llx rc_c=0x%llx rc_g=0x%llx bin=%s graph=%s\n",
+                (unsigned long long)rc_b, (unsigned long long)rc_d, (unsigned long long)rc_c,
+                (unsigned long long)rc_g, bin_path, graph_name);
+        free(bin); return -1;
+    }
+    free(bin);
+    wr_u32(g_qkv.in_t, Q4_QNN_TV2_OFF_type, Q4_QNN_TENSOR_TYPE_APP_WRITE);
+    wr_u32(g_qkv.in_t, Q4_QNN_TV2_OFF_memType, Q4_QNN_TENSORMEMTYPE_RAW);
+    wr_ptr(g_qkv.in_t, Q4_QNN_TV2_OFF_BUF_DATA, g_qkv.in_buf);
+    wr_u32(g_qkv.in_t, Q4_QNN_TV2_OFF_BUF_SIZE, (uint32_t)g_qkv.in_bytes);
+    wr_u32(g_qkv.out_t, Q4_QNN_TV2_OFF_type, Q4_QNN_TENSOR_TYPE_APP_READ);
+    wr_u32(g_qkv.out_t, Q4_QNN_TV2_OFF_memType, Q4_QNN_TENSORMEMTYPE_RAW);
+    wr_ptr(g_qkv.out_t, Q4_QNN_TV2_OFF_BUF_DATA, g_qkv.out_buf);
+    wr_u32(g_qkv.out_t, Q4_QNN_TV2_OFF_BUF_SIZE, (uint32_t)g_qkv.out_bytes);
+    if (!g_qkv.exit_installed) { atexit(qkv_npu_report); g_qkv.exit_installed = 1; }
+    g_qkv.state = 1;
+    fprintf(stderr, "qkv_npu: ready bin=%s graph=%s bctx=%llu in=%zu out=%zu in_scale=%.9g in_off=%d out_scale=%.9g out_off=%d layer=%llu\n",
+            bin_path, graph_name, (unsigned long long)g_qkv.bctx, g_qkv.n_in, g_qkv.n_out,
+            g_qkv.in_scale, g_qkv.in_off, g_qkv.out_scale, g_qkv.out_off,
+            (unsigned long long)g_qkv.layer);
+    return 0;
+}
+static void *qkv_npu_worker(void *arg) {
+    (void)arg;
+    qnn_graph_execute_fn graph_execute = (qnn_graph_execute_fn)g_qkv.graph_execute;
+    g_qkv.npu_t0 = accel_now_ns();
+    uint64_t rc = graph_execute(g_qkv.graph, g_qkv.in_t, 1u, g_qkv.out_t, 1u, NULL, NULL);
+    g_qkv.npu_t1 = accel_now_ns();
+    g_qkv.rc = rc == 0 ? 0 : 1;
+    return NULL;
+}
+int q4_qkv_npu_start(uint64_t il, const float *x, size_t xlen, uint64_t B, uint64_t cols) {
+    (void)xlen;
+    if (!g_qkv.enabled) {
+        const char *e = getenv("Q4_QKV_NPU");
+        g_qkv.enabled = (e && strcmp(e, "1") == 0);
+        const char *ls = getenv("Q4_QKV_NPU_LAYER");
+        g_qkv.layer = (ls && *ls) ? strtoull(ls, NULL, 10) : 0u;
+        const char *vp = getenv("Q4_QKV_NPU_VERBOSE");
+        g_qkv.verbose = !vp || strcmp(vp, "0") != 0;
+    }
+    if (!g_qkv.enabled) return 0;
+    const char *dump = getenv("Q4_QKV_DUMP_X");
+    if (dump && *dump && il == g_qkv.layer) {
+        FILE *df = fopen(dump, "wb");
+        if (df) { fwrite(x, sizeof(float), (size_t)(B * cols), df); fclose(df); }
+    }
+    if (il != g_qkv.layer) return 0;
+    if (!x || B == 0u || B > 1024u || cols != 2048u) return 0;
+    if (!g_qkv.enabled) return 0;
+    if (g_qkv.state == 0) {
+        if (qkv_npu_init() != 0) g_qkv.state = -1;
+    }
+    if (g_qkv.state != 1) return 0;
+    if (B > g_qkv.bctx) return 0;
+    g_qkv.quant_t0 = accel_now_ns();
+    uint16_t *iq = (uint16_t *)g_qkv.in_buf;
+    if (B < g_qkv.bctx) memset(iq, 0, g_qkv.in_bytes);
+    for (uint64_t t = 0; t < B; ++t) {
+        const float *xt = x + t * cols;
+        uint16_t *qo = iq + t * cols;
+        for (uint64_t i = 0; i < cols; ++i) {
+            double q = (double)xt[i] / (double)g_qkv.in_scale - (double)g_qkv.in_off;
+            long r = lround(q);
+            if (r < 0) r = 0;
+            if (r > 65535) r = 65535;
+            qo[i] = (uint16_t)r;
+        }
+    }
+    g_qkv.launched = 0;
+    g_qkv.rc = 1;
+    g_qkv.quant_t1 = accel_now_ns();
+    g_qkv.launch_t0 = g_qkv.quant_t1;
+    if (pthread_create(&g_qkv.thread, NULL, qkv_npu_worker, NULL) != 0) {
+        fprintf(stderr, "qkv_npu: pthread_create failed; CPU fallback\n");
+        return 0;
+    }
+    g_qkv.launched = 1;
+    return 1;
+}
+int q4_qkv_npu_wait(uint64_t il, float *y, size_t ylen, uint64_t B, uint64_t rows, uint64_t cpu0, uint64_t cpu1) {
+    (void)ylen;
+    if (!g_qkv.launched) return 0;
+    pthread_join(g_qkv.thread, NULL);
+    g_qkv.launched = 0;
+    g_qkv.wait_t1 = accel_now_ns();
+    g_qkv.join_t = g_qkv.wait_t1;
+    if (g_qkv.rc != 0) {
+        fprintf(stderr, "qkv_npu: graphExecute failed il=%llu rc; CPU fallback\n", (unsigned long long)il);
+        return 0;
+    }
+    if (!y || rows != 12288u || B > g_qkv.bctx) return 0;
+    const uint16_t *oq = (const uint16_t *)g_qkv.out_buf;
+    for (uint64_t t = 0; t < B; ++t) {
+        const uint16_t *oi = oq + t * rows;
+        float *yo = y + t * rows;
+        for (uint64_t i = 0; i < rows; ++i)
+            yo[i] = ((float)oi[i] + (float)g_qkv.out_off) * g_qkv.out_scale;
+    }
+    g_qkv.dequant_t1 = accel_now_ns();
+    double npu_ns = g_qkv.npu_t1 - g_qkv.npu_t0;
+    double cpu_ns = (double)cpu1 - (double)cpu0;
+    double o0 = (double)cpu0 > g_qkv.npu_t0 ? (double)cpu0 : g_qkv.npu_t0;
+    double o1 = (double)cpu1 < g_qkv.npu_t1 ? (double)cpu1 : g_qkv.npu_t1;
+    double overlap_ns = o1 > o0 ? o1 - o0 : 0.0;
+    double wait_ns = g_qkv.wait_t1 - g_qkv.launch_t0;
+    double quant_ns = g_qkv.quant_t1 - g_qkv.quant_t0;
+    double dequant_ns = g_qkv.dequant_t1 - g_qkv.join_t;
+    double wall_ns = g_qkv.dequant_t1 - g_qkv.quant_t0;
+    g_qkv.calls++;
+    g_qkv.totals_npu_ms += npu_ns / 1e6;
+    g_qkv.totals_cpu_ms += cpu_ns / 1e6;
+    g_qkv.totals_overlap_ms += overlap_ns / 1e6;
+    g_qkv.totals_wait_ms += wait_ns / 1e6;
+    g_qkv.totals_quant_ms += quant_ns / 1e6;
+    g_qkv.totals_dequant_ms += dequant_ns / 1e6;
+    g_qkv.totals_wall_ms += wall_ns / 1e6;
+    if (g_qkv.verbose) {
+        fprintf(stderr, "qkv_npu: il=%llu B=%llu npu_ms=%.3f cpu_work_ms=%.3f overlap_ms=%.3f block_ms=%.3f critical_without_overlap_ms=%.3f quant_ms=%.3f dequant_ms=%.3f wall_ms=%.3f\n",
+                (unsigned long long)il, (unsigned long long)B, npu_ns / 1e6, cpu_ns / 1e6,
+                overlap_ns / 1e6, wait_ns / 1e6, (npu_ns + cpu_ns - overlap_ns) / 1e6,
+                quant_ns / 1e6, dequant_ns / 1e6, wall_ns / 1e6);
+    }
+    return 1;
 }
