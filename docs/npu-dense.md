@@ -480,3 +480,75 @@ Add tree removes the main converter scheduling penalty. The routed MoE section
 is still the largest item (~21.2 s in the default B=1024 run), so the next
 step is to pair the streamed MoE path with the same fused pattern and measure
 it behind an opt-in flag. Nothing was deployed and `:8090` was untouched.
+
+## 9. Step 58: graph-chain audit, all three hooks, and streamed MoE result
+
+Date: 2026-12-29. Same phone (`ZY22JH55BV`), QAIRT 2.53.0.261127. Nothing
+deployed; `:8090/healthz` returned `ok` and `:8090` was not changed.
+
+### 9.1 Serial elementwise chain audit
+
+| Graph / builder | Chain found | Standalone before | Standalone after | Result |
+|---|---|---:|---:|---|
+| QKV hook `make_real_qkv_onnx.py` / `qkv_l0_b1024_a16` | 64 MatMuls then 63 serial Adds | **83.579 ms/call**, 308.3 GMAC/s (30 layers 2,507.4 ms) | **100.617 ms/call**, 256.1 GMAC/s (30 layers 3,018.5 ms) | Tree is slower; kept serial |
+| Attention output `make_real_out_ffn_onnx.py` / `attn_out_tree_l0_b1024_a16` | 128 MatMuls, already balanced tree | 215-233 ms/call serial | 38.7 ms probe, 42.8-43.1 ms engine | Already fixed in step 57 |
+| Shared FFN `make_real_out_ffn_onnx.py` / `ffn_shx_tree_l0_b1024_a16` | gate+up and down, already balanced tree | 26 ms/call serial | 10.3 ms probe, 14.6-15.0 ms engine | Already fixed in step 57 |
+| HC gate | No QNN graph exists in tree or engine; it is the CPU helper `q4_prefill_hc_gate` | n/a | n/a | Nothing to fix; input quantize is folded here |
+| Old MoE stream graph `l11_blk*_b64_fix` | One MatMul gate+up, SwiGLU, one MatMul down; no long Add chain | 0.898 ms at B=64 (probe) | unchanged | No chain |
+| Auxiliary old K-split MoE builder `make_ksplit_expert.py` | 64 serial Adds for gate+up, 16 for down | not measured (unused by stream contexts) | balanced tree in code only | Code fixed, no phone context |
+
+QKV has no hidden scheduling penalty: the serial graph is already at 308 GMAC/s
+(83.6 ms for 25.77 GMAC). A tree was tried and measured slower because each
+B=1024 x 12288 partial is 50 MB; keeping a tree's many partials live spills
+memory. The engine keeps the serial `qkv_layer0_b1024_a16` context. The generic
+`make_dense_onnx.py` FFN builder now uses the same balanced tree; its QKV
+builder keeps the serial chain for the same reason. Probe log: qnn_dense_probe
+exec on `qkv_layer0_b1024_a16` vs `qkv_tree_l0_b1024_a16` (5 iters, median).
+
+### 9.2 All three hooks on at B=1024 (layer 0)
+
+Binary `qwen4_stack_qkv7`, flags `Q4_QKV_NPU=1 Q4_ATTN_NPU=1 Q4_FFN_NPU=1`,
+`Q4_PREFILL_LAST_LOGITS=1 Q4_CHUNK_PROFILE=1`, phone log
+`bench/s56d_all3_b1024.log`:
+
+| Hook | npu_ms | cpu_work_ms | overlap_ms | block_ms | wall_ms | quant/dequant ms |
+|---|---:|---:|---:|---:|---:|---:|
+| QKV (`qkv_npu`) | 119.766 | 9.858 | 8.935 | 122.694 | 122.695 | 0.001 / 0.000 |
+| Attention output (`attn_npu`) | 43.065 | 0.019 | 0.000 | 46.886 | 46.886 | 0.000 / 0.000 |
+| Shared FFN (`ffn_npu`) | 14.647 | 19.496 | 14.647 | 19.675 | 19.675 | 0.000 / 0.000 |
+
+Measured B=1024 chunk with all three hooks on (layer 0 only):
+**52,825.643 ms (52.83 s)**, sections: QKV 11,605.152 ms, attention output
+4,733.606 ms, shared FFN 2,429.850 ms. The previous same-condition default was
+55,532.673 ms; only layer 0 is accelerated per hook because one real-weight
+context per hook is built.
+
+Using the default log's CPU kernel totals and these per-layer walls for all
+layers: QKV 30 x 122.695 = 3,680.9 ms replacing 9,768.0 ms Q4_K (saving
+6,087.2 ms); attention output 30 x 46.886 = 1,406.6 ms replacing 3,598.3 ms
+(saving 2,191.8 ms); shared FFN 40 x 19.675 = 787.0 ms replacing 2,527.9 ms
+(saving 1,740.9 ms). Extrapolated all-layer chunk: 55,532.7 - 10,019.9 =
+**45,512.8 ms (~45.5 s)**, with the usual 1-2 s spread. The earlier ~43.5 s
+estimate used the whole QKV section and did not include the QKV tree result.
+
+### 9.3 Streamed MoE path, opt-in `Q4_MOE_NPU=1`
+
+Change: MoE NPU input quantize is folded into the routing pass
+(`q4_accel_moe_stream_prepare`/`q4_accel_moe_stream_quant_row` called from
+`q4_moe_route_finish`), and output dequantize stays inline in the accumulator
+worker. The stream block context is already a single MatMul gate+up + SwiGLU +
+down graph (no Add chain), so the balanced-tree change does not apply there.
+
+B=1024 run with `Q4_MOE_NPU=1`, binary `qwen4_stack_qkv8`, log
+`bench/s56d_moe_npu_b1024.log`: all 40 blocks ran on the NPU, no fallback.
+Chunk **61,148.684 ms** (default 55,532.673 ms). Per-block totals sum to
+**26,533.5 ms** for routed MoE (CPU routed MoE is ~21.6 s): setup 3,634.6 ms,
+exec 10,996.0 ms, wait_copy 6,776.2 ms, memcpy 3,573.5 ms, prep 566.4 ms,
+pready span 21,408.3 ms. Total routed payload read is 8,106 experts x
+3,203,840 B = **25.970 GB**; measured read rate is **1.213 GB/s**. The UFS read
+floor is **21.4 s** before setup/copy/exec, which is already at the CPU MoE
+time and above the 8-12 s target. This is UFS-bound, so the read path was not
+pushed further and `Q4_MOE_NPU` stays off by default.
+
+B=31 sanity with `Q4_MOE_NPU=1` (informational): `sum_nll=147.43646587678472`,
+CPU default `148.5033031716549` (delta -1.066838), log `bench/s56d_moe_b31.log`.
