@@ -2694,3 +2694,59 @@ flags can run at 2.65 GHz when the phone starts cool (s53b r1: 40.8 C start,
 `scaling_max_freq` to 2.1888 GHz (CPU3-6) and 2.0928 GHz (CPU7) during sustained
 load and restoring 2.8032/3.1872 GHz after cooldown. The measured 2.04-2.08 GHz
 band is the thermal-capped cluster frequency, not a governor setting.
+
+## Step 54: Adreno 740 Vulkan dense probe and attention core/full-attention passes (2026-12-29)
+
+The GPU question is answered in `docs/gpu-prefill.md`: a standalone Vulkan probe
+under `tools/gpu/` measured **132 GMAC/s int8** and **103 GMAC/s fp16** on
+4096-14336 x 4096 dense shapes at 1,024 tokens, and 58-120 GMAC/s at 8/32
+tokens. UFS streaming from the model shard was 2.18-2.53 GB/s steady (median
+2.18 GB/s). That is under the 300 GMAC/s target and only about 2x/1.5x the
+current CPU dense rate. Moving QKV, attention output and shared FFN
+(1,442.84 GMAC) to that GPU would take about 10.9 s int8 / 14.0 s fp16, giving
+roughly 44.8 s / 47.8 s serial chunks, or about 33.8 s if GPU work overlapped
+CPU work perfectly. It does not close the gap to a 2 s (500 tok/s) chunk.
+
+Attention scores/softmax changes in this step (all arithmetic order unchanged,
+all gates bit-identical):
+
+- `conv_all` in `q4_prefill_recr_layer` was allocated and freed on every layer
+  (32 MiB x 30 per chunk). It is now one reusable buffer for the chunk. The
+  per-layer conv timer fell from 630.6 ms in the pre-fix profile to 496.3 ms.
+- The recurrent head state pass processes two state rows per inner loop so the
+  decoded `kp` and `qp` vectors are loaded once for both rows; accumulators stay
+  in vector registers and the two-pass state order is unchanged.
+- The full-attention value pass processes two V rows per loop for Q8_0/Q4_0/f32
+  KV; both decoded rows and one accumulator update stay in registers, cutting
+  accumulator load/store traffic in half. Causality uses zero probability for
+  the not-yet-visible row, which leaves the accumulator bits unchanged. TURBO4
+  keeps the old single-row path.
+- Added `q4_chunk_recr: conv_ms=... head_ms=...` to the chunk profile.
+
+Matched-clock before/after (`bench/pref_kernel_s53b_r1` at 2,648.6 MHz vs
+`bench/pref_kernel_s54c_r1` at 2,635.8 MHz):
+
+| Metric | Before ms | After ms | Change |
+|---|---:|---:|---:|
+| attention_scores_softmax section | 4,648.6 | 4,000.2 | -648.4 (-13.9%) |
+| attn_recr_core | 3,169.6 | 2,735.4 | -434.1 (-13.7%) |
+| attn_full_scores | 1,479.1 | 1,264.8 | -214.3 (-14.5%) |
+| full-attn value thread-time (sum of 4 threads) | 2,845.9 | 2,042.3 | -803.6 (-28.2%) |
+| full-attn score thread-time | 1,991.6 | 2,012.0 | +20.4 (noise) |
+| chunk total | 57,712.5 | 56,917.7 | -794.8 (-1.4%) |
+
+Recurrent phases in s54c_r1: conv 496.3 ms, head state/update 2,093.1 ms.
+Against the Step 53 floor, the attention section is still about 2.3 s above the
+2.0 GHz floor (2.7 s at 2.6 GHz): the remaining gap is the recurrent state pass
+(2.09 s) plus conv silu/gate expf (0.50 s), which need either changed expf bits
+or a different recurrence order to remove.
+
+Caveat: the Step 54 GLSL shaders were compiled with NDK r29 glslc which does
+not accept `GL_EXT_integer_dot_product`, so the int8 probe uses byte unpack;
+the measured 132 GMAC/s is a lower bound on Adreno 740 int8 capability.
+
+Gates on s54c: B=31 `148.5033031716549`, B=255 `708.2320104637785`, B=1024
+`2276.7647116676585`; serve logits sha256
+`f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c` matched for
+dyn off and on (`bench/s54c_serve_logits.log`). Binary sha256
+`bed9e53e43b1c768d8e3057136b8a151b4292d09e3f67ae71e3c4771b9fb4862`.

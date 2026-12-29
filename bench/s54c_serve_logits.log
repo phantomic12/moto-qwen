@@ -1,0 +1,8 @@
+start off 0 started pid=23181 listen=0.0.0.0:8090 blood=/data/local/tmp/qwen4_stack_s54c ctx=16384 kv=q8_0 log=/data/local/tmp/qwen4chat/qwen4-chat.log
+reply off {"reply":"2","tokens":1,"ms":6525.38,"first_token_ms":6524.877,"encode_ms":62.15,"prefill_ms":6462.727,"prompt_tokens":31,"tokens_per_s":0.153,"prefill_tokens_p
+-rw------- 1 shell shell 993280 2026-12-29 03:52 /data/local/tmp/dyn_logits_off.bin
+f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c  /data/local/tmp/dyn_logits_off.bin
+start on 0 started pid=23341 listen=0.0.0.0:8090 blood=/data/local/tmp/qwen4_stack_s54c ctx=16384 kv=q8_0 log=/data/local/tmp/qwen4chat/qwen4-chat.log
+reply on {"reply":"2","tokens":1,"ms":6725.356,"first_token_ms":6723.997,"encode_ms":68.347,"prefill_ms":6655.649,"prompt_tokens":31,"tokens_per_s":0.149,"prefill_tokens
+-rw------- 1 shell shell 993280 2026-12-29 03:53 /data/local/tmp/dyn_logits_on.bin
+f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c  /data/local/tmp/dyn_logits_on.bin

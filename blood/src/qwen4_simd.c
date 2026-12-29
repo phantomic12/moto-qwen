@@ -2234,6 +2234,11 @@ void q4_chunk_prof_print(uint64_t total_ns, uint64_t B) {
     fprintf(stderr, "q4_chunk_fa: score_ms=%.3f softmax_ms=%.3f value_ms=%.3f gate_ms=%.3f\n",
             (double)faph[0] / 1e6, (double)faph[1] / 1e6,
             (double)faph[2] / 1e6, (double)faph[3] / 1e6);
+    extern uint64_t q4_pref_recr_conv_ns(void);
+    extern uint64_t q4_pref_recr_head_ns(void);
+    fprintf(stderr, "q4_chunk_recr: conv_ms=%.3f head_ms=%.3f\n",
+            (double)q4_pref_recr_conv_ns() / 1e6,
+            (double)q4_pref_recr_head_ns() / 1e6);
     extern uint64_t q4_pref_hc_norm_ns(void);
     extern uint64_t q4_pref_hc_gate_ns(void);
     extern uint64_t q4_pref_hc_comb_ns(void);
