@@ -1044,3 +1044,77 @@ key, such as storing and retrieving user accounts by username.` (24 tokens,
 30.04 s, prompt 36 tokens). MemAvailable after the prompts was **4,840,148 kB
 (~4.62 GiB)**, above 1 GB at 16k; `/healthz` remained `ok`. `Q4_MOE_NPU` stays
 off; no read-path change was made.
+
+### 10.11 MoE read-path ring and copy decoupling (2026-12-29)
+
+Current deployed B=1024 chunk split (`bench/npu_dense_deploy_chunk_1024.log`,
+44,637.174 ms, default dense hooks, b64 QKV l0-1, Q4_MOE_NPU off):
+
+| Section | ms | Share |
+|---|---:|---:|
+| attention_qkv_projection | 5,677.362 | 12.72% |
+| attention_scores_softmax | 3,780.089 | 8.47% |
+| attention_output_projection | 1,484.696 | 3.33% |
+| attention_kv_write | 41.875 | 0.09% |
+| dense_shared_ffn | 6.767 | 0.02% |
+| routed_expert_moe (CPU) | 20,605.952 | 46.16% |
+| moe_router_quant_group | 1,750.318 | 3.92% |
+| norm_elementwise | 10,541.047 | 23.61% |
+| lm_head_sampling | 98.344 | 0.22% |
+| remainder | 650.723 | 1.46% |
+
+Inside norm_elementwise: HC mix 6,972.720, HC combine 1,349.560, HC norm
+296.853, HC low-rank 4,906.597, HC spin 52.042; PLE total 1,530.359
+(PLE proj 1,338.278, PLE post 46.665, PLE embed 139.839, PLE spin 7.188);
+embed 189.516. Attention scores/softmax detail: full scores 1,054.208,
+full-attn prep 498.891, score 3,156.605, softmax 788.584, value 3,049.049,
+gate 577.874; recurrent core 2,725.882 (conv 640.666, head 2,079.768).
+Kernel profiles: HC Q8_0 2,619.855 ms, HC Q4_K 2,286.027 ms, QKV Q5_K
+2,377.478 + 420.349 ms, QKV Q8_0 227.927 ms, attn_oproj Q5_K 1,390.479 ms,
+PLE BF16 1,077.804 + 259.229 ms.
+
+Read-path change in `blood/src/qwen4_accel.c`: routed experts are read in
+one offset-sorted list. Four reader threads take lanes `index % 4`; each has
+its own private ring of `Q4_MOE_RING` payload buffers (default 4, test 2/3/4/8)
+and does O_DIRECT preads. Two copy workers own ctx[0] and ctx[1] and consume
+even and odd expert indices, so contexts alternate on every expert and copy
+for one context overlaps execute on the other. The main thread now calls
+`graphExecute` directly; copy, read, pread and accumulator work run on their
+own threads. Copy was removed from the main/execute path. No changes to the
+phone files, deployed binary or contexts.
+
+Diagnostic B=1024 runs (`Q4_MOE_NPU=1`, `Q4_QKV_NPU=1 Q4_QKV_NPU_LAYER=0`
+only to initialize HTP, Q4_ATTN_NPU=0 Q4_FFN_NPU=0, `Q4_THREADS=8`,
+`Q4_CHUNK_PROFILE=1`, warm phone; logs `bench/moering_r*_b1024.log` and
+`moering_r4_b1024_v4.log`). Bytes read = 8,107 experts x 3,203,840 B =
+25.9735 GB in each run.
+
+| Ring depth | Stream total ms | Setup ms | Wait copy ms | Wait acc ms | Exec ms | Copy memcpy ms | Read span ms | Read rate GB/s | Read slot wait ms | Copy wait read ms | Copy wait ctx ms | Chunk ms | MoE prof section ms |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 2 | 15,107.8 | 1,288.2 | 1,070.1 | 82.3 | 10,661.3 | 3,679.7 | 13,203.8 | 1.967 | 33,076.8 | 2,002.5 | 19,867.5 | 43,367.814 | 16,952.338 |
+| 3 | 14,756.2 | 1,299.3 | 843.1 | 126.5 | 10,603.8 | 3,525.1 | 12,601.2 | 2.061 | 31,077.3 | 1,603.5 | 19,845.1 | 44,366.319 | 16,790.225 |
+| 4 | 14,985.2 | 1,202.3 | 1,039.0 | 148.5 | 10,626.8 | 3,505.5 | 12,704.5 | 2.044 | 29,365.8 | 2,079.2 | 19,940.6 | 43,154.534 | 17,079.428 |
+| 8 | 15,558.8 | 1,377.0 | 1,305.9 | 226.9 | 10,746.3 | 3,535.3 | 12,082.6 | 2.150 | 21,791.3 | 2,736.0 | 19,985.7 | 46,113.522 | 18,367.036 |
+
+Ring=4 time breakdown over 40 blocks: read pread submit/completion (sum of 4
+reader threads) 20,131.0 ms, reader ring-slot wait 29,365.8 ms, copy wait for
+read 2,079.2 ms, copy wait for ctx FREE 19,940.6 ms, copy memcpy 3,505.5 ms,
+main wait for ready payload 1,039.0 ms, main wait for accumulator 148.5 ms,
+prep 480.9 ms, submit 4.0 ms, graphExecute 10,626.8 ms, setup 1,202.3 ms;
+the remaining ~1,484 ms is header/pass/thread setup outside those timers.
+The profiled MoE section (`moe_router_quant_group`) is stream + CPU
+routing/gating/quant; it is 16.79-17.08 s for depths 3-4.
+
+Result against targets: the MoE stream itself is **under 15 s** (14.76 s at
+depth 3, 14.99 s at depth 4), and read span fell from **16.69 s (1.54 GB/s)**
+in the qkv19 run to **12.70 s (2.044 GB/s)** at depth 4. The read rate target
+**2.5 GB/s is not met**, and the profiled MoE section is not under 15 s. At
+10.63 s graphExecute the consumer ceiling is 25.97 / 10.63 = **2.44 GB/s**
+even with zero other waits; reaching 2.5 GB/s needs a faster execute consumer
+or a much larger payload buffer. `Q4_MOE_NPU` stays off and no accuracy gate
+was run. The diagnostic chunk numbers above use only QKV layer0, so they are
+not comparable to the deployed all-hooks chunk; no redeploy was made. Phone
+`:8090` was restarted with the same deployed `dense64` binary (md5
+`747137aebf94041ef2956e236853e048`), same rollback binary (md5
+`34eb07aef049a90339960dc63f49e0ed`), same KV dir and config; PID 12049 /
+12057, `/healthz` = `ok`, MemAvailable 5,160,376 kB.
