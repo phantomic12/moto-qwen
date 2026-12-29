@@ -2272,3 +2272,45 @@ Single profile run at similar clocks (Q4_K QKV kernel, 30 calls):
 
 Clock-normalised the tile kernel is about +3% faster. B=31 stayed bit-exact
 (`148.5033031716549`).
+
+## Step 44: native float FMA in the Q4_K QKV tile kernel
+
+The remaining per-token-block cost was the double-precision emulation of
+`q4_fma_f32` (6 float->double converts, 6 `fma.f64`, 6 double->float converts
+for `acc0`, `acc1`, `am`). Replaced with native NEON `vfmaq_n_f32`
+(`acc + fl*d`, single rounding) in `Q4K_FINISH_TOKEN`. The old kernel remains
+behind `Q4_PREFILL_QKV_REPACK=0` (default on).
+
+Gates are bit-identical on both paths:
+
+- `Q4_PREFILL_QKV_REPACK=0`: B=31 `148.5033031716549` (and B=255/B=1024 and
+  serve logits use the unchanged old kernel).
+- default (new kernel): B=31 `148.5033031716549`, B=255 `708.2320104637785`,
+  B=1024 `2276.7647116676585` (delta 0 against the reference values).
+- serve logits (`What is 2+2?`, 993,280 B): sha256
+  `f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c`
+  (both off/on dynamic runs in `bench/final2_serve_logits.log`).
+
+Compiled `q4_qkv_batch_q4k_fast_row` with clang -O2 aarch64: 0 vector stack
+spills, 0 vector stack reloads, 12 `fmla v?.4s`, 0 `fma .2d`.
+
+3-run median chunk bench (same flags, default dyn on, `bench/final2_bench.json`):
+
+| Run | Avg big clock | Chunk ms | QKV section ms | QKV Q4_K kernel ms | Norm section ms |
+|---|---:|---:|---:|---:|---:|
+| r1 | 1,911.5 | 70,155.1 | 15,584.9 | 12,035.8 | 14,337.1 |
+| r2 | 1,811.5 | 72,788.8 | 16,019.1 | 12,291.2 | 15,163.5 |
+| r3 | 1,801.6 | 72,963.9 | 15,838.4 | 12,181.6 | 15,217.4 |
+| **Median** | **1,811.5** | **72,788.8** | **15,838.4** | **12,181.6** | **15,163.5** |
+
+Against the previous dynamic-prefill median (78,751.4 ms at 1,804.2 MHz):
+chunk **78,751.4 -> 72,788.8 ms (-5,962.6 ms, -7.6%)**; QKV section
+**20,847.2 -> 15,838.4 ms (-5,008.8 ms, -24.0%)**. At the same clock the
+Q4_K QKV kernel dropped from 16,936.0 ms (dyn r2, 1,814.1 MHz) to
+12,291.2 ms (final r2, 1,811.5 MHz), **-27.4%**. Combined with Step 42's
+spin fix (~0.46 s), this accounts for the chunk drop.
+
+Deployed final binary sha256
+`116a6441d0fd392adaf224e6b67fc4533b6b16e45396636575b61f8c0609526a`
+to `/data/local/tmp/qwen4_stack_16k_cache`; server restarted with fresh KV
+`kv_final_1229`, `/healthz` = `ok`.

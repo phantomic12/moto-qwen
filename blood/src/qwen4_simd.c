@@ -2745,23 +2745,9 @@ Q4_DOT4_TARGET static void q4_qkv_batch_q4k_fast_row(void *vc, uint64_t r) {
             A1V = vmulq_f32(fl1_, vdupq_n_f32(d_)); \
             AMV = vmulq_f32(fprod_, vdupq_n_f32(dmin_)); \
         } else { \
-            float64x2_t dv_ = vdupq_n_f64((double)d_); \
-            float64x2_t dmv_ = vdupq_n_f64((double)dmin_); \
-            float64x2_t r0lo_ = vfmaq_f64(vcvt_f64_f32(vget_low_f32(A0V)), \
-                                          vcvt_f64_f32(vget_low_f32(fl0_)), dv_); \
-            float64x2_t r0hi_ = vfmaq_f64(vcvt_f64_f32(vget_high_f32(A0V)), \
-                                          vcvt_f64_f32(vget_high_f32(fl0_)), dv_); \
-            float64x2_t r1lo_ = vfmaq_f64(vcvt_f64_f32(vget_low_f32(A1V)), \
-                                          vcvt_f64_f32(vget_low_f32(fl1_)), dv_); \
-            float64x2_t r1hi_ = vfmaq_f64(vcvt_f64_f32(vget_high_f32(A1V)), \
-                                          vcvt_f64_f32(vget_high_f32(fl1_)), dv_); \
-            float64x2_t rmlo_ = vfmaq_f64(vcvt_f64_f32(vget_low_f32(AMV)), \
-                                          vcvt_f64_f32(vget_low_f32(fprod_)), dmv_); \
-            float64x2_t rmhi_ = vfmaq_f64(vcvt_f64_f32(vget_high_f32(AMV)), \
-                                          vcvt_f64_f32(vget_high_f32(fprod_)), dmv_); \
-            A0V = vcombine_f32(vcvt_f32_f64(r0lo_), vcvt_f32_f64(r0hi_)); \
-            A1V = vcombine_f32(vcvt_f32_f64(r1lo_), vcvt_f32_f64(r1hi_)); \
-            AMV = vcombine_f32(vcvt_f32_f64(rmlo_), vcvt_f32_f64(rmhi_)); \
+            A0V = vfmaq_n_f32(A0V, fl0_, d_); \
+            A1V = vfmaq_n_f32(A1V, fl1_, d_); \
+            AMV = vfmaq_n_f32(AMV, fprod_, dmin_); \
         } \
     } while (0)
 
