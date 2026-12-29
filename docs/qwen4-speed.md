@@ -2555,3 +2555,142 @@ Gates stayed bit-identical on fa9: B=31 `148.5033031716549`, B=255
 `708.2320104637785`, B=1024 `2276.7647116676585`; serve logits sha256
 `f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c`
 matched for dyn off/on (`bench/fa9_serve_logits.log`).
+
+## Step 53: first-principles chunk floor, clock answer, norm scratch reuse and PLE page prefetch (2026-12-29)
+
+The floor model uses the actual B=1,024 chunk profile (`bench/pref_kernel_fa9_r2.log`,
+2,062.5 MHz average big clock) and measured peak kernel rates from existing phone
+runs. No rate is clock-scaled or guessed. `2.0 GHz` means the nearest measured
+2.04-2.11 GHz runs and `2.6 GHz` means the nearest measured 2.60-2.66 GHz runs;
+the measured average clock is shown with every rate.
+
+| Format | Peak GMAC/s at ~2.0 GHz (measured at) | Peak GMAC/s at ~2.6 GHz (measured at) |
+|---|---:|---:|
+| IQ1_S gate | 56.95 (2.11 GHz) | 57.17 (2.60 GHz) |
+| IQ1_M gate | 37.80 (2.11 GHz) | 38.71 (2.65 GHz) |
+| IQ2_XS down | 47.62 (2.06 GHz) | 48.11 (2.63 GHz) |
+| IQ2_XXS gate | 63.25 (2.06 GHz) | 60.95 (2.65 GHz) |
+| IQ2_XXS down | 57.61 (2.11 GHz) | 56.07 (2.60 GHz) |
+| Q4_K | 66.125 (2.06 GHz) | 66.999 (2.66 GHz) |
+| Q8_0 | 67.489 (2.06 GHz) | 68.948 (2.66 GHz) |
+| Q5_K | 63.302 (2.06 GHz) | 63.411 (2.66 GHz) |
+| BF16 | 12.966 (2.06 GHz) | 15.591 (2.66 GHz) |
+
+Sources: `pref_kernel_fa9_r2` (2.06 GHz Q4_K/Q5_K/Q8_0/BF16), `pref_kernel_s53a_r1`
+(2.66 GHz Q4_K/Q5_K/Q8_0/BF16), `pref_kernel_moe3_r1/r3` and `qkv_opt1_on`
+(2.06-2.11 GHz IQ types), `pref_kernel_prof_item2_fixed`, `qkv3_one` and
+`moe_guf4` (2.60-2.65 GHz IQ types). The integer kernels are essentially flat
+between these bands in the collected runs (run-to-run noise included); only BF16
+scales clearly (+20.3%, matching the clock rise). Attention scores/softmax use
+FP32 NEON, not a quant weight format; the floor uses the 4-thread FP32 arithmetic
+ceiling of 64.0 GMAC/s at 2.0 GHz and 83.2 GMAC/s at 2.6 GHz (4 cores x 2 FMA/cycle
+x 4 lanes).
+
+Read bandwidth: 2.5-2.8 GB/s standalone UFS, 1.3 GB/s in-engine. UFS bytes are the
+unique weights/rows touched once per chunk, not the per-128-token re-read traffic
+logged by `bytes_read`. PLE embedding and token embedding rows are random 72-byte
+and 1,152-byte rows; at 4 KiB page granularity their minimum UFS traffic is about
+64.0 MB + 4.2 MB rather than 1.2 MB + 1.2 MB, but even that rounded total stays
+below the compute floor.
+
+| Section (fa9_r2 current) | MACs (GMAC) | Formats | UFS MB | Read floor ms @2.8 / 2.5 / 1.3 GB/s | Compute floor s @2.0 / 2.6 GHz | Floor s @2.0 / 2.6 GHz | Current ms | Gap ms vs 2.0 floor |
+|---|---:|---|---:|---:|---:|---:|---:|---:|
+| QKV | 970.394 (Q4_K 773.094, Q8_0 4.027, Q5_K 193.274) | Q4_K/Q5_K/Q8_0 | 558.6 | 200 / 223 / 430 | 14.804 / 14.645 | 14.804 / 14.645 | 15,023.7 | +219.7 |
+| Attention scores + softmax | 107.42 G-ops (recurrent 48.318 FMA + 16.106 decay mul, full score+value 42.992) | FP32 NEON | 11.1 | 4 / 4 / 9 | 1.679 / 1.292 | 1.679 / 1.292 | 4,779.1 | +3,100.1 |
+| Attention output | 343.597 (Q4_K 257.698, Q5_K 85.899) | Q4_K/Q5_K | 199.2 | 71 / 80 / 153 | 5.254 / 5.201 | 5.254 / 5.201 | 5,784.2 | +530.2 |
+| Shared FFN | 128.849 (Q5_K gate+up 85.899, down 42.950) | Q5_K | 86.5 | 31 / 35 / 67 | 2.035 / 2.032 | 2.035 / 2.032 | 2,727.0 | +692.0 |
+| Routed MoE | 1,030.792 (IQ1_S 412.3, IQ1_M 137.4, IQ2_XXS gate 137.4/down 274.9, IQ2_XS 68.7) | IQ1_S/IQ1_M/IQ2_XS/IQ2_XXS | 5,856.1 | 2,091 / 2,342 / 4,505 | 19.261 / 19.346 | 19.261 / 19.346 | 20,567.9 | +1,306.9 |
+| Norm elementwise | 367.757 (Q8_0 174.483, Q4_K 171.799, BF16 21.475) | Q8_0/Q4_K/BF16 | 323 (391 page-rounded) | 115 / 128 / 247 (301) | 6.840 / 6.472 | 6.840 / 6.472 | 11,317.8 | +4,477.8 |
+| lm_head | 0.509 (last token only, 248,320x2,048) | Q4_K | 286.1 | 102 / 114 / 220 | 0.008 / 0.008 | 0.102 / 0.114 | 92.6 | -9.4 (page cache) |
+
+Row floor sum (including norm): **49.975 s at 2.0 GHz**, **49.102 s at 2.6 GHz**.
+The current fa9 median 61.6 s (61,599.9 ms) is **11.6 s above the 2.0 GHz floor**
+(23.2% above the floor; 18.9% of the measured time). Adding the router quant/top-8
+work floor (~0.32 s for 21.48 GMAC Q8_0) and KV write (~0.03 s) gives a full-chunk
+floor near 50.3 s. The single largest absolute gap is **norm_elementwise
+(+4.48 s at 2.0 GHz)**, followed by attention scores (+3.10 s) and routed MoE
+(+1.31 s). The lm_head run is faster than its cold-UFS floor because its 286 MB
+weight is resident in page cache. The six requested weight sections alone sum to
+43.135 s at 2.0 GHz; norm_elementwise is the extra section added to the table
+because the profiler reports it separately.
+
+### Norm helper times and row walks per layer
+
+`norm_elementwise` is `hc_mix` + `hc_combine` + PLE (layer 1 only) + full-attention
+prep + token embed. Helper times below are `q4_chunk_norm`/`q4_chunk_detail` from
+fa9_r2 (2.06 GHz) and the final s53b_r1 run (2.65 GHz).
+
+| Helper | Calls per layer | Rows per layer | Row walks per row | fa9 ms | s53b ms |
+|---|---:|---:|---|---:|---:|
+| HC norm (`q4_prefill_hc_norm`) | 2 (attn, FFN) | 2,048 | 2 passes over 4x2,048 = 8,192 floats: double sum-squares, then scale*norm weight | 588.7 | 285.9 |
+| HC gate (`q4_prefill_hc_gate`) | 2 | 2,048 | 1 pass over 4 stages (reads hcnorm 8,192 + gate 8,192, writes mixed 2,048) | 424.5 | 323.3 |
+| HC combine (`q4_prefill_hc_combine`) | 2 | 2,048 | 1 pass (mixed 2,048 loaded once; 4x2,048 hc read+write) | 204.9 | 204.3 |
+| HC lo/silu (`q4_prefill_hc_lo`) | 2 | 2,048 | 1 pass over 260 floats (256 expf silu + 4 inject) | 30.9 | 32.3 |
+| HC low-rank projection (inside hc_mix) | 4 GEMMs (2 per mix) | 1,024 token rows/GEMM | down 260x8,192 Q8_0 + up 8,192x256 Q4_K; input/hidden rows walked per output tile, accumulators in registers | 6,029.3 | 5,272.5 |
+| PLE post (`q4_prefill_ple_post`) | 0.025 (1 per chunk, layer 1) | 1,024 chunk rows (128-row chunks) | row1: 6 passes over 8,192 (2 RMS sums, dot, gbuf write, gbuf RMS, final write); row2: 1 pass over 8,192 | 49.9 | 40.2 |
+| PLE embedding (`q4_prefill_ple_emb`) | 0.025 (1 per chunk, layer 1) | 1,024 | 16 random 72-byte IQ4_NL row decodes per token (4 blocks each; 16,384 rows/chunk) | 1,189.3 | 164.0 |
+| Full-attention prep (in Blood) | 10 of 40 layers (every 4th) | 1,024 tokens x 18 rows (16 Q + 2 K), each 256 wide | 2 walks/row (RMS sum, scale*weight) + RoPE + gate copy | 413.0 | 334.3 |
+| Token embed | 0.025 (1 per chunk) | 1,024 | 1 IQ4_NL row dequant (2,048 values) + 4x2,048 HC copies | 189.0 | 179.7 |
+| HC/PLE pool spin | - | - | barrier spin in the same helpers | 4.2 / 5.4 | 2.5 / 1.4 |
+| **norm_elementwise total** | - | - | `hc_mix 5,916.0 + combine 204.4 + PLE 1,594.4 + full prep 334.3 + embed 179.7` in s53b_r1 | **11,317.8** | **8,228.8** |
+
+`hc_norm`, `hc_gate`, `hc_combine` and `hc_lo` already used one output pass
+from Step 49; the remaining two-pass HC norm cannot be fused with HC gate because
+the low-rank GEMM between them consumes the normalized row, HC gate cannot be fused
+with HC combine because attention/FFN sits between them, and the RMS sum must
+complete before scaling to keep the exact accumulation order. No accumulation order
+was changed.
+
+### Changes
+
+Two code changes were made, each committed separately, both bit-identical:
+
+1. `ea397fc`: allocate the HC scratch buffers (`hcnorm`, `lo`, `lo_batch`, `gate`,
+   `mixed`, `inject`) once per chunk and reuse them instead of zeroing 64+ MiB on
+   every `prefill_hc_mix` call; remove the dead `norm_batch` allocation/argument.
+   Every buffer element is fully overwritten before use. The per-call fresh-buffer
+   page faults were inside the helper/GEMM timers; s53a_r1 (scratch reuse, 2.6557
+   GHz) cut `hc_norm_ms` to 259.3 and total to 58,056.5 ms.
+2. `d64ae48`: issue `madvise(MADV_WILLNEED)` for all 16 PLE embedding pages of a
+   token before decoding them, overlapping the random UFS reads instead of paying
+   16 serial page faults. PLE embedding fell from 1,189.3 ms (fa9) / 1,185.9 ms
+   (s53a) to 164.0 ms (s53b_r1), 10.2 ms (s53b_r2, page-cache hit) and 170.1 ms
+   (s53b_r3). Values and decode order are unchanged.
+
+Final s53b 3-run cooled chunk bench (`bench/pref_kernel_s53b_r1..3`):
+
+| Run | Avg big clock MHz | Total ms | Norm ms | Routed MoE ms | Start/peak/avg C |
+|---|---:|---:|---:|---:|---:|
+| r1 | 2,648.6 | 57,712.5 | 8,228.8 | 20,005.0 | 40.8 / 89.6 / 85.9 |
+| r2 | 2,405.8 | 58,223.0 | 7,961.6 | 20,432.2 | 41.2 / 90.4 / 86.6 |
+| r3 | 2,373.5 | 58,532.8 | 8,261.0 | 20,420.8 | 42.0 / 91.2 / 86.4 |
+| **Median** | 2,405.8 | **58,223.0** | **8,228.8** | **20,420.8** | - |
+
+At matched clock, the instrumentation baseline `fa_base` (2,644.6 MHz) had total
+61,088.2 ms and norm 11,266.7 ms versus s53b_r1 (2,648.6 MHz) 57,712.5 ms and
+8,228.8 ms: norm **-3,037.9 ms (-27.0%)**, total **-3,375.7 ms (-5.5%)**;
+that baseline predates Steps 48-52 as well as this step. Isolating Step 53 against
+s53a_r1 (scratch reuse only) gives norm 9,080.5 -> 8,228.8 ms (-851.7 ms, mostly
+PLE prefetch).
+
+Gates on s53b: B=31 `148.5033031716549`, B=255 `708.2320104637785`, B=1024
+`2276.7647116676585`; serve logits sha256
+`f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c` matched for
+dyn off and on (`bench/s53b_serve_logits.log`). Final binary sha256
+`d2abc7eade5ccf913aa665a03ca4f6e34d1980ac1b848f07ba62452b7a75573f` deployed to
+`/data/local/tmp/qwen4_stack_16k_cache`; server restarted with fresh KV
+`kv_final_s53`, pid 31495.
+
+### Clock answer
+
+Prefill is power/thermal limited through the vendor thermal engine, not held at
+2.04-2.08 GHz by a governor or pinning choice. Every core governor is `walt` with
+stock max 2.8032 GHz on CPU3-6 and 3.1872 GHz on CPU7 (`scaling_min_freq` 614.4 /
+864.0 MHz), and `Q4_PIN_CPUS` is unset, so the row pool is free to use the fast
+cores. In the fa9 chunk runs the phone started at 42.0-42.8 C, rose to 90.0-92.0 C
+peak (82.0-82.7 C average), and averaged 2,039-2,078 MHz; the same binary and
+flags can run at 2.65 GHz when the phone starts cool (s53b r1: 40.8 C start,
+2,648.6 MHz). Step 39 already observed the vendor thermal engine lowering
+`scaling_max_freq` to 2.1888 GHz (CPU3-6) and 2.0928 GHz (CPU7) during sustained
+load and restoring 2.8032/3.1872 GHz after cooldown. The measured 2.04-2.08 GHz
+band is the thermal-capped cluster frequency, not a governor setting.
