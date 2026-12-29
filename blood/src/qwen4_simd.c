@@ -2556,6 +2556,12 @@ Q4_DOT4_TARGET static void q4_qkv_batch_row(void *vc, uint64_t r) {
     else q4_qkv_batch_q8_0_row(vc, r);
 }
 
+#if defined(Q4_USE_NEON)
+Q4_DOT4_TARGET static void q4_qkv_batch_q4k_fast_row(void *vc, uint64_t r);
+Q4_DOT4_TARGET static void q4_qkv_batch_q4k_fast_row_old(void *vc, uint64_t r);
+static int q4_qkv_repack_enabled(void);
+#endif
+
 Q4_DOT4_TARGET void q4_matvec_batch_q4k_q8(const uint8_t *w, size_t wlen, uint64_t abs_off,
                          uint64_t rows, uint64_t cols, const int8_t *q8_all,
                          const float *qd_all, const int16_t *bs_all, uint64_t nt, float *y) {
@@ -2565,6 +2571,15 @@ Q4_DOT4_TARGET void q4_matvec_batch_q4k_q8(const uint8_t *w, size_t wlen, uint64
     c.op = Q4_OP_Q4K; c.w = w; c.abs_off = abs_off; c.rows = rows; c.cols = cols;
     c.rb = (cols / 256u) * 144u; c.nt = nt; c.q8_all = q8_all; c.qd_all = qd_all;
     c.bs_all = bs_all; c.y = y;
+#if defined(Q4_USE_NEON)
+    if ((cols & 255u) == 0u && cols >= 256u && cols <= 8192u) {
+        if (q4_qkv_repack_enabled())
+            q4_parallel_rows_batch(q4_qkv_batch_q4k_fast_row, &c, rows, 8u);
+        else
+            q4_parallel_rows_batch(q4_qkv_batch_q4k_fast_row_old, &c, rows, 8u);
+        return;
+    }
+#endif
     q4_parallel_rows_batch(q4_qkv_batch_row, &c, rows, 8u);
 }
 
@@ -2597,6 +2612,15 @@ Q4_DOT4_TARGET static inline float32x4_t q4_fma_f32x4(float32x4_t a, float32x4_t
     float64x2_t rlo = vfmaq_f64(clo, alo, blo);
     float64x2_t rhi = vfmaq_f64(chi, ahi, bhi);
     return vcombine_f32(vcvt_f32_f64(rlo), vcvt_f32_f64(rhi));
+}
+
+static int q4_qkv_repack_enabled(void) {
+    static int mode = -1;
+    if (mode < 0) {
+        const char *e = getenv("Q4_PREFILL_QKV_REPACK");
+        mode = (e && e[0] == '0') ? 0 : 1;
+    }
+    return mode;
 }
 
 __attribute__((noinline))
@@ -2866,13 +2890,8 @@ Q4_DOT4_TARGET void q4_matvec_batch_q4k_q8_qkv_fast(const uint8_t *w, size_t wle
     c.op = Q4_OP_Q4K; c.w = w; c.abs_off = abs_off; c.rows = rows; c.cols = cols;
     c.rb = (cols / 256u) * 144u; c.nt = nt; c.q8_all = q8_all; c.qd_all = qd_all;
     c.bs_all = bs_all; c.y = y;
-    static int repack_mode = -1;
-    if (repack_mode < 0) {
-        const char *e = getenv("Q4_PREFILL_QKV_REPACK");
-        repack_mode = (e && e[0] == '0') ? 0 : 1;
-    }
     if ((cols & 255u) == 0u && cols >= 256u && cols <= 8192u) {
-        if (repack_mode)
+        if (q4_qkv_repack_enabled())
             q4_parallel_rows_batch(q4_qkv_batch_q4k_fast_row, &c, rows, 8u);
         else
             q4_parallel_rows_batch(q4_qkv_batch_q4k_fast_row_old, &c, rows, 8u);

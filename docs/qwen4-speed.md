@@ -2314,3 +2314,18 @@ Deployed final binary sha256
 `116a6441d0fd392adaf224e6b67fc4533b6b16e45396636575b61f8c0609526a`
 to `/data/local/tmp/qwen4_stack_16k_cache`; server restarted with fresh KV
 `kv_final_1229`, `/healthz` = `ok`.
+
+## Step 45: route attention output Q4_K through decoded-row tile kernel
+
+The Q4_K attention output projection (2048x4096, 30 layers) still used the
+generic `q4_qkv_batch_q4k_row`: scalar nibble/scale decode per block, scalar
+per-lane `q4_fma_f32` double emulation for 8 lanes, and 128-token loops.
+`q4_matvec_batch_q4k_q8` now routes cols%256==0 and cols<=8192 through the
+decoded-row 3-token tile kernel from Step 43/44 (`Q4_PREFILL_QKV_REPACK=0`
+restores the old row kernel). Math order is unchanged; B=31 stayed bit-exact
+(`148.5033031716549`).
+
+3-run median chunk bench (`bench/item1_bench.json`): chunk **70,964.6 ms** at
+1,817.7 MHz (runs 68,659.3 / 71,019.9 / 70,964.6), down from 72,788.8 ms
+(-2.5%). Attention output section **~7.8 -> 6,049.9 ms**; the Q4_K attn kernel
+median **~6.39 -> 4,298.6 ms** at the same clock, 77 -> 120 GFLOP/s.
