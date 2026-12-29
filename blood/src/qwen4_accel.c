@@ -1733,6 +1733,11 @@ typedef struct {
     double quant_t0, quant_t1, join_t, dequant_t1;
     double totals_npu_ms, totals_cpu_ms, totals_overlap_ms, totals_wait_ms;
     double totals_quant_ms, totals_dequant_ms, totals_wall_ms;
+    int hc_quant_active;
+    int hc_prefilled;
+    uint64_t hc_quant_B;
+    double hc_quant_t0, hc_quant_t1;
+    uint64_t hc_quant_row_ns;
     uint64_t calls;
     int exit_installed;
 } QkvNpuState;
@@ -1883,6 +1888,53 @@ static int qkv_npu_init(void) {
             (unsigned long long)g_qkv.layer);
     return 0;
 }
+int q4_qkv_npu_hc_prepare(uint64_t il, uint64_t B, uint64_t cols) {
+    if (!g_qkv.enabled) {
+        const char *e = getenv("Q4_QKV_NPU");
+        g_qkv.enabled = (e && strcmp(e, "1") == 0);
+        const char *ls = getenv("Q4_QKV_NPU_LAYER");
+        g_qkv.layer = (ls && *ls) ? strtoull(ls, NULL, 10) : 0u;
+        const char *vp = getenv("Q4_QKV_NPU_VERBOSE");
+        g_qkv.verbose = !vp || strcmp(vp, "0") != 0;
+    }
+    if (!g_qkv.enabled || il != g_qkv.layer || B == 0u || B > 1024u || cols != 2048u) return 0;
+    if (g_qkv.state == 0) {
+        if (qkv_npu_init() != 0) g_qkv.state = -1;
+    }
+    if (g_qkv.state != 1 || B > g_qkv.bctx) return 0;
+    uint16_t *iq = (uint16_t *)g_qkv.in_buf;
+    if (iq && B < g_qkv.bctx) memset(iq + B * cols, 0, (size_t)(g_qkv.bctx - B) * cols * 2u);
+    g_qkv.hc_quant_active = 1;
+    g_qkv.hc_prefilled = 0;
+    g_qkv.hc_quant_B = B;
+    g_qkv.hc_quant_t0 = accel_now_ns();
+    g_qkv.hc_quant_row_ns = 0;
+    return 1;
+}
+void q4_qkv_npu_hc_quant_row(uint64_t t, const float *row) {
+    if (!g_qkv.hc_quant_active || !row || !g_qkv.in_buf) return;
+    if (t >= g_qkv.hc_quant_B) return;
+    double t0 = accel_now_ns();
+    uint16_t *qo = (uint16_t *)g_qkv.in_buf + t * 2048u;
+    for (uint64_t i = 0; i < 2048u; ++i) {
+        double q = (double)row[i] / (double)g_qkv.in_scale - (double)g_qkv.in_off;
+        long r = lround(q);
+        if (r < 0) r = 0;
+        if (r > 65535) r = 65535;
+        qo[i] = (uint16_t)r;
+    }
+    uint64_t dt = (uint64_t)(accel_now_ns() - t0);
+    __atomic_fetch_add(&g_qkv.hc_quant_row_ns, dt, __ATOMIC_RELAXED);
+}
+void q4_qkv_npu_hc_done(void) {
+    if (!g_qkv.hc_quant_active) return;
+    g_qkv.hc_quant_active = 0;
+    g_qkv.hc_prefilled = 1;
+    g_qkv.hc_quant_t1 = accel_now_ns();
+}
+const uint16_t *q4_qkv_npu_out_i16_data(void) { return (const uint16_t *)g_qkv.out_buf; }
+float q4_qkv_npu_out_i16_scale(void) { return g_qkv.out_scale; }
+int32_t q4_qkv_npu_out_i16_off(void) { return g_qkv.out_off; }
 static void *qkv_npu_worker(void *arg) {
     (void)arg;
     qnn_graph_execute_fn graph_execute = (qnn_graph_execute_fn)g_qkv.graph_execute;
@@ -1917,19 +1969,22 @@ int q4_qkv_npu_start(uint64_t il, const float *x, size_t xlen, uint64_t B, uint6
     if (g_qkv.state != 1) return 0;
     if (B > g_qkv.bctx) return 0;
     g_qkv.quant_t0 = accel_now_ns();
-    uint16_t *iq = (uint16_t *)g_qkv.in_buf;
-    if (B < g_qkv.bctx) memset(iq, 0, g_qkv.in_bytes);
-    for (uint64_t t = 0; t < B; ++t) {
-        const float *xt = x + t * cols;
-        uint16_t *qo = iq + t * cols;
-        for (uint64_t i = 0; i < cols; ++i) {
-            double q = (double)xt[i] / (double)g_qkv.in_scale - (double)g_qkv.in_off;
-            long r = lround(q);
-            if (r < 0) r = 0;
-            if (r > 65535) r = 65535;
-            qo[i] = (uint16_t)r;
+    if (!(g_qkv.hc_prefilled && g_qkv.hc_quant_B == B)) {
+        uint16_t *iq = (uint16_t *)g_qkv.in_buf;
+        if (B < g_qkv.bctx) memset(iq, 0, g_qkv.in_bytes);
+        for (uint64_t t = 0; t < B; ++t) {
+            const float *xt = x + t * cols;
+            uint16_t *qo = iq + t * cols;
+            for (uint64_t i = 0; i < cols; ++i) {
+                double q = (double)xt[i] / (double)g_qkv.in_scale - (double)g_qkv.in_off;
+                long r = lround(q);
+                if (r < 0) r = 0;
+                if (r > 65535) r = 65535;
+                qo[i] = (uint16_t)r;
+            }
         }
     }
+    g_qkv.hc_prefilled = 0;
     g_qkv.launched = 0;
     g_qkv.rc = 1;
     g_qkv.quant_t1 = accel_now_ns();
@@ -1952,15 +2007,9 @@ int q4_qkv_npu_wait(uint64_t il, float *y, size_t ylen, uint64_t B, uint64_t row
         fprintf(stderr, "qkv_npu: graphExecute failed il=%llu rc; CPU fallback\n", (unsigned long long)il);
         return 0;
     }
-    if (!y || rows != 12288u || B > g_qkv.bctx) return 0;
-    const uint16_t *oq = (const uint16_t *)g_qkv.out_buf;
-    for (uint64_t t = 0; t < B; ++t) {
-        const uint16_t *oi = oq + t * rows;
-        float *yo = y + t * rows;
-        for (uint64_t i = 0; i < rows; ++i)
-            yo[i] = ((float)oi[i] + (float)g_qkv.out_off) * g_qkv.out_scale;
-    }
-    g_qkv.dequant_t1 = accel_now_ns();
+    (void)y;
+    if (rows != 12288u || B > g_qkv.bctx) return 0;
+    g_qkv.dequant_t1 = g_qkv.join_t;
     double npu_ns = g_qkv.npu_t1 - g_qkv.npu_t0;
     double cpu_ns = (double)cpu1 - (double)cpu0;
     double o0 = (double)cpu0 > g_qkv.npu_t0 ? (double)cpu0 : g_qkv.npu_t0;
@@ -1979,10 +2028,12 @@ int q4_qkv_npu_wait(uint64_t il, float *y, size_t ylen, uint64_t B, uint64_t row
     g_qkv.totals_dequant_ms += dequant_ns / 1e6;
     g_qkv.totals_wall_ms += wall_ns / 1e6;
     if (g_qkv.verbose) {
-        fprintf(stderr, "qkv_npu: il=%llu B=%llu npu_ms=%.3f cpu_work_ms=%.3f overlap_ms=%.3f block_ms=%.3f critical_without_overlap_ms=%.3f quant_ms=%.3f dequant_ms=%.3f wall_ms=%.3f\n",
+        double hc_gate_ms = g_qkv.hc_quant_t1 > g_qkv.hc_quant_t0 ? (g_qkv.hc_quant_t1 - g_qkv.hc_quant_t0) / 1e6 : 0.0;
+        fprintf(stderr, "qkv_npu: il=%llu B=%llu npu_ms=%.3f cpu_work_ms=%.3f overlap_ms=%.3f block_ms=%.3f critical_without_overlap_ms=%.3f quant_ms=%.3f dequant_ms=%.3f wall_ms=%.3f hc_gate_wall_ms=%.3f hc_quant_work_ms=%.3f\n",
                 (unsigned long long)il, (unsigned long long)B, npu_ns / 1e6, cpu_ns / 1e6,
                 overlap_ns / 1e6, wait_ns / 1e6, (npu_ns + cpu_ns - overlap_ns) / 1e6,
-                quant_ns / 1e6, dequant_ns / 1e6, wall_ns / 1e6);
+                quant_ns / 1e6, dequant_ns / 1e6, wall_ns / 1e6,
+                hc_gate_ms, g_qkv.hc_quant_row_ns / 1e6);
     }
     return 1;
 }

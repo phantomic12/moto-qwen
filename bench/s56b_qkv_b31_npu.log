@@ -1,0 +1,5 @@
+qkv_npu: ready bin=/data/local/tmp/npu-dense/ctx/qkv_layer0_b1024_a16.htp.bin graph=qkv_l0_b1024_a16 bctx=1024 in=2097152 out=12582912 in_scale=0.000813949096 in_off=-20514 out_scale=0.00373962196 out_off=-29445 layer=0
+qkv_npu: il=0 B=31 npu_ms=103.266 cpu_work_ms=4.791 overlap_ms=4.544 block_ms=104.549 critical_without_overlap_ms=103.514 quant_ms=0.000 dequant_ms=0.000 wall_ms=104.549 hc_gate_wall_ms=4.715 hc_quant_work_ms=2.470
+ppl_result: count=31 sum_nll=146.70799634103457 nll_per_token=4.732516011001115 ppl=113.58097412893402
+ppl_done count=31
+qkv_npu_report: calls=1 total_npu_ms=103.266 total_cpu_ms=4.791 total_overlap_ms=4.544 total_wait_ms=104.549 total_quant_ms=0.000 total_dequant_ms=0.000 total_wall_ms=104.549

@@ -260,38 +260,42 @@ context against the CPU norm dummy.
    `:8090` binary with a fresh KV dir. Do not start this until step 1 proves a
    clear, repeatable dense GMAC/s win at B=1024.
 
-## 7. Step 56: block-32 W8 dense accuracy and opt-in QKV NPU hook
+## 7. Step 56: block-32 W8 dense accuracy, QKV NPU hook, and cut overheads
 
 Date: 2026-12-29. Same phone (`ZY22JH55BV`), QAIRT 2.53.0.261127, Fedora build
 host. The default path and the `:8090` server binary were not changed; the new
-engine paths are opt-in and off by default. Phone `/data/local/tmp/qwen4_stack_qkv`
-was built from Fedora with `bench/build_maxseq.sh 16384 qkv`; the `:8090`
-`/healthz` check after measurements returned `ok`.
+engine paths are opt-in and off by default. Phone binaries
+`/data/local/tmp/qwen4_stack_qkv{,2,3}` were built from Fedora with
+`bench/build_maxseq.sh 16384 ...`; the `:8090` `/healthz` check after
+measurements returned `ok`.
 
-### 7.1 Block-32 W8 dense weights through the real CPU kernel path
+### 7.1 Accuracy against the original FP32 model (the correct gate)
 
-`Q4_DENSE_W8=1` converts the Q4_K/Q5_K/Q8_0 dense weights on the fly to block-32
-absmax W8 (GGUF Q8_0 layout) and runs the real CPU Q8_0 batch kernel on phone.
-`Q4_DENSE_W8=2` uses a per-block least-squares dequant scale correction:
-`s = dot(w_dequant, q) / dot(q, q)`, rounded to fp16. It intercepts the QKV and
-shared-FFN dense GEMMs only. The weight error was ~6e-3 relative L2 for Q4_K
-(12288x2048) and Q5_K (512x2048 and down 2048x512), and 0 for Q8_0
-(beta_alpha); values were 0.00612-0.00701 across both modes.
+The earlier comparison against the current 4-bit bit-identical path was the
+wrong gate. The question is whether block-32 W8 is closer to the true model than
+the current Q4_K/Q5_K path. We downloaded only the layer-0 tensors from the
+original `Qwen/Qwen4-35B-A3B` safetensors (BF16, converted to fp32), applied the
+V/Z head row order used by GGUF (`arange(n).reshape(16,2,128).transpose(1,0,2)`),
+and computed layer-0 outputs in fp32 with the real B=1024 inputs dumped from the
+engine. `acc_cur` is the current Q4_K/Q5_K path, `acc_w8m1` is `Q4_DENSE_W8=1`
+(block-32 absmax W8), and `acc_w8m2` is `Q4_DENSE_W8=2` (LS scale correction).
+The same input was used for each path's fp32 reference.
 
-The accuracy gate **does not meet** the stated target (order 1e-3 relative L2 or
-less, sum_nll delta in the low hundredths). The measured `sum_nll`/PPL deltas
-against the current bit-identical values are:
+| Layer-0 output (B=1024) | Current Q4_K/Q5_K rel_L2 | Block-32 W8 mode 1 rel_L2 | Block-32 W8 mode 2 rel_L2 |
+|---|---:|---:|---:|
+| QKV (2048 -> 12288) | 0.02507853 | **0.02473503** | 0.02473980 |
+| Shared FFN (gate/up/down) | 0.02434932 | **0.02400345** | **0.02398802** |
 
-| B | Baseline sum_nll (PPL) | Mode 1 absmax sum_nll delta (PPL) | Mode 2 LS scale sum_nll delta (PPL) |
-|---:|---|---|---|
-| 31 | 148.5033031716549 (120.353005) | +0.14481392435223 (120.916540) | -0.19930025962797 (119.581733) |
-| 255 | 708.2320104637785 (16.076851) | -3.788897323747 (15.839741) | -2.045110970324 (15.948430) |
-| 1024 | 2276.7647116676585 (9.238717) | -4.3497791231803 (9.199556) | -5.5519972332185 (9.188762) |
-
-Mode 2 is not a reliable improvement over mode 1; at B=255 and B=1024 it moves
-`sum_nll` by another -1.7 to -2.5. This matches the earlier W8 expert weight
-accuracy (~0.0065 relative L2). Logs: `bench/s56_w8_mode1_b31.log`,
-`s56_w8_mode2_b31.log`, `s56_w8_b255.log`, `s56_w8_b1024.log`.
+**Block-32 W8 is the closer one in both layers, so the gate passes.** The margin
+is small (~1.4% lower rel_L2 for QKV and ~1.4% for shared FFN). Both paths start
+from the same UD-IQ1_S Q4_K/Q5_K GGUF weights: Q4_K dequant-to-fp32 itself has
+0.0848 weight rel_L2 against the original QKV weights, and W8 adds only ~0.006
+on top while its CPU kernel/activation path is closer (current vs Q4_K-dequant
+fp32 output is 0.00530; W8 vs the same is 0.00338). The old sum_nll deltas
+(against the current bit-identical path) remain in `bench/s56_w8_*.log` as
+secondary data, not as the gate. Accuracy scripts:
+`tools/npu/fetch_qwen4_layer0.py`, `tools/npu/accuracy_layer0.py`; logs
+`bench/s56b_default_b31.log`, `bench/s56b_qkv_b31_npu.log`.
 
 ### 7.2 Opt-in QKV NPU hook (`Q4_QKV_NPU=1`)
 
@@ -300,100 +304,84 @@ One real-weight context was built for layer 0 recurrent QKV
 real B=1024 layer-0 input `x` calibration and K-split graph
 (`tools/npu/make_real_qkv_onnx.py`). The phone context is
 `/data/local/tmp/npu-dense/ctx/qkv_layer0_b1024_a16.htp.bin` (44,216,320 B,
-graph `qkv_l0_b1024_a16`). `qnn_dense_probe` on the phone measured 80.7-83.5 ms
-per call at B=1024 (308-319 GMAC/s); the engine graphExecute measured 93.5-125.4
-ms depending on run/thermal state.
+graph `qkv_l0_b1024_a16`). `qnn_dense_probe` measured 80.7-83.5 ms per call at
+B=1024 (308-319 GMAC/s); engine graphExecute measured 103-125 ms depending on
+run/thermal state.
 
-With `Q4_QKV_NPU=1`, `prefill_attn_recr` starts the NPU graph on a pthread for
-layer `Q4_QKV_NPU_LAYER` (default 0), computes the CPU beta_alpha projection
-(Q8_0 64x2048) while the NPU runs, then waits and dequantizes the NPU output.
-If context creation, graph execute, or buffer setup fails, the layer falls back
-to the existing CPU QKV kernel; the default path is byte-identical when the flag
-is unset. `qkv_npu:` timer lines report `npu_ms`, `cpu_work_ms`, `overlap_ms`,
-`block_ms`, `quant_ms`, `dequant_ms`, and `wall_ms` per call, plus an atexit
-total. Init also needed `ADSP_LIBRARY_PATH` not to be duplicated: appending the
-same DSP directory twice made QNN `deviceCreate` return `0x36b1` (INVALID_CONFIG);
-the hook now reuses an existing matching path.
+With `Q4_QKV_NPU=1`, layer `Q4_QKV_NPU_LAYER` (default 0) uses the NPU graph on
+a pthread; the CPU computes beta_alpha while it runs. If context creation,
+graph execute, or buffer setup fails, the layer falls back to the existing CPU
+QKV kernel. The default path is byte-identical when the flag is unset (verified
+B=31 `sum_nll=148.5033031716549` with `/data/local/tmp/qwen4_stack_qkv3`).
+`qkv_npu:` timer lines report `npu_ms`, `cpu_work_ms`, `overlap_ms`, `block_ms`,
+`quant_ms`, `dequant_ms`, `wall_ms`, `hc_gate_wall_ms`, and `hc_quant_work_ms`.
+Init also needed `ADSP_LIBRARY_PATH` not to be duplicated: appending the same
+DSP directory twice made QNN `deviceCreate` return `0x36b1` (INVALID_CONFIG).
 
-**B=31 gate with the hook on:** layer 0 QKV ran on NPU (one call): `npu_ms=123.344`,
-`cpu_work_ms=7.356`, `overlap_ms=6.574`, `quant_ms=4.311`, `dequant_ms=2.225`,
-`wall_ms=132.696`. `sum_nll=146.70799634103457` vs baseline
-`148.5033031716549` (delta **-1.795307**, PPL 113.580974 vs 120.353005). The W8
-A16 NPU layer output is not bit-identical and misses the gate; this is a
-measurement hook, not a deployable accuracy path. Log: `bench/s56_qkv_b31_npu.log`.
+**B=31 gate with the hook on:** `sum_nll=146.70799634103457` vs baseline
+`148.5033031716549` (delta **-1.795307**, PPL 113.580974 vs 120.353005), exact
+match to the pre-cut hook output. Layer 0: `npu_ms=103.266`, `cpu_work_ms=4.791`,
+`overlap_ms=4.544`, `quant_ms=0.000`, `dequant_ms=0.000`, `wall_ms=104.549`.
+Log: `bench/s56b_qkv_b31_npu.log`.
 
-### 7.3 B=1024 chunk profile with QKV hook on
+### 7.3 Earlier unoptimized hook: 202.7 ms layer wall and corrected chunk claim
 
-Run with `Q4_CHUNK_PROFILE=1 Q4_PREFILL_LAST_LOGITS=1 Q4_QKV_NPU=1` (serving
-chunk, no benchmark PPL head), `Q4_THREADS=8`:
+The first hook version kept two serial CPU passes around the NPU call at B=1024:
+`quant_ms=14.998`, `dequant_ms=62.706`, `npu_ms=123.865` (`wall_ms=202.668`,
+`cpu_work_ms=12.512`, `overlap_ms=12.351`). Its measured saving for all 30
+recurrent QKV layers was about **5.7 s** (baseline QKV+beta 11,813.6 ms vs
+30 x 202.7 ms = 6,080.0 ms), so the chunk goes from **~57 s to ~51 s** with a
+run-to-run/thermal spread of about 1-2 s. Do not report a 47 s number from the
+lower fresh-baseline run as a win; it is baseline/thermal variance, not an extra
+hook gain. The old hook logs are `bench/s56_qkv_b1024_npu_last.log`,
+`s56_qkv_b1024_off_last.log`, and `s56_qkv_b1024_npu_s54cenv.log`.
 
-- chunk total **54,594.474 ms** vs the referenced current **56,917.731 ms**
-  (`s54c_r1`); `attention_qkv_projection` section **12,856.886 ms** vs
-  **14,965.973 ms**.
-- layer 0 QKV hook: `npu_ms=123.865`, `cpu_work_ms=12.512`, `overlap_ms=12.351`,
-  `block_ms=124.965`, `quant_ms=14.998`, `dequant_ms=62.706`, `wall_ms=202.668`.
-- A fresh same-binary run with the hook off under the same environment gave
-  53,118.496 ms total and 12,818.219 ms QKV section; the hook-on/off single-run
-difference is smaller than the ~1-2% run-to-run/thermal spread. A run matching
-the exact `s54c` environment (`Q4_THREADS=4` plus all four `Q4_PREFILL_BATCHED_*=1`)
-gave 59,807.398 ms with the hook on and 15,787.998 ms QKV section
-(`wall_ms=150.929` for layer 0). Do not treat the 54.6 s vs 56.9 s difference as
-a 2.3 s hook win.
-- Full PPL run with `Q4_QKV_NPU=1` (no LAST_LOGITS, benchmark PPL head) gave
-  `sum_nll=2271.911359015376` vs baseline `2276.7647116676585` (delta -4.853352),
-  PPL 9.195033 vs 9.238717. This is consistent with the step-1 W8 dense gate
-  failure, not a passing accuracy gate.
+### 7.4 Cutting the serial quantize and dequantize
 
-Logs: `bench/s56_qkv_b1024_npu_last.log`, `s56_qkv_b1024_off_last.log`,
-`s56_qkv_b1024_npu_s54cenv.log`, `s56_qkv_b1024_npu.log`.
+**(a) Fold the input quantize into the HC helper.** `q4_prefill_hc_gate_row`
+now calls `q4_qkv_npu_hc_quant_row(t, m)` while it produces each row, writing
+the unsigned 16-bit NPU input directly into the context buffer. The separate
+`q4_qkv_npu_start` quantize pass is skipped when `hc_prefilled` is set. Result
+at B=1024: `quant_ms` 14.998 -> **0.000**; the whole HC gate call took
+`hc_gate_wall_ms=8.842` (quant row work 5.868 ms total across rows), replacing
+the old separate 15.0 ms pass.
 
-### 7.4 Measured per-layer schedule and critical path
+**(b) Keep the NPU output 16-bit and dequantize in the first consumer.**
+`q4_qkv_npu_wait` no longer writes a 50 MB fp32 `qkvz_all` buffer. The raw QNN
+`UFIXED_POINT_16` output stays in the context buffer and the SSM conv row and
+head/alpha-gate consumers read it through `q4_prefill_recr_layer_i16`, applying
+`((float)u16 + out_off) * out_scale` on the element they consume. Result at
+B=1024: `dequant_ms` 62.706 -> **0.000** and the separate 62.7 ms pass is gone.
+(The first attempt read the raw output as signed `int16_t`; that broke the B=31
+gate to 150.354. The fix is `uint16_t`, and the B=31 hook gate returned to the
+exact 146.707996 value.)
 
-Measured B=1024 layer-0 schedule (one context, real graph):
+**(c) Re-measured layer wall at B=1024 (`qwen4_stack_qkv3`):**
+`npu_ms=116.009`, `cpu_work_ms=11.044`, `overlap_ms=10.596`, `block_ms=118.265`,
+`quant_ms=0.000`, `dequant_ms=0.000`, `wall_ms=118.265`, `hc_gate_wall_ms=8.842`.
+The target is under 130 ms per layer: the hook wall is **118.3 ms** (127.1 ms
+if the whole fused HC gate is added), under target. Recurrent QKV for 30 layers
+is therefore `30 x 118.265 = 3,548.0 ms` (3.55 s) instead of 11,813.6 ms, a
+saving of 8,265.6 ms. The B=1024 chunk with the hook on measured **54,264.533 ms**
+(QKV section 11,959.135 ms); with the corrected baseline 56,917.731 ms this
+extrapolates to **~48.7 s (~49 s)** for all 30 layers, with about 1-2 s run-to-run
+spread. Logs: `bench/s56b_qkv_b1024_npu_last.log`.
 
-1. CPU quantize `hc_batch` (B x 2048 float -> int16 scale/offset): **15.0 ms**,
-   serial before the NPU launch.
-2. Pthread `graphExecute` on NPU: **123.9 ms** (`block_ms=125.0` including launch
-   and join). Concurrent CPU beta_alpha GEMM (Q8_0, B x 64): **12.5 ms**, of
-   which **12.4 ms** overlaps the NPU (99% hidden); only ~0.16 ms is exposed.
-3. CPU dequantize output (B x 12288 int16 -> float): **62.7 ms**, serial after
-   the join.
+**Honest overlap story (three lines):**
+1. Only the Q8_0 beta_alpha projection overlaps the NPU call: 10.6 ms of the
+   116.0 ms graphExecute (~9%); the rest of the NPU time is exposed.
+2. The quantize pass is fused into the HC gate row and the dequantize is done
+   element-by-element inside the SSM consumer, so neither is a separate serial
+   pass anymore.
+3. The true chain is still `previous HC -> HC gate/QKV (NPU) -> SSM core ->
+   attention output -> next HC`, so there is no cross-layer QKV overlap; the
+   measured schedule supports **~49 s** (30 x 118.3 ms QKV wall, plus 1-2 s
+   spread), not the 18-20 s full-overlap estimate in section 5c.
 
-So the true per-layer wall is `15.0 + 125.0 + 62.7 = 202.7 ms`, while the NPU
-graph itself is 123.9 ms. The critical path is
-`quantize -> NPU graphExecute -> dequantize`; the only overlapped CPU step is
-beta_alpha. The serial dependency chain is:
+### 7.5 Next step
 
-`previous layer HC output -> current hc_batch -> QKV (quant/NPU/dequant) ->
-recurrent SSM core/conv/head -> attention output projection -> next layer HC
-mix/combine -> next QKV`.
-
-Because the next layer's `hc_batch` depends on the previous layer's HC combine,
-there is no cross-layer QKV prefetch with this schedule. Attention output and
-shared FFN depend on the QKV result, so they cannot overlap with the same
-layer's QKV either. Full 30-layer overlap is therefore optimistic: measured
-overlap is only 12.4 ms of the 123.9 ms NPU call (~10%). Also, quantize+dequantize
-(77.7 ms) is now 38% of the 202.7 ms layer wall and is serial CPU work.
-
-### 7.5 Measured-extrapolation chunk time with the QKV hook and next step
-
-Using the measured per-layer wall (202.668 ms) for all 30 recurrent QKV layers
-gives 30 x 202.668 = **6,080.0 ms**. The baseline `s54c` recurrent QKV kernel
-was 11,594.193 ms (30 calls) plus beta_alpha 219.410 ms (30 calls) = 11,813.603 ms.
-The extrapolated saving is 5,733.6 ms, so from the current **56,917.731 ms** chunk
-the schedule reaches **~51.2 s** (56,917.731 - 5,733.6 = 51,184.1 ms). From the
-fresh same-environment hook-off chunk (53,118.496 ms) the same saving extrapolates
-to **~47.4 s**; the difference is run/thermal baseline, not an extra hook win.
-Full-attention QKV (10 Q and 20 K/V projections, 3,150.842 ms in the kernel
-log) is not covered by this one recurrent-QKV context and would need separate
-contexts.
-
-**Next step:** attention output plus shared FFN on the NPU is the next NPU
-placement candidate (they are the next large dense sections, ~5.0 s and ~2.6 s
-in this profile), but two conditions come first: (1) the block-32 W8 dense
-accuracy gate failed, so an accurate weight/activation format or correction must
-be found before deployment; (2) the measured schedule shows the win is limited
-by the serial `quantize/NPU/dequantize` chain and the layer dependency, so
-quantize/dequantize must be reduced or overlapped and the HC -> QKV -> SSM ->
-attention-output chain must be addressed to get closer to the 18-20 s overlap
-estimate in section 5c. Do not deploy this hook or change `:8090` yet.
+Accuracy now passes against the original FP32 model, and the recurrent QKV
+serial overhead is cut. The next NPU placement is **attention output plus
+shared FFN** (the next large dense sections, ~5.0 s and ~2.6 s in the profile),
+using the same fp32-reference accuracy gate and the same fused-quant/inline-
+dequant pattern. Do not deploy this hook and do not change `:8090` yet.

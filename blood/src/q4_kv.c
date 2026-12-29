@@ -1344,9 +1344,17 @@ static void q4_prefill_recr_head(void *vc, uint64_t h) {
 }
 
 
+extern void q4_qkv_npu_hc_quant_row(uint64_t t, const float *row);
+extern const uint16_t *q4_qkv_npu_out_i16_data(void);
+extern float q4_qkv_npu_out_i16_scale(void);
+extern int32_t q4_qkv_npu_out_i16_off(void);
+
 typedef struct {
     uint64_t B, slot;
     const float *qa;
+    const uint16_t *qa16;
+    float qa_scale;
+    int32_t qa_off;
     float *conv_hist;
     const float *w;
     uint64_t conv_w;
@@ -1363,15 +1371,17 @@ static void q4_prefill_recr_conv_row(void *vc, uint64_t row) {
     float *h1 = h0 + 8192;
     float *h2 = h1 + 8192;
     for (uint64_t t = 0; t < c->B; ++t) {
-        const float *qaptr = c->qa + t * 12288ULL;
+        const float *qaptr = c->qa ? c->qa + t * 12288ULL : NULL;
+        const uint16_t *qaptr16 = c->qa16 ? c->qa16 + t * 12288ULL : NULL;
         float *dst = c->conv_all + t * 8192ULL;
         for (uint64_t ch = c0; ch < c1; ++ch) {
             uint64_t wc = c->conv_w + 4ULL * ch * 4ULL;
             float a = h0[ch], b = h1[ch], d = h2[ch];
+            float qv = qaptr ? qaptr[ch] : ((float)qaptr16[ch] + (float)c->qa_off) * c->qa_scale;
             float v = a * q4pf_ldf(c->w, wc) + b * q4pf_ldf(c->w, wc + 4)
-                    + d * q4pf_ldf(c->w, wc + 8) + qaptr[ch] * q4pf_ldf(c->w, wc + 12);
+                    + d * q4pf_ldf(c->w, wc + 8) + qv * q4pf_ldf(c->w, wc + 12);
             dst[ch] = q4pf_silu(v);
-            h0[ch] = b; h1[ch] = d; h2[ch] = qaptr[ch];
+            h0[ch] = b; h1[ch] = d; h2[ch] = qv;
         }
     }
 }
@@ -1379,6 +1389,9 @@ static void q4_prefill_recr_conv_row(void *vc, uint64_t row) {
 typedef struct {
     uint64_t B;
     const float *qa;
+    const uint16_t *qa16;
+    float qa_scale;
+    int32_t qa_off;
     const float *baa;
     const float *w;
     uint64_t dt_w, a_w, norm_w;
@@ -1397,6 +1410,7 @@ static void q4_prefill_recr_head_batch(void *vc, uint64_t h) {
     float *st = c->states + c->sbase_layer + h * 16384ULL;
     for (uint64_t t = 0; t < c->B; ++t) {
         const float *qaptr = c->qa + t * 12288ULL;
+        const uint16_t *qaptr16 = c->qa16 ? c->qa16 + t * 12288ULL : NULL;
         const float *baptr = c->baa + t * 64ULL;
         const float *conv_s = c->conv_all + t * 8192ULL;
         float beta_sig = q4pf_sigmoid(baptr[h]);
@@ -1480,7 +1494,7 @@ static void q4_prefill_recr_head_batch(void *vc, uint64_t h) {
         for (int j = 0; j < 128; ++j) {
             float r = out[j] * sc;
             float wv = q4pf_ldf(c->w, c->norm_w + 4ULL * (uint64_t)j);
-            float z = qaptr[8192 + h * 128 + j];
+            float z = qaptr16 ? ((float)qaptr16[8192 + h * 128 + j] + (float)c->qa_off) * c->qa_scale : qaptr[8192 + h * 128 + j];
             fo[j] = r * wv * q4pf_sigmoid(z);
         }
     }
@@ -1494,6 +1508,7 @@ static void q4_prefill_recr_head_batch(void *vc, uint64_t h) {
     float *st = c->states + c->sbase_layer + h * 16384ULL;
     for (uint64_t t = 0; t < c->B; ++t) {
         const float *qaptr = c->qa + t * 12288ULL;
+        const uint16_t *qaptr16 = c->qa16 ? c->qa16 + t * 12288ULL : NULL;
         const float *baptr = c->baa + t * 64ULL;
         const float *conv_s = c->conv_all + t * 8192ULL;
         float beta_sig = q4pf_sigmoid(baptr[h]);
@@ -1542,7 +1557,7 @@ static void q4_prefill_recr_head_batch(void *vc, uint64_t h) {
         for (int j = 0; j < 128; ++j) {
             float r = out[j] * sc;
             float wv = q4pf_ldf(c->w, c->norm_w + 4ULL * (uint64_t)j);
-            float z = qaptr[8192 + h * 128 + j];
+            float z = qaptr16 ? ((float)qaptr16[8192 + h * 128 + j] + (float)c->qa_off) * c->qa_scale : qaptr[8192 + h * 128 + j];
             fo[j] = r * wv * q4pf_sigmoid(z);
         }
     }
@@ -1555,15 +1570,15 @@ static int q4_recr_batch_enabled(void) {
     return 1;
 }
 
-void q4_prefill_recr_layer(uint64_t B, uint64_t slot,
-                           const float *qa, size_t qa_len,
+static void q4_prefill_recr_layer_impl(uint64_t B, uint64_t slot,
+                           const float *qa, const uint16_t *qa16, float qa_scale, int32_t qa_off,
                            const float *baa, size_t baa_len,
                            const uint8_t *w, size_t wlen,
                            uint64_t dt_w, uint64_t a_w, uint64_t conv_w, uint64_t norm_w,
                            float *states, size_t states_len,
                            float *conv_hist, size_t conv_len,
                            float *final_all, size_t final_len) {
-    (void)qa_len; (void)baa_len; (void)wlen; (void)states_len; (void)conv_len; (void)final_len;
+    (void)baa_len; (void)wlen; (void)states_len; (void)conv_len; (void)final_len;
     uint64_t trl0 = q4kv_now_ns();
     if (q4_recr_batch_enabled()) {
         size_t need = (size_t)B * 8192ULL;
@@ -1576,13 +1591,15 @@ void q4_prefill_recr_layer(uint64_t B, uint64_t slot,
             uint64_t cbase = slot * 24576ULL;
             uint64_t sbase_layer = slot * 524288ULL;
             Q4RecrConvCtx cc;
-            cc.B = B; cc.slot = slot; cc.qa = qa; cc.conv_hist = conv_hist;
+            cc.B = B; cc.slot = slot; cc.qa = qa; cc.qa16 = qa16;
+            cc.qa_scale = qa_scale; cc.qa_off = qa_off; cc.conv_hist = conv_hist;
             cc.w = w; cc.conv_w = conv_w; cc.conv_all = conv_all;
             uint64_t tcv0 = q4kv_now_ns();
             q4_parallel_rows_force_dyn(q4_prefill_recr_conv_row, &cc, 32ULL);
             uint64_t tcv1 = q4kv_now_ns();
             Q4RecrHeadBatchCtx hc;
-            hc.B = B; hc.qa = qa; hc.baa = baa; hc.w = w;
+            hc.B = B; hc.qa = qa; hc.qa16 = qa16; hc.qa_scale = qa_scale; hc.qa_off = qa_off;
+            hc.baa = baa; hc.w = w;
             hc.dt_w = dt_w; hc.a_w = a_w; hc.norm_w = norm_w;
             hc.conv_all = conv_all; hc.states = states; hc.sbase_layer = sbase_layer;
             hc.final_all = final_all;
@@ -1599,8 +1616,14 @@ void q4_prefill_recr_layer(uint64_t B, uint64_t slot,
     float beta_sig[32], gate[32], exp_gate[32];
     uint64_t cbase = slot * 24576ULL;
     uint64_t sbase_layer = slot * 524288ULL;
+    float qa_row[12288];
     for (uint64_t t = 0; t < B; ++t) {
-        const float *qaptr = qa + t * 12288ULL;
+        const float *qaptr = qa ? qa + t * 12288ULL : qa_row;
+        if (!qa && qa16) {
+            const uint16_t *q16 = qa16 + t * 12288ULL;
+            for (int c = 0; c < 12288; ++c)
+                qa_row[c] = ((float)q16[c] + (float)qa_off) * qa_scale;
+        }
         const float *baptr = baa + t * 64ULL;
         for (int h = 0; h < 32; ++h) {
             beta_sig[h] = q4pf_sigmoid(baptr[h]);
@@ -1652,6 +1675,36 @@ void q4_prefill_recr_layer(uint64_t B, uint64_t slot,
         }
     }
     g_pref_recr_ns += q4kv_now_ns() - trl0;
+}
+
+void q4_prefill_recr_layer(uint64_t B, uint64_t slot,
+                           const float *qa, size_t qa_len,
+                           const float *baa, size_t baa_len,
+                           const uint8_t *w, size_t wlen,
+                           uint64_t dt_w, uint64_t a_w, uint64_t conv_w, uint64_t norm_w,
+                           float *states, size_t states_len,
+                           float *conv_hist, size_t conv_len,
+                           float *final_all, size_t final_len) {
+    (void)qa_len;
+    q4_prefill_recr_layer_impl(B, slot, qa, NULL, 0.0f, 0, baa, baa_len, w, wlen,
+                               dt_w, a_w, conv_w, norm_w, states, states_len,
+                               conv_hist, conv_len, final_all, final_len);
+}
+
+void q4_prefill_recr_layer_i16(uint64_t B, uint64_t slot,
+                               const float *baa, size_t baa_len,
+                               const uint8_t *w, size_t wlen,
+                               uint64_t dt_w, uint64_t a_w, uint64_t conv_w, uint64_t norm_w,
+                               float *states, size_t states_len,
+                               float *conv_hist, size_t conv_len,
+                               float *final_all, size_t final_len) {
+    const uint16_t *qa16 = q4_qkv_npu_out_i16_data();
+    float sc = q4_qkv_npu_out_i16_scale();
+    int32_t off = q4_qkv_npu_out_i16_off();
+    if (!qa16) { return; }
+    q4_prefill_recr_layer_impl(B, slot, NULL, qa16, sc, off, baa, baa_len, w, wlen,
+                               dt_w, a_w, conv_w, norm_w, states, states_len,
+                               conv_hist, conv_len, final_all, final_len);
 }
 
 static uint64_t q4_hc_par_min(void) {
@@ -1797,6 +1850,7 @@ static void q4_prefill_hc_gate_row(void *vc, uint64_t t) {
         float32x4_t acc = vaddq_f32(vaddq_f32(a0, a1), vaddq_f32(a2, a3));
         vst1q_f32(m + i, vmulq_f32(acc, vdupq_n_f32(0.25f)));
     }
+    q4_qkv_npu_hc_quant_row(t, m);
 }
 #else
 static void q4_prefill_hc_gate_row(void *vc, uint64_t t) {
@@ -1810,6 +1864,7 @@ static void q4_prefill_hc_gate_row(void *vc, uint64_t t) {
             acc += h0[st * 2048 + i] * q4pf_sigmoid(g0[st * 2048 + i]);
         m[i] = acc * 0.25f;
     }
+    q4_qkv_npu_hc_quant_row(t, m);
 }
 #endif
 
