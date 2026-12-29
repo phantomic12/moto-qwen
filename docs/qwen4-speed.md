@@ -2329,3 +2329,27 @@ restores the old row kernel). Math order is unchanged; B=31 stayed bit-exact
 1,817.7 MHz (runs 68,659.3 / 71,019.9 / 70,964.6), down from 72,788.8 ms
 (-2.5%). Attention output section **~7.8 -> 6,049.9 ms**; the Q4_K attn kernel
 median **~6.39 -> 4,298.6 ms** at the same clock, 77 -> 120 GFLOP/s.
+
+## Step 46: HC low-rank Q8_0 repack and PLE BF16 tile kernels
+
+HC low-rank down (260x8192, Q8_0) used the 8-row tile kernel that kept
+per-row/per-token double sums in a stack array and did a load/store FMA per
+block. `q4_qkv_batch_q8_0_tile_reg_row` (default on, `Q4_PREFILL_HC_REPACK=0`
+restores old) pre-decodes 4 rows into aligned int8 weights + float scales and
+holds 4x4 token double accumulators in vector registers across all 256 blocks.
+The Q4_K up projection (8192x256) is one block per row; the old
+`q4_qkv_batch_q4k1_fast_row` already keeps decoded weights and accumulators in
+registers, and a 4-token tile did not improve it, so it stays default
+(`Q4_PREFILL_HCU_REPACK=1` enables the tile trial).
+
+PLE projection (8192x2048 and 2048x2048, BF16) used per-token stack double
+accumulator arrays. `q4_bf16_tile_reg_row` pre-decodes the BF16 weight row to
+float and holds 4 tokens' double accumulators in registers, same operation
+order (`Q4_PREFILL_PLE_REPACK=0` restores old). Per-kernel profile: HC Q8_0
+down total 3,523.6 -> 2,644.9 ms (compute 2,881.9 -> 2,069.2 ms, 49.5 ->
+66.0 GMAC/s); PLE projection section 2,582.7 -> 1,386.0 ms in the profile runs.
+B=31/255/1024 gates stayed bit-identical.
+
+3-run median chunk bench (`bench/item2_bench.json`): **68,525.4 ms** at
+1,829.2 MHz (65,610.1 / 68,525.4 / 68,773.4), vs 70,964.6 ms in Step 45
+(-2.4 s, -3.4%); norm section median 13,197.8 ms (item1 15,077.7 ms).

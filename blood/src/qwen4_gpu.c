@@ -301,8 +301,8 @@ static void pref_add(int kind, uint32_t type, uint64_t rows, uint64_t cols, int 
                      uint64_t B, double total_ns, uint64_t quant_ns, uint64_t pool_ns,
                      uint64_t spin_ns, uint64_t bytes) {
     if (!q4_chunk_prof_enabled()) return;
-    if (kind != 1 && kind != 2 && kind != 3) return;
-    if (type != T_Q4_K && type != T_Q5_K && type != T_Q8_0) return;
+    if (kind < 1 || kind > 5) return;
+    if (type != T_Q4_K && type != T_Q5_K && type != T_Q8_0 && type != T_BF16) return;
     for (int i = 0; i < g_pref_n; ++i) {
         PrefKernelStat *s = &g_pref[i];
         if (s->kind == kind && s->type == type && s->rows == rows && s->cols == cols && s->path == path) {
@@ -321,11 +321,11 @@ static void pref_add(int kind, uint32_t type, uint64_t rows, uint64_t cols, int 
     }
 }
 void q4_gpu_pref_prof_print(void) {
-    static const char *kn[] = {"?", "qkv", "dense_ffn", "attn_oproj"};
+    static const char *kn[] = {"?", "qkv", "dense_ffn", "attn_oproj", "hc", "ple"};
     static const char *pn[] = {"fallback", "batched", "hcfast"};
     for (int i = 0; i < g_pref_n; ++i) {
         PrefKernelStat *s = &g_pref[i];
-        const char *ty = s->type == T_Q4_K ? "Q4_K" : s->type == T_Q5_K ? "Q5_K" : "Q8_0";
+        const char *ty = s->type == T_Q4_K ? "Q4_K" : s->type == T_Q5_K ? "Q5_K" : s->type == T_Q8_0 ? "Q8_0" : "BF16";
         double macs = (double)s->rows * (double)s->cols * (double)s->tokens;
         double tot_s = (double)s->total_ns / 1e9;
         double comp_s = (double)(s->total_ns > s->quant_ns ? s->total_ns - s->quant_ns : 0u) / 1e9;
@@ -846,7 +846,7 @@ static int gpu_cpu_fallback(uint32_t type, const uint8_t *w, size_t wlen,
     uint64_t p1 = q4_pool_ns(), s1 = q4_pool_spin_ns();
     g_gpu.cpu_ns += t1 - t0;
     int kind = pref_classify(g_pref_kind, type, rows, cols);
-    if (kind && (type == T_Q4_K || type == T_Q5_K || type == T_Q8_0)) {
+    if (kind && (type == T_Q4_K || type == T_Q5_K || type == T_Q8_0 || type == T_BF16)) {
         uint64_t bytes = (uint64_t)gpu_row_bytes(type, cols) * rows * B;
         pref_add(kind, type, rows, cols, 0, B, t1 - t0, quant_ns, p1 - p0, s1 - s0, bytes);
     }
@@ -1246,7 +1246,7 @@ static int gpu_batched_cpu(uint32_t type, const uint8_t *w, size_t wlen,
     free(aq); free(qd); free(bs); free(x16);
     double tb1 = gpu_now_ns();
     int kind = pref_classify(g_pref_kind, type, rows, cols);
-    if (kind && (type == T_Q4_K || type == T_Q5_K || type == T_Q8_0)) {
+    if (kind && (type == T_Q4_K || type == T_Q5_K || type == T_Q8_0 || type == T_BF16)) {
         uint64_t bytes = (uint64_t)gpu_row_bytes(type, cols) * rows * nblk;
         pref_add(kind, type, rows, cols, (hc_fast == 3) ? 1 : (hc_fast ? 2 : 1), B, tb1 - tb0,
                  quant_ns, pool_ns, spin_ns, bytes);
@@ -1351,8 +1351,11 @@ void q4_gpu_gemm_hc_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
         q4_gpu_gemm_f32(w, wlen, abs_off, rows, cols, type, x, xlen, B, y, ylen);
         return;
     }
+    int old_kind = g_pref_kind;
+    g_pref_kind = 4;
     gpu_batched_gemm_f32_ex(w, wlen, abs_off, rows, cols, type, x, xlen, B, y, ylen,
                             q4_prefill_hc_fast_enabled());
+    g_pref_kind = old_kind;
 }
 
 void q4_gpu_gemm_ple_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
@@ -1363,7 +1366,10 @@ void q4_gpu_gemm_ple_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
         q4_gpu_gemm_f32(w, wlen, abs_off, rows, cols, type, x, xlen, B, y, ylen);
         return;
     }
+    int old_kind = g_pref_kind;
+    g_pref_kind = 5;
     gpu_batched_gemm_f32(w, wlen, abs_off, rows, cols, type, x, xlen, B, y, ylen);
+    g_pref_kind = old_kind;
 }
 
 static int q4_prefill_ffn_fast_enabled(void) {
