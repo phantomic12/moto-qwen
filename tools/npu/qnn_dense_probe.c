@@ -168,7 +168,7 @@ static int cmd_exec(const char *ctx_path, const char *x_path, uint64_t B, uint64
     graph_info_t gi;
     if (get_graph_info(&e, bin, (size_t)n, &gi)) { printf("[error] graph info\n"); return 1; }
     printf("[ctx] %s bytes=%ld graph=%s in_elems=%zu out_elems=%zu\n", ctx_path, n, gi.name, gi.n_in, gi.n_out);
-    if (gi.n_in != B * 2048ull) { printf("[error] input elems %zu != B*2048 %llu\n", gi.n_in, (unsigned long long)(B * 2048)); return 1; }
+    if (gi.n_in != B * 2048ull && gi.n_in != B * 4096ull) { printf("[error] input elems %zu != B*2048 or B*4096\n", gi.n_in); return 1; }
     float in_scale = gi.in_t.v2.quantizeParams.scaleOffsetEncoding.scale;
     int32_t in_off = gi.in_t.v2.quantizeParams.scaleOffsetEncoding.offset;
     float out_scale = gi.out_t.v2.quantizeParams.scaleOffsetEncoding.scale;
@@ -397,7 +397,7 @@ static int cmd_overlap(const char *ctx_path, const char *x_path, uint64_t B, int
     graph_info_t gi;
     if (get_graph_info(&e, bin, (size_t)n, &gi)) { printf("[error] graph info\n"); return 1; }
     printf("[overlap-ctx] %s bytes=%ld graph=%s in_elems=%zu out_elems=%zu\n", ctx_path, n, gi.name, gi.n_in, gi.n_out);
-    if (gi.n_in != B * 2048ull) { printf("[error] input elems %zu != B*2048 %llu\n", gi.n_in, (unsigned long long)(B * 2048)); return 1; }
+    if (gi.n_in != B * 2048ull && gi.n_in != B * 4096ull) { printf("[error] input elems %zu != B*2048 or B*4096\n", gi.n_in); return 1; }
     float in_scale = gi.in_t.v2.quantizeParams.scaleOffsetEncoding.scale;
     int32_t in_off = gi.in_t.v2.quantizeParams.scaleOffsetEncoding.offset;
     Qnn_ContextHandle_t ctx = NULL;

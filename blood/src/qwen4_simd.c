@@ -37,6 +37,13 @@
 
 #include "qwen4_grids.inc"
 
+extern int q4_ffn_npu_pending(uint64_t il);
+extern void q4_ffn_npu_route_cpu_begin(void);
+extern int q4_ffn_npu_route_wait(uint64_t il, uint64_t B);
+extern const uint16_t *q4_ffn_npu_out_i16_data(void);
+extern float q4_ffn_npu_out_i16_scale(void);
+extern int32_t q4_ffn_npu_out_i16_off(void);
+
 #if defined(Q4_USE_AVX2)
 #if defined(__clang__) || defined(__GNUC__)
 #define Q4_TARGET __attribute__((target("avx2,fma")))
@@ -18062,6 +18069,8 @@ typedef struct {
     uint16_t *ids_all;
     float *wn_all;
     uint64_t B;
+    int shx16;
+    float *ssig_all;
 } Q4MoeRouteCtx;
 
 static void q4_moe_route_finish(Q4MoeRouteCtx *c, uint64_t t, const float *logits) {
@@ -18105,6 +18114,10 @@ static void q4_moe_route_finish(Q4MoeRouteCtx *c, uint64_t t, const float *logit
     float dot = 0.0f;
     for (uint64_t i = 0; i < 2048u; ++i) dot += wsg[i] * xt[i];
     float ssig = 1.0f / (1.0f + expf(-dot));
+    if (c->shx16) {
+        c->ssig_all[t] = ssig;
+        return;
+    }
     const float *sht = c->shx + t * 2048u;
     float *ot = c->out + t * 2048u;
 #if defined(Q4_USE_NEON)
@@ -18158,12 +18171,17 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
     int16_t *bsall = (int16_t *)malloc(B * 128u * sizeof(int16_t));
     uint16_t *ids_all = (uint16_t *)malloc(B * 8u * sizeof(uint16_t));
     float *wn_all = (float *)malloc(B * 8u * sizeof(float));
+    int npu_shx = q4_ffn_npu_pending(il);
+    float *ssig_shx = npu_shx ? (float *)malloc(B * sizeof(float)) : NULL;
+    if (!ssig_shx) npu_shx = 0;
+    q4_ffn_npu_route_cpu_begin();
     {
         Q4MoeRouteCtx rc;
         rc.w = w; rc.w_ginp = w_ginp; rc.w_sginp = w_sginp;
         rc.x = x; rc.shx = shx; rc.out = out;
         rc.q8all = q8all; rc.qdall = qdall; rc.bsall = bsall;
         rc.ids_all = ids_all; rc.wn_all = wn_all; rc.B = B;
+        rc.shx16 = npu_shx; rc.ssig_all = ssig_shx;
         if (q4_moe_route_par_enabled()) {
             q4_parallel_rows_force_dyn(q4_moe_route_tile_row, &rc, (B + 3u) / 4u);
         } else {
@@ -18173,6 +18191,22 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
                 q4_moe_route_finish(&rc, t, logits);
             }
         }
+    }
+    if (npu_shx) {
+        int ok = q4_ffn_npu_route_wait(il, B);
+        const uint16_t *raw = q4_ffn_npu_out_i16_data();
+        float sc = q4_ffn_npu_out_i16_scale();
+        float off = (float)q4_ffn_npu_out_i16_off();
+        if (ok && raw) {
+            for (uint64_t t = 0; t < B; ++t) {
+                const uint16_t *rp = raw + t * 2048u;
+                float sh = ssig_shx[t];
+                float *ot = out + t * 2048u;
+                for (uint64_t i = 0; i < 2048u; ++i)
+                    ot[i] = ((float)rp[i] + off) * sc * sh;
+            }
+        }
+        free(ssig_shx);
     }
     uint64_t t_quant_end = q4_now_ns();
     g_moe_quant_ns += t_quant_end - t_moe0;

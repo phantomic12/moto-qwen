@@ -1348,6 +1348,12 @@ extern void q4_qkv_npu_hc_quant_row(uint64_t t, const float *row);
 extern const uint16_t *q4_qkv_npu_out_i16_data(void);
 extern float q4_qkv_npu_out_i16_scale(void);
 extern int32_t q4_qkv_npu_out_i16_off(void);
+extern void q4_attn_npu_quant_cols(uint64_t t, uint64_t col0, const float *v, uint64_t n);
+extern void q4_attn_npu_quant_row(uint64_t t, const float *row);
+extern const uint16_t *q4_attn_npu_out_i16_data(void);
+extern float q4_attn_npu_out_i16_scale(void);
+extern int32_t q4_attn_npu_out_i16_off(void);
+extern void q4_ffn_npu_quant_row(uint64_t t, const float *row);
 
 typedef struct {
     uint64_t B, slot;
@@ -1497,6 +1503,7 @@ static void q4_prefill_recr_head_batch(void *vc, uint64_t h) {
             float z = qaptr16 ? ((float)qaptr16[8192 + h * 128 + j] + (float)c->qa_off) * c->qa_scale : qaptr[8192 + h * 128 + j];
             fo[j] = r * wv * q4pf_sigmoid(z);
         }
+        q4_attn_npu_quant_cols(t, h * 128ULL, fo, 128u);
     }
 }
 #else
@@ -1560,6 +1567,7 @@ static void q4_prefill_recr_head_batch(void *vc, uint64_t h) {
             float z = qaptr16 ? ((float)qaptr16[8192 + h * 128 + j] + (float)c->qa_off) * c->qa_scale : qaptr[8192 + h * 128 + j];
             fo[j] = r * wv * q4pf_sigmoid(z);
         }
+        q4_attn_npu_quant_cols(t, h * 128ULL, fo, 128u);
     }
 }
 #endif
@@ -1673,6 +1681,7 @@ static void q4_prefill_recr_layer_impl(uint64_t B, uint64_t slot,
                 final_all[t * 4096ULL + h * 128 + j] = r * wv * q4pf_sigmoid(z);
             }
         }
+        q4_attn_npu_quant_row(t, final_all + t * 4096ULL);
     }
     g_pref_recr_ns += q4kv_now_ns() - trl0;
 }
@@ -1851,6 +1860,7 @@ static void q4_prefill_hc_gate_row(void *vc, uint64_t t) {
         vst1q_f32(m + i, vmulq_f32(acc, vdupq_n_f32(0.25f)));
     }
     q4_qkv_npu_hc_quant_row(t, m);
+    q4_ffn_npu_quant_row(t, m);
 }
 #else
 static void q4_prefill_hc_gate_row(void *vc, uint64_t t) {
@@ -1865,6 +1875,7 @@ static void q4_prefill_hc_gate_row(void *vc, uint64_t t) {
         m[i] = acc * 0.25f;
     }
     q4_qkv_npu_hc_quant_row(t, m);
+    q4_ffn_npu_quant_row(t, m);
 }
 #endif
 
@@ -1923,6 +1934,62 @@ void q4_prefill_hc_combine(uint64_t B, float *hc, size_t hc_len,
     c.nw = NULL; c.hcnorm_batch = NULL;
     c.lo = NULL; c.ga = NULL; c.hnb = NULL; c.lo_batch = NULL;
     q4_hc_run(q4_prefill_hc_combine_row, &c, B);
+    g_pref_hc_comb_ns += q4kv_now_ns() - thc0;
+}
+
+typedef struct {
+    uint64_t B;
+    float *hc;
+    const float *weights;
+    const uint16_t *raw;
+    float scale;
+    int32_t off;
+} Q4PrefillHcI16Ctx;
+
+static void q4_prefill_hc_combine_i16_row(void *vc, uint64_t t) {
+    Q4PrefillHcI16Ctx *c = (Q4PrefillHcI16Ctx *)vc;
+    float *hp = c->hc + t * 8192ULL;
+    const uint16_t *rp = c->raw + t * 2048ULL;
+    const float *wp = c->weights + t * 4ULL;
+    float w0 = wp[0], w1 = wp[1], w2 = wp[2], w3 = wp[3];
+    float sc = c->scale;
+    float off = (float)c->off;
+    for (int i = 0; i < 2048; ++i) {
+        float lp = ((float)rp[i] + off) * sc;
+        hp[i] += w0 * lp;
+        hp[2048 + i] += w1 * lp;
+        hp[4096 + i] += w2 * lp;
+        hp[6144 + i] += w3 * lp;
+    }
+}
+
+static float *g_comb_i16_w = NULL;
+static size_t g_comb_i16_w_cap = 0;
+
+void q4_prefill_hc_combine_i16_prep(uint64_t B, const float *inject) {
+    if (B == 0u || !inject) return;
+    if (B * 4u > g_comb_i16_w_cap) {
+        float *np = (float *)realloc(g_comb_i16_w, (size_t)(B * 4u) * sizeof(float));
+        if (!np) return;
+        g_comb_i16_w = np;
+        g_comb_i16_w_cap = (size_t)(B * 4u);
+    }
+    for (uint64_t t = 0; t < B; ++t) {
+        const float *ip = inject + t * 4ULL;
+        float *wp = g_comb_i16_w + t * 4ULL;
+        for (int s = 0; s < 4; ++s) wp[s] = 2.0f * q4pf_sigmoid(ip[s]);
+    }
+}
+
+void q4_prefill_hc_combine_i16(uint64_t B, float *hc, size_t hc_len) {
+    (void)hc_len;
+    const uint16_t *raw = q4_attn_npu_out_i16_data();
+    if (!raw || !hc || !g_comb_i16_w) return;
+    uint64_t thc0 = q4kv_now_ns();
+    Q4PrefillHcI16Ctx c;
+    c.B = B; c.hc = hc; c.weights = g_comb_i16_w;
+    c.raw = raw; c.scale = q4_attn_npu_out_i16_scale(); c.off = q4_attn_npu_out_i16_off();
+    q4_hc_run(q4_prefill_hc_combine_i16_row, &c, B);
     g_pref_hc_comb_ns += q4kv_now_ns() - thc0;
 }
 

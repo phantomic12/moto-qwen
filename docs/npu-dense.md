@@ -385,3 +385,98 @@ serial overhead is cut. The next NPU placement is **attention output plus
 shared FFN** (the next large dense sections, ~5.0 s and ~2.6 s in the profile),
 using the same fp32-reference accuracy gate and the same fused-quant/inline-
 dequant pattern. Do not deploy this hook and do not change `:8090` yet.
+
+## 8. Step 57: attention output and shared FFN on the NPU
+
+Date: 2026-12-29. Same phone (`ZY22JH55BV`), QAIRT 2.53.0.261127, Fedora build
+host. Opt-in flags `Q4_ATTN_NPU=1` and `Q4_FFN_NPU=1` were added; both default
+off, default path unchanged. Phone binary `/data/local/tmp/qwen4_stack_qkv7`
+(build `bench/build_maxseq.sh 16384 qkv7`). `:8090/healthz` returned `ok`;
+nothing was deployed and `:8090` was not changed.
+
+### 8.1 Real-weight contexts and tree reduction
+
+Two layer-0 real-weight contexts were built with block-32 W8 weights, A16/U16
+QNN io, and K-split block-32 MatMul graphs
+(`tools/npu/make_real_out_ffn_onnx.py`):
+
+- Attention output: `blk.0.ssm_out.weight` Q4_K (4096 -> 2048),
+  graph `attn_out_tree_l0_b1024_a16`, context 14,508,032 B.
+- Shared FFN: `blk.0.ffn_gate_shexp`, `ffn_up_shexp`, `ffn_down_shexp` Q5_K
+  (gate+up and down in one graph, SwiGLU between them),
+  graph `ffn_shx_tree_l0_b1024_a16`, context 5,537,792 B.
+
+A serial 128-slice Add chain for attention output took 215-233 ms per call
+(36-40 GMAC/s). Replacing the chain with a balanced Add tree cut the same graph
+to 38.7 ms standalone and 42.8 ms in the engine (222-311 GMAC/s). The shared
+FFN tree took 10.3 ms standalone and 15.0 ms in the engine. The fused FFN keeps
+the gate/up/SwiGLU intermediate inside the QNN context (no CPU round trip) and
+only dequantizes the final output inline in the MoE consumer.
+
+### 8.2 FP32 reference accuracy gate (B=1024, layer 0)
+
+Reference uses the original HF BF16 model converted to fp32: `out_proj` with
+V-head column order, and shared `gate_proj`/`up_proj`/`down_proj`. Both current
+and NPU paths use the same real layer-0 inputs.
+
+| Layer-0 output | Current Q4_K/Q5_K rel_L2 | NPU W8 block-32 rel_L2 |
+|---|---:|---:|
+| Attention output (4096 -> 2048) | 0.07127246 | **0.06982263** |
+| Shared FFN (gate/up/down fused) | 0.02434932 | **0.02372235** |
+
+Both W8 NPU outputs are closer to fp32 than the current path, so the gate
+passes. Keeping the FFN intermediate in 16-bit inside one context did not make
+W8 worse than the current path. Results: `bench/s56c_accuracy_result.json`,
+`tools/npu/accuracy_out_ffn.py`. B=31 `sum_nll` is informational only (not a
+gate): default `148.5033031716549`, both hooks `147.11062036420464`
+(delta -1.392683) for layer 0; log `bench/s56c_both_b31.log`.
+
+### 8.3 Per-layer timing and overlap (B=1024, layer 0)
+
+| Section | npu_ms | cpu_work_ms | overlap_ms | block_ms | wall_ms | quant_ms | dequant_ms |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Attention output (`Q4_ATTN_NPU=1`) | 42.807 | 0.043 | 0.000 | 48.022 | 48.022 | 0.000 | 0.000 |
+| Shared FFN (`Q4_FFN_NPU=1`) | 14.986 | 22.965 | 14.973 | 23.150 | 23.150 | 0.000 | 0.000 |
+
+The attention input quantize is folded into the SSM head consumer that produces
+`final_all`, and output dequantize is inline in `q4_prefill_hc_combine_i16`.
+The attention section has almost no independent CPU work to overlap, so almost
+all of its 42.8 ms NPU time is exposed; wall includes ~5.2 ms wait/scheduling
+overhead. The shared FFN input quantize is folded into the HC gate row, and
+its output dequantize is inline in the MoE route/combine consumer while the
+23 ms MoE router CPU work overlaps the full 15 ms NPU call. Log:
+`bench/s56c_both_b1024.log`.
+
+### 8.4 Measured chunk and extrapolation
+
+Same-session B=1024 run with `Q4_PREFILL_LAST_LOGITS=1` and
+`Q4_CHUNK_PROFILE=1`:
+
+- Default (no hooks): **55,532.673 ms**; attention output section 5,151.356 ms;
+  shared FFN section 2,652.379 ms (`bench/s56c_default_b1024.log`).
+- Both hooks on (layer 0 only): **53,552.201 ms**; attention output section
+  4,758.827 ms; shared FFN section 2,356.056 ms (`bench/s56c_both_b1024.log`).
+
+The measured both-hooks chunk is **53.55 s**; the hooks ran only on layer 0.
+Extrapolating with the measured per-layer walls:
+
+- Attention output: 30 recurrent layers x 48.022 ms = 1,440.7 ms, replacing
+  3,598.3 ms of current Q4_K recurrent projection; the 10 full-attention layers
+  (Q5_K, 1,445.8 ms) stay on CPU. Section saving = 2,157.7 ms.
+- Shared FFN: 40 layers x 23.150 ms = 926.0 ms, replacing 2,527.9 ms of current
+  Q5_K gate/up/down work. Section saving = 1,601.9 ms.
+- Extrapolated chunk for both new hooks on all layers:
+  `55,532.673 - 2,157.7 - 1,601.9 = 51,773.1 ms` (**~51.8 s**), with the usual
+  1-2 s run-to-run/thermal spread. If the QKV hook is also on for all 30
+  recurrent layers (prior saving 8.27 s), the combined estimate is ~43.5 s,
+  not measured in one run.
+
+### 8.5 MoE on the NPU
+
+MoE on the NPU is worth reopening now. The earlier `13.02 s` stream result was
+limited by the engine read path, not by the NPU. The fused quantize/inline
+dequantize pattern now removes the serial input/output passes, and the balanced
+Add tree removes the main converter scheduling penalty. The routed MoE section
+is still the largest item (~21.2 s in the default B=1024 run), so the next
+step is to pair the streamed MoE path with the same fused pattern and measure
+it behind an opt-in flag. Nothing was deployed and `:8090` was untouched.

@@ -7,6 +7,7 @@ OUT = sys.argv[1] if len(sys.argv) > 1 else "/home/yoav/npu-work/step56_accuracy
 WANT = [
     "model.language_model.layers.0.linear_attn.in_proj_qkv.weight",
     "model.language_model.layers.0.linear_attn.in_proj_z.weight",
+    "model.language_model.layers.0.linear_attn.out_proj.weight",
     "model.language_model.layers.0.mlp.shared_expert.gate_proj.weight",
     "model.language_model.layers.0.mlp.shared_expert.up_proj.weight",
     "model.language_model.layers.0.mlp.shared_expert.down_proj.weight",

@@ -2037,3 +2037,368 @@ int q4_qkv_npu_wait(uint64_t il, float *y, size_t ylen, uint64_t B, uint64_t row
     }
     return 1;
 }
+
+// ---------------------------------------------------------------------------
+// Opt-in attention-output and shared-FFN NPU hooks (Q4_ATTN_NPU=1,
+// Q4_FFN_NPU=1; both default off). One layer-0 context each, W8 block-32
+// K-split graph with A16/U16 QNN io. Input quantize is folded into the producer
+// and output stays raw uint16 for inline dequant in the next consumer.
+// ---------------------------------------------------------------------------
+typedef struct {
+    int state, enabled, verbose;
+    uint64_t layer;
+    void *lib_htp, *lib_sys;
+    void *backend_create, *device_create, *context_from_bin, *graph_retrieve, *graph_execute;
+    void *sys_ctx_create, *sys_binary_info;
+    void *sysctx, *backend, *device, *context, *graph;
+    uint64_t in_t[Q4_QNN_TENSOR_SIZE / 8];
+    uint64_t out_t[Q4_QNN_TENSOR_SIZE / 8];
+    void *in_buf, *out_buf;
+    size_t n_in, n_out, in_bytes, out_bytes, in_cols, out_rows;
+    uint64_t bctx;
+    float in_scale, out_scale;
+    int32_t in_off, out_off;
+    pthread_t thread;
+    int launched, rc, prefilling;
+    uint64_t prefill_B, quant_row_ns;
+    double npu_t0, npu_t1, launch_t0, wait_t1, cpu_start_ns, join_t;
+    double totals_npu_ms, totals_cpu_ms, totals_overlap_ms, totals_wait_ms, totals_wall_ms;
+    uint64_t calls;
+    int exit_installed;
+} DenseNpuState;
+
+typedef struct {
+    const char *tag, *env, *bin_env, *bin_def, *layer_env, *dump_env;
+    size_t in_cols, out_rows;
+} DenseNpuCfg;
+
+static DenseNpuState g_attn;
+static DenseNpuState g_ffn;
+static const DenseNpuCfg g_attn_cfg = {
+    "attn_npu", "Q4_ATTN_NPU", "Q4_ATTN_NPU_BIN",
+    "/data/local/tmp/npu-dense/ctx/attn_out_l0_b1024_a16.htp.bin", "Q4_ATTN_NPU_LAYER",
+    "Q4_ATTN_NPU_DUMP", 4096u, 2048u
+};
+static const DenseNpuCfg g_ffn_cfg = {
+    "ffn_npu", "Q4_FFN_NPU", "Q4_FFN_NPU_BIN",
+    "/data/local/tmp/npu-dense/ctx/ffn_shx_l0_b1024_a16.htp.bin", "Q4_FFN_NPU_LAYER",
+    "Q4_FFN_NPU_DUMP", 2048u, 2048u
+};
+
+static void dense_npu_report_one(DenseNpuState *s, const DenseNpuCfg *cfg) {
+    if (s->state == 1 && s->calls > 0) {
+        fprintf(stderr, "%s_report: calls=%llu total_npu_ms=%.3f total_cpu_ms=%.3f total_overlap_ms=%.3f total_wait_ms=%.3f total_quant_ms=0.000 total_dequant_ms=0.000 total_wall_ms=%.3f\n",
+                cfg->tag, (unsigned long long)s->calls, s->totals_npu_ms, s->totals_cpu_ms,
+                s->totals_overlap_ms, s->totals_wait_ms, s->totals_wall_ms);
+    }
+}
+static void attn_npu_report(void) { dense_npu_report_one(&g_attn, &g_attn_cfg); }
+static void ffn_npu_report(void) { dense_npu_report_one(&g_ffn, &g_ffn_cfg); }
+
+static int dense_npu_ensure(DenseNpuState *s, const DenseNpuCfg *cfg) {
+    if (!s->enabled) {
+        const char *e = getenv(cfg->env);
+        s->enabled = (e && strcmp(e, "1") == 0);
+        const char *ls = getenv(cfg->layer_env);
+        s->layer = (ls && *ls) ? strtoull(ls, NULL, 10) : 0u;
+        char vn[64];
+        snprintf(vn, sizeof(vn), "%s_VERBOSE", cfg->env);
+        const char *vp = getenv(vn);
+        s->verbose = !vp || strcmp(vp, "0") != 0;
+        s->in_cols = cfg->in_cols;
+        s->out_rows = cfg->out_rows;
+    }
+    return s->enabled;
+}
+
+static int dense_npu_init(DenseNpuState *s, const DenseNpuCfg *cfg) {
+    if (s->state != 0) return s->state == 1 ? 0 : -1;
+    const char *bin_path = getenv(cfg->bin_env);
+    if (!bin_path || !*bin_path) bin_path = cfg->bin_def;
+    const char *npudir = getenv("Q4_ACCEL_NPU_DIR");
+    if (!npudir || !*npudir) npudir = "/data/local/tmp/qnn-poc";
+    char libdir[512], dspdir[512], syslib[560], htplib[560], dsp_env[1024];
+    const char *e = getenv("Q4_ACCEL_LIBDIR");
+    if (e && *e) snprintf(libdir, sizeof(libdir), "%s", e);
+    else snprintf(libdir, sizeof(libdir), "%s/lib", npudir);
+    e = getenv("Q4_ACCEL_DSPDIR");
+    if (e && *e) snprintf(dspdir, sizeof(dspdir), "%s", e);
+    else snprintf(dspdir, sizeof(dspdir), "%s/dsp", npudir);
+    e = getenv("ADSP_LIBRARY_PATH");
+    if (e && strstr(e, dspdir)) snprintf(dsp_env, sizeof(dsp_env), "%s", e);
+    else if (e && *e) snprintf(dsp_env, sizeof(dsp_env), "%s:%s", dspdir, e);
+    else snprintf(dsp_env, sizeof(dsp_env), "%s", dspdir);
+    setenv("ADSP_LIBRARY_PATH", dsp_env, 1);
+    snprintf(htplib, sizeof(htplib), "%s/libQnnHtp.so", libdir);
+    snprintf(syslib, sizeof(syslib), "%s/libQnnSystem.so", libdir);
+    s->lib_htp = dlopen(htplib, RTLD_NOW | RTLD_LOCAL);
+    if (!s->lib_htp) { fprintf(stderr, "%s: dlopen %s failed: %s\n", cfg->tag, htplib, dlerror()); return -1; }
+    typedef uint64_t (*get_providers_fn)(const void ***, uint32_t *);
+    get_providers_fn get_prov = (get_providers_fn)dlsym(s->lib_htp, "QnnInterface_getProviders");
+    if (!get_prov) { fprintf(stderr, "%s: dlsym providers failed\n", cfg->tag); return -1; }
+    const void **provs = NULL; uint32_t nprov = 0;
+    if (get_prov(&provs, &nprov) != 0 || !provs || nprov == 0 || !provs[0]) {
+        fprintf(stderr, "%s: QnnInterface_getProviders failed\n", cfg->tag); return -1;
+    }
+    s->backend_create = load_ptr(provs[0], Q4_QNN_IFACE_OFF_backendCreate);
+    s->device_create = load_ptr(provs[0], Q4_QNN_IFACE_OFF_deviceCreate);
+    s->context_from_bin = load_ptr(provs[0], Q4_QNN_IFACE_OFF_contextCreateFromBinary);
+    s->graph_retrieve = load_ptr(provs[0], Q4_QNN_IFACE_OFF_graphRetrieve);
+    s->graph_execute = load_ptr(provs[0], Q4_QNN_IFACE_OFF_graphExecute);
+    if (!s->backend_create || !s->device_create || !s->context_from_bin ||
+        !s->graph_retrieve || !s->graph_execute) {
+        fprintf(stderr, "%s: missing QNN interface function pointer\n", cfg->tag); return -1;
+    }
+    s->lib_sys = dlopen(syslib, RTLD_NOW | RTLD_LOCAL);
+    if (!s->lib_sys) { fprintf(stderr, "%s: dlopen %s failed: %s\n", cfg->tag, syslib, dlerror()); return -1; }
+    get_providers_fn get_sys = (get_providers_fn)dlsym(s->lib_sys, "QnnSystemInterface_getProviders");
+    if (!get_sys) { fprintf(stderr, "%s: dlsym system providers failed\n", cfg->tag); return -1; }
+    const void **sprovs = NULL; uint32_t nsprov = 0;
+    if (get_sys(&sprovs, &nsprov) != 0 || !sprovs || nsprov == 0 || !sprovs[0]) {
+        fprintf(stderr, "%s: QnnSystemInterface_getProviders failed\n", cfg->tag); return -1;
+    }
+    s->sys_ctx_create = load_ptr(sprovs[0], Q4_QNN_SYSIFACE_OFF_systemContextCreate);
+    s->sys_binary_info = load_ptr(sprovs[0], Q4_QNN_SYSIFACE_OFF_systemContextGetBinaryInfo);
+    if (!s->sys_ctx_create || !s->sys_binary_info) {
+        fprintf(stderr, "%s: missing QNN system function pointer\n", cfg->tag); return -1;
+    }
+    size_t bsz = 0;
+    uint8_t *bin = accel_read_file(bin_path, &bsz);
+    if (!bin) { fprintf(stderr, "%s: cannot read context binary %s\n", cfg->tag, bin_path); return -1; }
+    qnn_sys_ctx_create_fn sys_create = (qnn_sys_ctx_create_fn)s->sys_ctx_create;
+    qnn_sys_binary_info_fn sys_info = (qnn_sys_binary_info_fn)s->sys_binary_info;
+    if (sys_create(&s->sysctx) != 0 || !s->sysctx) {
+        fprintf(stderr, "%s: systemContextCreate failed\n", cfg->tag); free(bin); return -1;
+    }
+    const void *info = NULL; uint64_t info_size = 0;
+    if (sys_info(s->sysctx, bin, (uint64_t)bsz, &info, &info_size) != 0 || !info) {
+        fprintf(stderr, "%s: systemContextGetBinaryInfo failed\n", cfg->tag); free(bin); return -1;
+    }
+    uint32_t info_ver = rd_u32(info, Q4_QNN_BININFO_OFF_VERSION);
+    size_t off_num_graphs, off_graphs;
+    if (info_ver == 1u) { off_num_graphs = Q4_QNN_BININFO_V1_OFF_numGraphs; off_graphs = Q4_QNN_BININFO_V1_OFF_graphs; }
+    else if (info_ver == 2u) { off_num_graphs = Q4_QNN_BININFO_V2_OFF_numGraphs; off_graphs = Q4_QNN_BININFO_V2_OFF_graphs; }
+    else { off_num_graphs = Q4_QNN_BININFO_V3_OFF_numGraphs; off_graphs = Q4_QNN_BININFO_V3_OFF_graphs; }
+    uint32_t n_graphs = rd_u32(info, off_num_graphs);
+    const uint8_t *ginfo = NULL;
+    memcpy(&ginfo, (const uint8_t *)info + off_graphs, sizeof(ginfo));
+    if (n_graphs < 1u || !ginfo) { fprintf(stderr, "%s: binary has no graphs\n", cfg->tag); free(bin); return -1; }
+    const char *graph_name = NULL;
+    memcpy(&graph_name, ginfo + Q4_QNN_GRAPHINFO_V1_OFF_NAME, sizeof(graph_name));
+    uint32_t num_in = rd_u32(ginfo, Q4_QNN_GRAPHINFO_V1_OFF_NUM_IN);
+    uint32_t num_out = rd_u32(ginfo, Q4_QNN_GRAPHINFO_V1_OFF_NUM_OUT);
+    const uint8_t *in_meta = NULL; const uint8_t *out_meta = NULL;
+    memcpy(&in_meta, ginfo + Q4_QNN_GRAPHINFO_V1_OFF_INPUTS, sizeof(in_meta));
+    memcpy(&out_meta, ginfo + Q4_QNN_GRAPHINFO_V1_OFF_OUTPUTS, sizeof(out_meta));
+    if (num_in < 1u || num_out < 1u || !in_meta || !out_meta || !graph_name) {
+        fprintf(stderr, "%s: bad graph metadata\n", cfg->tag); free(bin); return -1;
+    }
+    memcpy(s->in_t, in_meta, Q4_QNN_TENSOR_SIZE);
+    memcpy(s->out_t, out_meta, Q4_QNN_TENSOR_SIZE);
+    if (rd_u32(s->in_t, Q4_QNN_TENSOR_OFF_VERSION) != Q4_QNN_TENSOR_VERSION_2 ||
+        rd_u32(s->out_t, Q4_QNN_TENSOR_OFF_VERSION) != Q4_QNN_TENSOR_VERSION_2 ||
+        rd_u32(s->in_t, Q4_QNN_TV2_OFF_dataType) != Q4_QNN_DATATYPE_UFIXED_POINT_16 ||
+        rd_u32(s->out_t, Q4_QNN_TV2_OFF_dataType) != Q4_QNN_DATATYPE_UFIXED_POINT_16 ||
+        rd_u32(s->in_t, Q4_QNN_TV2_OFF_QUANT_ENC) != Q4_QNN_QUANT_ENCODING_SCALE_OFFSET ||
+        rd_u32(s->out_t, Q4_QNN_TV2_OFF_QUANT_ENC) != Q4_QNN_QUANT_ENCODING_SCALE_OFFSET) {
+        fprintf(stderr, "%s: unsupported tensor metadata (expected UFIXED16 scale-offset)\n", cfg->tag); free(bin); return -1;
+    }
+    s->n_in = tensor_elems(s->in_t);
+    s->n_out = tensor_elems(s->out_t);
+    if (s->n_in % cfg->in_cols != 0u || s->n_out % cfg->out_rows != 0u ||
+        s->n_in / cfg->in_cols != s->n_out / cfg->out_rows) {
+        fprintf(stderr, "%s: shape mismatch in=%zu out=%zu (expected B*%zu -> B*%zu)\n",
+                cfg->tag, s->n_in, s->n_out, cfg->in_cols, cfg->out_rows);
+        free(bin); return -1;
+    }
+    s->bctx = s->n_in / cfg->in_cols;
+    s->in_bytes = s->n_in * 2u;
+    s->out_bytes = s->n_out * 2u;
+    s->in_scale = rd_f32(s->in_t, Q4_QNN_TV2_OFF_QUANT_SCALE);
+    s->in_off = rd_i32(s->in_t, Q4_QNN_TV2_OFF_QUANT_OFFSET);
+    s->out_scale = rd_f32(s->out_t, Q4_QNN_TV2_OFF_QUANT_SCALE);
+    s->out_off = rd_i32(s->out_t, Q4_QNN_TV2_OFF_QUANT_OFFSET);
+    s->in_buf = calloc(1, s->in_bytes);
+    s->out_buf = calloc(1, s->out_bytes);
+    if (!s->in_buf || !s->out_buf) { fprintf(stderr, "%s: calloc io failed\n", cfg->tag); free(bin); return -1; }
+    qnn_backend_create_fn backend_create = (qnn_backend_create_fn)s->backend_create;
+    qnn_device_create_fn device_create = (qnn_device_create_fn)s->device_create;
+    qnn_ctx_from_bin_fn ctx_from_bin = (qnn_ctx_from_bin_fn)s->context_from_bin;
+    qnn_graph_retrieve_fn graph_retrieve = (qnn_graph_retrieve_fn)s->graph_retrieve;
+    uint64_t rc_b = backend_create(NULL, NULL, &s->backend);
+    uint64_t rc_d = device_create(NULL, NULL, &s->device);
+    uint64_t rc_c = ctx_from_bin(s->backend, s->device, NULL, bin, (uint64_t)bsz, &s->context, NULL);
+    uint64_t rc_g = graph_retrieve(s->context, graph_name, &s->graph);
+    if (rc_b != 0 || rc_d != 0 || rc_c != 0 || rc_g != 0) {
+        fprintf(stderr, "%s: init failed rc_b=0x%llx rc_d=0x%llx rc_c=0x%llx rc_g=0x%llx bin=%s graph=%s\n",
+                cfg->tag, (unsigned long long)rc_b, (unsigned long long)rc_d,
+                (unsigned long long)rc_c, (unsigned long long)rc_g, bin_path, graph_name);
+        free(bin); return -1;
+    }
+    free(bin);
+    wr_u32(s->in_t, Q4_QNN_TV2_OFF_type, Q4_QNN_TENSOR_TYPE_APP_WRITE);
+    wr_u32(s->in_t, Q4_QNN_TV2_OFF_memType, Q4_QNN_TENSORMEMTYPE_RAW);
+    wr_ptr(s->in_t, Q4_QNN_TV2_OFF_BUF_DATA, s->in_buf);
+    wr_u32(s->in_t, Q4_QNN_TV2_OFF_BUF_SIZE, (uint32_t)s->in_bytes);
+    wr_u32(s->out_t, Q4_QNN_TV2_OFF_type, Q4_QNN_TENSOR_TYPE_APP_READ);
+    wr_u32(s->out_t, Q4_QNN_TV2_OFF_memType, Q4_QNN_TENSORMEMTYPE_RAW);
+    wr_ptr(s->out_t, Q4_QNN_TV2_OFF_BUF_DATA, s->out_buf);
+    wr_u32(s->out_t, Q4_QNN_TV2_OFF_BUF_SIZE, (uint32_t)s->out_bytes);
+    if (!s->exit_installed) {
+        atexit(s == &g_attn ? attn_npu_report : ffn_npu_report);
+        s->exit_installed = 1;
+    }
+    s->state = 1;
+    fprintf(stderr, "%s: ready bin=%s graph=%s bctx=%llu in=%zu out=%zu in_scale=%.9g in_off=%d out_scale=%.9g out_off=%d layer=%llu\n",
+            cfg->tag, bin_path, graph_name, (unsigned long long)s->bctx, s->n_in, s->n_out,
+            s->in_scale, s->in_off, s->out_scale, s->out_off, (unsigned long long)s->layer);
+    return 0;
+}
+
+static int dense_npu_prepare(DenseNpuState *s, const DenseNpuCfg *cfg, uint64_t il, uint64_t B, uint64_t cols) {
+    if (!dense_npu_ensure(s, cfg) || il != s->layer || B == 0u || B > 1024u || cols != cfg->in_cols) return 0;
+    if (s->state == 0 && dense_npu_init(s, cfg) != 0) s->state = -1;
+    if (s->state != 1 || B > s->bctx) return 0;
+    uint16_t *iq = (uint16_t *)s->in_buf;
+    if (iq && B < s->bctx) memset(iq + B * cfg->in_cols, 0, (size_t)(s->bctx - B) * cfg->in_cols * 2u);
+    s->prefilling = 1;
+    s->prefill_B = B;
+    s->quant_row_ns = 0;
+    return 1;
+}
+static void dense_npu_quant_range(DenseNpuState *s, const DenseNpuCfg *cfg, uint64_t t, uint64_t col0, const float *v, uint64_t n) {
+    if (!s->prefilling || !v || !s->in_buf || t >= s->prefill_B || col0 + n > cfg->in_cols) return;
+    uint16_t *qo = (uint16_t *)s->in_buf + t * cfg->in_cols + col0;
+    for (uint64_t i = 0; i < n; ++i) {
+        double q = (double)v[i] / (double)s->in_scale - (double)s->in_off;
+        long r = lround(q);
+        if (r < 0) r = 0;
+        if (r > 65535) r = 65535;
+        qo[i] = (uint16_t)r;
+    }
+}
+static void dense_npu_quant_row(DenseNpuState *s, const DenseNpuCfg *cfg, uint64_t t, const float *row) {
+    if (!s->prefilling || !row || t >= s->prefill_B) return;
+    uint64_t t0 = accel_now_ns();
+    dense_npu_quant_range(s, cfg, t, 0u, row, cfg->in_cols);
+    __atomic_fetch_add(&s->quant_row_ns, (uint64_t)(accel_now_ns() - t0), __ATOMIC_RELAXED);
+}
+static void dense_npu_done(DenseNpuState *s) { if (s->prefilling) s->prefilling = 0; }
+
+static void *dense_npu_worker(void *arg) {
+    DenseNpuState *s = (DenseNpuState *)arg;
+    qnn_graph_execute_fn graph_execute = (qnn_graph_execute_fn)s->graph_execute;
+    s->npu_t0 = accel_now_ns();
+    uint64_t rc = graph_execute(s->graph, s->in_t, 1u, s->out_t, 1u, NULL, NULL);
+    s->npu_t1 = accel_now_ns();
+    s->rc = rc == 0 ? 0 : 1;
+    return NULL;
+}
+static int dense_npu_start(DenseNpuState *s, const DenseNpuCfg *cfg, uint64_t il, uint64_t B, uint64_t cols) {
+    if (!dense_npu_ensure(s, cfg) || il != s->layer || B == 0u || B > 1024u || cols != cfg->in_cols) return 0;
+    if (s->state == 0 && dense_npu_init(s, cfg) != 0) s->state = -1;
+    if (s->state != 1 || B > s->bctx) return 0;
+    s->launched = 0;
+    s->rc = 1;
+    s->launch_t0 = accel_now_ns();
+    s->cpu_start_ns = s->launch_t0;
+    if (pthread_create(&s->thread, NULL, dense_npu_worker, s) != 0) {
+        fprintf(stderr, "%s: pthread_create failed; CPU fallback\n", cfg->tag);
+        return 0;
+    }
+    s->launched = 1;
+    return 1;
+}
+static void dense_npu_maybe_dump(DenseNpuState *s, const DenseNpuCfg *cfg, uint64_t B) {
+    const char *dp = getenv(cfg->dump_env);
+    if (!dp || !*dp || !s->out_buf) return;
+    FILE *f = fopen(dp, "wb");
+    if (!f) return;
+    const uint16_t *raw = (const uint16_t *)s->out_buf;
+    uint64_t total = B * cfg->out_rows;
+    for (uint64_t i = 0; i < total; ++i) {
+        float v = ((float)raw[i] + (float)s->out_off) * s->out_scale;
+        fwrite(&v, sizeof(float), 1u, f);
+    }
+    fclose(f);
+}
+static int dense_npu_wait(DenseNpuState *s, const DenseNpuCfg *cfg, uint64_t il, uint64_t B, uint64_t rows, uint64_t cpu0, uint64_t cpu1) {
+    if (!s->launched) return 0;
+    pthread_join(s->thread, NULL);
+    s->launched = 0;
+    s->wait_t1 = accel_now_ns();
+    s->join_t = s->wait_t1;
+    if (s->rc != 0) {
+        fprintf(stderr, "%s: graphExecute failed il=%llu rc; CPU fallback\n", cfg->tag, (unsigned long long)il);
+        return 0;
+    }
+    if (rows != cfg->out_rows || B > s->bctx) return 0;
+    double npu_ns = s->npu_t1 - s->npu_t0;
+    double cpu_ns = (double)cpu1 - (double)cpu0;
+    if (cpu_ns < 0.0) cpu_ns = 0.0;
+    double o0 = (double)cpu0 > s->npu_t0 ? (double)cpu0 : s->npu_t0;
+    double o1 = (double)cpu1 < s->npu_t1 ? (double)cpu1 : s->npu_t1;
+    double overlap_ns = o1 > o0 ? o1 - o0 : 0.0;
+    double wall_ns = s->wait_t1 - s->launch_t0;
+    s->calls++;
+    s->totals_npu_ms += npu_ns / 1e6;
+    s->totals_cpu_ms += cpu_ns / 1e6;
+    s->totals_overlap_ms += overlap_ns / 1e6;
+    s->totals_wait_ms += wall_ns / 1e6;
+    s->totals_wall_ms += wall_ns / 1e6;
+    if (s->verbose) {
+        fprintf(stderr, "%s: il=%llu B=%llu npu_ms=%.3f cpu_work_ms=%.3f overlap_ms=%.3f block_ms=%.3f critical_without_overlap_ms=%.3f quant_ms=0.000 dequant_ms=0.000 wall_ms=%.3f\n",
+                cfg->tag, (unsigned long long)il, (unsigned long long)B, npu_ns / 1e6, cpu_ns / 1e6,
+                overlap_ns / 1e6, wall_ns / 1e6, (npu_ns + cpu_ns - overlap_ns) / 1e6, wall_ns / 1e6);
+    }
+    dense_npu_maybe_dump(s, cfg, B);
+    return 1;
+}
+
+// Attention output hook exports.
+int q4_attn_npu_prepare(uint64_t il, uint64_t B, uint64_t cols) {
+    return dense_npu_prepare(&g_attn, &g_attn_cfg, il, B, cols);
+}
+void q4_attn_npu_quant_cols(uint64_t t, uint64_t col0, const float *v, uint64_t n) {
+    dense_npu_quant_range(&g_attn, &g_attn_cfg, t, col0, v, n);
+}
+void q4_attn_npu_quant_row(uint64_t t, const float *row) {
+    dense_npu_quant_row(&g_attn, &g_attn_cfg, t, row);
+}
+void q4_attn_npu_done(void) { dense_npu_done(&g_attn); }
+int q4_attn_npu_start(uint64_t il, uint64_t B, uint64_t cols) {
+    return dense_npu_start(&g_attn, &g_attn_cfg, il, B, cols);
+}
+int q4_attn_npu_wait(uint64_t il, uint64_t B, uint64_t rows, uint64_t cpu0, uint64_t cpu1) {
+    return dense_npu_wait(&g_attn, &g_attn_cfg, il, B, rows, cpu0, cpu1);
+}
+const uint16_t *q4_attn_npu_out_i16_data(void) { return (const uint16_t *)g_attn.out_buf; }
+float q4_attn_npu_out_i16_scale(void) { return g_attn.out_scale; }
+int32_t q4_attn_npu_out_i16_off(void) { return g_attn.out_off; }
+
+// Shared-FFN hook exports.
+int q4_ffn_npu_prepare(uint64_t il, uint64_t B, uint64_t cols) {
+    return dense_npu_prepare(&g_ffn, &g_ffn_cfg, il, B, cols);
+}
+void q4_ffn_npu_quant_row(uint64_t t, const float *row) {
+    dense_npu_quant_row(&g_ffn, &g_ffn_cfg, t, row);
+}
+void q4_ffn_npu_done(void) { dense_npu_done(&g_ffn); }
+int q4_ffn_npu_start(uint64_t il, uint64_t B, uint64_t cols) {
+    return dense_npu_start(&g_ffn, &g_ffn_cfg, il, B, cols);
+}
+int q4_ffn_npu_pending(uint64_t il) {
+    return g_ffn.launched && il == g_ffn.layer ? 1 : 0;
+}
+void q4_ffn_npu_route_cpu_begin(void) {
+    if (g_ffn.launched) g_ffn.cpu_start_ns = accel_now_ns();
+}
+int q4_ffn_npu_route_wait(uint64_t il, uint64_t B) {
+    uint64_t cpu1 = accel_now_ns();
+    uint64_t cpu0 = (uint64_t)g_ffn.cpu_start_ns;
+    return dense_npu_wait(&g_ffn, &g_ffn_cfg, il, B, g_ffn_cfg.out_rows, cpu0, cpu1);
+}
+const uint16_t *q4_ffn_npu_out_i16_data(void) { return (const uint16_t *)g_ffn.out_buf; }
+float q4_ffn_npu_out_i16_scale(void) { return g_ffn.out_scale; }
+int32_t q4_ffn_npu_out_i16_off(void) { return g_ffn.out_off; }
+
