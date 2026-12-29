@@ -1600,7 +1600,7 @@ static void q4_hc_run(void (*fn)(void *, uint64_t), void *ctx, uint64_t B) {
 }
 typedef struct {
     const float *hc; const float *nw;
-    float *norm_batch; float *hcnorm_batch;
+    float *hcnorm_batch;
     const float *lo; const float *ga; const float *hnb;
     float *inject; float *lo_batch; float *mixed;
 } Q4PrefillHcCtx;
@@ -1680,13 +1680,12 @@ static void q4_prefill_hc_norm_row(void *vc, uint64_t t) {
 
 void q4_prefill_hc_norm(uint64_t B, const float *hc, size_t hc_len,
                         const uint8_t *w, size_t wlen, uint64_t norm_w,
-                        float *norm_batch, size_t nb_len,
                         float *hcnorm_batch, size_t hnb_len) {
-    (void)hc_len; (void)wlen; (void)nb_len; (void)hnb_len;
+    (void)hc_len; (void)wlen; (void)hnb_len;
     uint64_t thc0 = q4kv_now_ns();
     Q4PrefillHcCtx c;
     c.hc = hc; c.nw = (const float *)(w + norm_w);
-    c.norm_batch = norm_batch; c.hcnorm_batch = hcnorm_batch;
+    c.hcnorm_batch = hcnorm_batch;
     c.lo = NULL; c.ga = NULL; c.hnb = NULL; c.inject = NULL; c.lo_batch = NULL; c.mixed = NULL;
     q4_hc_run(q4_prefill_hc_norm_row, &c, B);
     g_pref_hc_norm_ns += q4kv_now_ns() - thc0;
@@ -1707,7 +1706,7 @@ void q4_prefill_hc_lo(uint64_t B, const float *lo, size_t lo_len, float *inject,
     uint64_t t0 = q4kv_now_ns();
     Q4PrefillHcCtx c;
     c.lo = lo; c.inject = inject; c.lo_batch = lo_batch;
-    c.hc = NULL; c.nw = NULL; c.norm_batch = NULL; c.hcnorm_batch = NULL;
+    c.hc = NULL; c.nw = NULL; c.hcnorm_batch = NULL;
     c.ga = NULL; c.hnb = NULL; c.mixed = NULL;
     q4_hc_run(q4_prefill_hc_lo_row, &c, B);
     g_pref_hc_lo_ns += q4kv_now_ns() - t0;
@@ -1749,7 +1748,7 @@ void q4_prefill_hc_gate(uint64_t B, const float *hnb, size_t hnb_len,
     uint64_t thg0 = q4kv_now_ns();
     Q4PrefillHcCtx c;
     c.hnb = hnb; c.ga = ga; c.mixed = mixed;
-    c.hc = NULL; c.nw = NULL; c.norm_batch = NULL; c.hcnorm_batch = NULL;
+    c.hc = NULL; c.nw = NULL; c.hcnorm_batch = NULL;
     c.lo = NULL; c.inject = NULL; c.lo_batch = NULL;
     q4_hc_run(q4_prefill_hc_gate_row, &c, B);
     g_pref_hc_gate_ns += q4kv_now_ns() - thg0;
@@ -1795,7 +1794,7 @@ void q4_prefill_hc_combine(uint64_t B, float *hc, size_t hc_len,
     uint64_t thc0 = q4kv_now_ns();
     Q4PrefillHcCtx c;
     c.hc = hc; c.mixed = (float *)lin; c.inject = (float *)inject;
-    c.nw = NULL; c.norm_batch = NULL; c.hcnorm_batch = NULL;
+    c.nw = NULL; c.hcnorm_batch = NULL;
     c.lo = NULL; c.ga = NULL; c.hnb = NULL; c.lo_batch = NULL;
     q4_hc_run(q4_prefill_hc_combine_row, &c, B);
     g_pref_hc_comb_ns += q4kv_now_ns() - thc0;

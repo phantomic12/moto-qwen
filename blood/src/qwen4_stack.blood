@@ -74,7 +74,7 @@ shareable extern service Q4Simd {
     fn q4_kv_auto_load(model_hash: u64, prompt_ids: [u64], mut ids: [u64], mut logits: [f32], mut states: [f32], mut conv: [f32], mut ple: [f32], min_tokens: u64) -> u64 = "q4_kv_auto_load";
     fn q4_prefill_recr_layer(B: u64, slot: u64, qa: [f32], baa: [f32], w: [u8], dt_w: u64, a_w: u64, conv_w: u64, norm_w: u64, mut states: [f32], mut conv_hist: [f32], mut final_all: [f32]) = "q4_prefill_recr_layer";
     fn q4_kv_prefill_attn_all(slot: u64, start: u64, B: u64, qn: [f32], gate: [f32], mut gated: [f32]) = "q4_kv_prefill_attn_all";
-    fn q4_prefill_hc_norm(B: u64, hc: [f32], w: [u8], norm_w: u64, mut norm_batch: [f32], mut hcnorm_batch: [f32]) = "q4_prefill_hc_norm";
+    fn q4_prefill_hc_norm(B: u64, hc: [f32], w: [u8], norm_w: u64, mut hcnorm_batch: [f32]) = "q4_prefill_hc_norm";
     fn q4_prefill_hc_lo(B: u64, lo: [f32], mut inject: [f32], mut lo_batch: [f32]) = "q4_prefill_hc_lo";
     fn q4_prefill_hc_gate(B: u64, hnb: [f32], ga: [f32], mut mixed: [f32]) = "q4_prefill_hc_gate";
     fn q4_prefill_hc_combine(B: u64, mut hc: [f32], lin: [f32], inject: [f32]) = "q4_prefill_hc_combine";
@@ -1070,21 +1070,18 @@ fn max_diff_file(path: str, a: [f32], n: u64) -> f32 needs { std.sys.Fs } {
     mx
 }
 
-fn prefill_hc_mix(m: bl.model.Model, all: [u8], il: u64, is_ffn: bool, hc_batch: [f32], B: u64, mut mixed_batch: Vec<f32>, mut inject_batch: Vec<f32>, cp: bool) needs { std.sys.Env, Q4Simd } {
+fn prefill_hc_mix(m: bl.model.Model, all: [u8], il: u64, is_ffn: bool, hc_batch: [f32], B: u64, mut hcnorm_batch: Vec<f32>, mut lo_all: Vec<f32>, mut lo_batch: Vec<f32>, mut gate_all: Vec<f32>, mut mixed_batch: Vec<f32>, mut inject_batch: Vec<f32>, cp: bool) needs { std.sys.Env, Q4Simd } {
     let bhc: bool = prefill_batched_hc_env()
     let stag: str = if is_ffn { "ffn" } else { "attn" }
     let wname: str = if is_ffn { "blk.$il.hc_ffn_norm.weight" } else { "blk.$il.hc_attn_norm.weight" }
     let dname: str = if is_ffn { "blk.$il.hc_ffn_down_inject.weight" } else { "blk.$il.hc_attn_down_inject.weight" }
     let uname: str = if is_ffn { "blk.$il.hc_ffn_up.weight" } else { "blk.$il.hc_attn_up.weight" }
     let (wn, _twn) = tensor_mt(m, all, wname)
-    let norm_batch: Vec<f32> = Vec.filled<f32>(B * 8192u64, 0.0f32)
-    let hcnorm_batch: Vec<f32> = Vec.filled<f32>(B * 8192u64, 0.0f32)
     let tcn0: u64 = if cp { std.perf.now_ns() } else { 0u64 }
-    Q4Simd.q4_prefill_hc_norm(B, hc_batch, all, wn, mut norm_batch, mut hcnorm_batch)
+    Q4Simd.q4_prefill_hc_norm(B, hc_batch, all, wn, mut hcnorm_batch)
     if cp { Q4Simd.q4_chunk_prof_add(18u64, std.perf.now_ns() - tcn0) }
     let (doff, dty) = tensor_mt(m, all, dname)
     let hnb: [f32] = hcnorm_batch.view_of()
-    let lo_all: Vec<f32> = Vec.filled<f32>(B * 260u64, 0.0f32)
     let tcp0: u64 = if cp { std.perf.now_ns() } else { 0u64 }
     if bhc {
         Q4Simd.q4_gpu_gemm_hc_f32(all, doff, 260u64, 8192u64, dty, hnb, B, mut lo_all)
@@ -1093,12 +1090,9 @@ fn prefill_hc_mix(m: bl.model.Model, all: [u8], il: u64, is_ffn: bool, hc_batch:
     }
     if cp { Q4Simd.q4_chunk_prof_add(19u64, std.perf.now_ns() - tcp0) }
     let lo: [f32] = lo_all.view_of()
-    let lo_batch: Vec<f32> = Vec.with_capacity<f32>(B * 256u64)
-    for i in 0..B * 256u64 { lo_batch.push(0.0f32) }
     Q4Simd.q4_prefill_hc_lo(B, lo, mut inject_batch, mut lo_batch)
     let (uoff, uty) = tensor_mt(m, all, uname)
     let lob: [f32] = lo_batch.view_of()
-    let gate_all: Vec<f32> = Vec.filled<f32>(B * 8192u64, 0.0f32)
     let tcp1: u64 = if cp { std.perf.now_ns() } else { 0u64 }
     if bhc {
         Q4Simd.q4_gpu_gemm_hc_f32(all, uoff, 8192u64, 256u64, uty, lob, B, mut gate_all)
@@ -1524,6 +1518,12 @@ fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u6
     let recr_spin_ns: u64 = 0u64
     let recr_barriers: u64 = 0u64
     let hc_batch: Vec<f32> = Vec.filled<f32>(B * 8192u64, 0.0f32)
+    let hcnorm_scratch: Vec<f32> = Vec.filled<f32>(B * 8192u64, 0.0f32)
+    let lo_scratch: Vec<f32> = Vec.filled<f32>(B * 260u64, 0.0f32)
+    let lob_scratch: Vec<f32> = Vec.filled<f32>(B * 256u64, 0.0f32)
+    let gate_scratch: Vec<f32> = Vec.filled<f32>(B * 8192u64, 0.0f32)
+    let mixed_scratch: Vec<f32> = Vec.filled<f32>(B * 2048u64, 0.0f32)
+    let inject_scratch: Vec<f32> = Vec.filled<f32>(B * 4u64, 0.0f32)
     for t in 0..B {
         let tok: u64 = ids[start + t]
         let emb: [f32; 2048] = [0.0f32; 2048]
@@ -1548,19 +1548,17 @@ fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u6
             if cp { Q4Simd.q4_chunk_prof_add(10u64, tp1 - tp0) }
         }
         let th0: u64 = std.perf.now_ns()
-        let attn_mixed: Vec<f32> = Vec.filled<f32>(B * 2048u64, 0.0f32)
-        let inject_a: Vec<f32> = Vec.filled<f32>(B * 4u64, 0.0f32)
         let hcb: [f32] = hc_batch.view_of()
         let hgm0: u64 = Q4Simd.q4_gpu_prof_ns()
         let hgb0: u64 = Q4Simd.q4_gpu_prof_bytes()
         let thcm0: u64 = if cp { std.perf.now_ns() } else { 0u64 }
-        prefill_hc_mix(m, all, il, false, hcb, B, mut attn_mixed, mut inject_a, cp)
+        prefill_hc_mix(m, all, il, false, hcb, B, mut hcnorm_scratch, mut lo_scratch, mut lob_scratch, mut gate_scratch, mut mixed_scratch, mut inject_scratch, cp)
         if cp { Q4Simd.q4_chunk_prof_add(8u64, std.perf.now_ns() - thcm0) }
         hc_gpu_ns += Q4Simd.q4_gpu_prof_ns() - hgm0
         hc_gpu_b += Q4Simd.q4_gpu_prof_bytes() - hgb0
         t_hc_ns += std.perf.now_ns() - th0
         let lin_batch: Vec<f32> = Vec.filled<f32>(B * 2048u64, 0.0f32)
-        let am: [f32] = attn_mixed.view_of()
+        let am: [f32] = mixed_scratch.view_of()
         if (il % 4u64) == 3u64 {
             let ta0: u64 = std.perf.now_ns()
             let fgm0: u64 = Q4Simd.q4_gpu_prof_ns()
@@ -1586,29 +1584,27 @@ fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u6
             t_ar_ns += std.perf.now_ns() - ta0
         }
         let th1: u64 = std.perf.now_ns()
-        let ia: [f32] = inject_a.view_of()
+        let ia: [f32] = inject_scratch.view_of()
         let lb: [f32] = lin_batch.view_of()
         let tcmb0: u64 = if cp { std.perf.now_ns() } else { 0u64 }
         Q4Simd.q4_prefill_hc_combine(B, mut hc_batch, lb, ia)
         if cp { Q4Simd.q4_chunk_prof_add(9u64, std.perf.now_ns() - tcmb0) }
-        let ffn_mixed: Vec<f32> = Vec.filled<f32>(B * 2048u64, 0.0f32)
-        let inject_f: Vec<f32> = Vec.filled<f32>(B * 4u64, 0.0f32)
         let hcb2: [f32] = hc_batch.view_of()
         let hgm1: u64 = Q4Simd.q4_gpu_prof_ns()
         let hgb1: u64 = Q4Simd.q4_gpu_prof_bytes()
         let thcm1: u64 = if cp { std.perf.now_ns() } else { 0u64 }
-        prefill_hc_mix(m, all, il, true, hcb2, B, mut ffn_mixed, mut inject_f, cp)
+        prefill_hc_mix(m, all, il, true, hcb2, B, mut hcnorm_scratch, mut lo_scratch, mut lob_scratch, mut gate_scratch, mut mixed_scratch, mut inject_scratch, cp)
         if cp { Q4Simd.q4_chunk_prof_add(8u64, std.perf.now_ns() - thcm1) }
         hc_gpu_ns += Q4Simd.q4_gpu_prof_ns() - hgm1
         hc_gpu_b += Q4Simd.q4_gpu_prof_bytes() - hgb1
         t_hc_ns += std.perf.now_ns() - th1
         let ffn_batch: Vec<f32> = Vec.filled<f32>(B * 2048u64, 0.0f32)
-        let fm: [f32] = ffn_mixed.view_of()
+        let fm: [f32] = mixed_scratch.view_of()
         let tf0: u64 = std.perf.now_ns()
         prefill_ffn(m, all, il, fm, B, mut ffn_batch, cp)
         t_ffn_ns += std.perf.now_ns() - tf0
         let th2: u64 = std.perf.now_ns()
-        let ifa: [f32] = inject_f.view_of()
+        let ifa: [f32] = inject_scratch.view_of()
         let fb: [f32] = ffn_batch.view_of()
         let tcmb1: u64 = if cp { std.perf.now_ns() } else { 0u64 }
         Q4Simd.q4_prefill_hc_combine(B, mut hc_batch, fb, ifa)
