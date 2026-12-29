@@ -2478,3 +2478,32 @@ Median section table (same 3 runs):
 | lm_head_sampling | 94.5 |
 | remainder | 189.0 |
 | **Chunk total** | **62,221.7** |
+
+## Step 50: measure routed-MoE weight-decode waste
+
+Diagnostic env `Q4_MOE_WASTE_LOG=1` with `Q4_MOE_WASTE_LAYER` adds per-expert
+lines: token count, 8-token tile hits, gate/up/down row calls, decoded block
+counts, decoded bytes and unique expert bytes. Row calls are counted in
+`q4_moe_gate_row` and `q4_moe_down_row`/`q4_moe_down_tile`; the fast kernels
+and the row-decode path decode each 256-weight block once per output row per
+expert and reuse it across all token tiles.
+
+Layer 0 (226 active experts, gate/up IQ1_S, down IQ2_XXS), cooled chunk profile
+`bench/pref_kernel_fa6_waste_l0` at 2,488.3 MHz average big-core clock:
+
+- total decoded bytes: 153,665,536 (153.7 MB)
+- unique expert bytes: 153,665,536 (153.7 MB)
+- decoded/unique ratio: **1.000000**
+- gate/up rows: 115,712 (= 226 x 512); gate blocks 925,696 (= rows x 8), up blocks 925,696
+- down rows: 462,848 (= 226 x 2048), down blocks 925,696 (= rows x 2)
+- per-expert example `e=0 cnt=33 tiles8=5`: 512 gate/up rows, 4096 gate blocks,
+  4096 up blocks, 2048 down rows, 4096 down blocks, decoded 679,936 bytes,
+  unique 679,936 bytes.
+
+The expected per-tile re-decode waste is not present in this tree. Per-expert
+`(etok, ew)` grouping already exists (built once after routing), and every
+gate/up/down kernel has weight-block decode in the outer `bi` loop with the
+token-tile loop `t0` inside it; the non-fast row path decodes each row once
+(`q4_row_decode`) before all tokens. The ceiling ratio for the proposed
+schedule change is therefore 1.0: no decoded weight bytes can be removed by
+grouping token tiles.

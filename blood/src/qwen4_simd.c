@@ -17444,10 +17444,13 @@ typedef struct {
     const int16_t **ssp;
     float *gh;
     float *uh;
+    int waste;
+    uint64_t dec_rows;
 } Q4MoeGateCtx;
 
 static void q4_moe_gate_row(void *vc, uint64_t r) {
     Q4MoeGateCtx *c = (Q4MoeGateCtx *)vc;
+    if (c->waste) __atomic_fetch_add(&c->dec_rows, 1, __ATOMIC_RELAXED);
     uint64_t goff = c->gate_base + r * c->rb;
     uint64_t uoff = c->up_base + r * c->rb;
     int row_once = q4_row_decode_once_enabled() && q4_sdot_enabled() && !q4_moe_dot8_enabled() &&
@@ -17614,10 +17617,13 @@ typedef struct {
     const float *wl;
     const uint16_t *tok;
     float *out;
+    int waste;
+    uint64_t dec_rows;
 } Q4MoeDownCtx;
 
 static void q4_moe_down_row(void *vc, uint64_t r) {
     Q4MoeDownCtx *c = (Q4MoeDownCtx *)vc;
+    if (c->waste) __atomic_fetch_add(&c->dec_rows, 1, __ATOMIC_RELAXED);
     uint64_t roff = c->down_base + r * c->rb;
     int row_once = q4_row_decode_once_enabled() && q4_sdot_enabled() && !q4_moe_dot8_enabled() &&
                    (c->op == Q4_OP_IQ2XXS || c->op == Q4_OP_IQ2XS);
@@ -17720,6 +17726,7 @@ static void q4_moe_down_tile(void *vc, uint64_t tb) {
     int fast = q4_moe_fast_down_ok(c->op);
     for (uint64_t kk = 0; kk < kk_n; ++kk) {
         uint64_t r = r0 + kk;
+        if (c->waste) __atomic_fetch_add(&c->dec_rows, 1, __ATOMIC_RELAXED);
         uint64_t roff = c->down_base + r * c->rb;
         if (fast) {
             int ft = q4_prefill_moe_tile();
@@ -17854,6 +17861,7 @@ static uint64_t g_moe_down_bar = 0;
 static uint64_t g_moe_gt_ns[4], g_moe_dt_ns[4];
 static uint64_t g_moe_gt_tok[4], g_moe_dt_tok[4];
 static uint64_t g_moe_gt_calls[4], g_moe_dt_calls[4];
+static uint64_t g_moe_rtr_mm_ns = 0, g_moe_rtr_fin_ns = 0;
 static int q4_moe_op_idx(int op) {
     return op == Q4_OP_IQ1S ? 0 : (op == Q4_OP_IQ1M ? 1 : (op == Q4_OP_IQ2XXS ? 2 : 3));
 }
@@ -17862,6 +17870,7 @@ void q4_moe_pref_stats_reset(void) {
     g_moe_quant_ns = 0; g_moe_group_ns = 0; g_moe_gather_ns = 0; g_moe_hquant_ns = 0;
     g_moe_gate_ns = 0; g_moe_down_ns = 0; g_moe_spin_gate_ns = 0; g_moe_spin_down_ns = 0;
     g_moe_gate_bar = 0; g_moe_down_bar = 0;
+    g_moe_rtr_mm_ns = 0; g_moe_rtr_fin_ns = 0;
     memset(g_moe_gt_ns, 0, sizeof g_moe_gt_ns);
     memset(g_moe_dt_ns, 0, sizeof g_moe_dt_ns);
     memset(g_moe_gt_tok, 0, sizeof g_moe_gt_tok);
@@ -17878,12 +17887,13 @@ void q4_moe_pref_stats_print(void) {
             (unsigned long long)g_moe_stat_new, (unsigned long long)g_moe_stat_experts,
             (unsigned long long)g_moe_stat_bytes, bpt, bpt_mb, ms, floor_ms,
             g_moe_stat_new ? floor_ms / (double)g_moe_stat_new : 0.0);
-    fprintf(stderr, "prefill_moe_detail: route_quant_ms=%.1f group_ms=%.1f gather_ms=%.1f hquant_ms=%.1f gateup_ms=%.1f down_ms=%.1f gate_spin_ms=%.1f down_spin_ms=%.1f flags=%llu/%llu\n",
+    fprintf(stderr, "prefill_moe_detail: route_quant_ms=%.1f group_ms=%.1f gather_ms=%.1f hquant_ms=%.1f gateup_ms=%.1f down_ms=%.1f gate_spin_ms=%.1f down_spin_ms=%.1f flags=%llu/%llu router_mm_ms=%.1f router_fin_ms=%.1f\n",
             (double)g_moe_quant_ns / 1e6, (double)g_moe_group_ns / 1e6,
             (double)g_moe_gather_ns / 1e6, (double)g_moe_hquant_ns / 1e6,
             (double)g_moe_gate_ns / 1e6, (double)g_moe_down_ns / 1e6,
             (double)g_moe_spin_gate_ns / 1e6, (double)g_moe_spin_down_ns / 1e6,
-            (unsigned long long)g_moe_gate_bar, (unsigned long long)g_moe_down_bar);
+            (unsigned long long)g_moe_gate_bar, (unsigned long long)g_moe_down_bar,
+            (double)g_moe_rtr_mm_ns / 4e6, (double)g_moe_rtr_fin_ns / 4e6);
     fprintf(stderr, "prefill_moe_types: IQ1S gate_ms=%.1f gmac=%.1f gmac_s=%.2f | IQ1M gate_ms=%.1f gmac=%.1f gmac_s=%.2f | IQ2XXS gate_ms=%.1f gmac=%.1f gmac_s=%.2f down_ms=%.1f gmac=%.1f gmac_s=%.2f | IQ2XS down_ms=%.1f gmac=%.1f gmac_s=%.2f | tot_ms=%.1f tot_gmac=%.1f tot_gmac_s=%.2f\n",
             (double)g_moe_gt_ns[0] / 1e6, (double)g_moe_gt_tok[0] * 2.0 * 512.0 * 2048.0 / 1e9,
             g_moe_gt_ns[0] ? (double)g_moe_gt_tok[0] * 2.0 * 512.0 * 2048.0 / (double)g_moe_gt_ns[0] : 0.0,
@@ -18050,14 +18060,19 @@ static void q4_moe_route_tile_row(void *vc, uint64_t ti) {
     for (int k = 0; k < 4; ++k)
         xs[k] = c->x + (t0 + (uint64_t)(k < (int)nt ? k : 0)) * 2048u;
     float logits[4][256];
+    uint64_t rmm0 = q4_now_ns();
     for (uint64_t r = 0; r < 256u; ++r) {
         float v[4];
         q4_dot_f32_tok4(c->w, c->w_ginp + r * 8192u, xs, 2048u, v);
         logits[0][r] = v[0]; logits[1][r] = v[1];
         logits[2][r] = v[2]; logits[3][r] = v[3];
     }
+    uint64_t rmm1 = q4_now_ns();
     for (uint64_t k = 0; k < nt; ++k)
         q4_moe_route_finish(c, t0 + k, logits[k]);
+    uint64_t rmm2 = q4_now_ns();
+    __atomic_fetch_add(&g_moe_rtr_mm_ns, rmm1 - rmm0, __ATOMIC_RELAXED);
+    __atomic_fetch_add(&g_moe_rtr_fin_ns, rmm2 - rmm1, __ATOMIC_RELAXED);
 }
 
 static int q4_moe_route_par_enabled(void) {
@@ -18237,6 +18252,14 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
     }
     uint64_t t_expert0 = q4_now_ns();
     if (q4_chunk_prof_enabled()) q4_chunk_prof_add(7u, t_expert0 - t_moe0);
+    int waste_log = 0, waste_layer = 0;
+    {
+        const char *wl = getenv("Q4_MOE_WASTE_LOG");
+        const char *wly = getenv("Q4_MOE_WASTE_LAYER");
+        waste_log = (wl && *wl && *wl != '0') ? 1 : 0;
+        waste_layer = (wly && *wly) ? atoi(wly) : 0;
+    }
+    uint64_t w_dec_bytes = 0, w_uniq_bytes = 0, w_gu_rows = 0, w_down_rows = 0, w_experts = 0;
     for (uint64_t gi = 0; gi < (npu_block_done ? 0u : ng); ++gi) {
         uint64_t e = elist[gi];
         uint64_t cnt = eoff[e + 1u] - eoff[e];
@@ -18279,6 +18302,8 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
         gc.stride = gate_stride; gc.rb = gate_rb;
         gc.cnt = cnt; gc.q8p = q8p; gc.qdp = qdp; gc.bsp = bsp; gc.ssp = ssp;
         gc.gh = gh; gc.uh = uh;
+        int do_waste = waste_log && (waste_layer < 0 || (uint64_t)waste_layer == il);
+        gc.waste = do_waste; gc.dec_rows = 0;
         uint64_t t_pg0 = q4_now_ns();
         uint64_t t_sg0 = q4_pool_spin_ns();
         uint64_t t_bg0 = q4_pool_barriers();
@@ -18337,6 +18362,7 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
         dc.stride = down_stride; dc.rb = down_rb;
         dc.cnt = cnt; dc.q8p = hq8p; dc.qdp = hqdp; dc.bsp = hbsp; dc.ssp = hsp;
         dc.wl = weights; dc.tok = toks; dc.out = out;
+        dc.waste = do_waste; dc.dec_rows = 0;
         uint64_t t_pd0 = q4_now_ns();
         uint64_t t_sd0 = q4_pool_spin_ns();
         uint64_t t_bd0 = q4_pool_barriers();
@@ -18347,6 +18373,21 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
         { int oi = q4_moe_op_idx(down_op); g_moe_dt_ns[oi] += q4_now_ns() - t_pd0; g_moe_dt_tok[oi] += cnt; g_moe_dt_calls[oi]++; }
         g_moe_spin_down_ns += q4_pool_spin_ns() - t_sd0;
         g_moe_down_bar += q4_pool_barriers() - t_bd0;
+        if (do_waste) {
+            uint64_t tiles8 = (cnt + 7u) / 8u;
+            uint64_t gate_blocks = gc.dec_rows * 8u;
+            uint64_t down_blocks = dc.dec_rows * 2u;
+            uint64_t dec_bytes = gc.dec_rows * 2u * gate_rb + dc.dec_rows * down_rb;
+            uint64_t uniq_bytes = 2u * gate_stride + down_stride;
+            w_dec_bytes += dec_bytes; w_uniq_bytes += uniq_bytes;
+            w_gu_rows += gc.dec_rows; w_down_rows += dc.dec_rows; w_experts++;
+            fprintf(stderr, "moe_waste_expert: layer=%llu e=%llu cnt=%llu tiles8=%llu gu_rows=%llu gate_blocks=%llu up_blocks=%llu down_rows=%llu down_blocks=%llu decoded_bytes=%llu unique_bytes=%llu\n",
+                    (unsigned long long)il, (unsigned long long)e, (unsigned long long)cnt,
+                    (unsigned long long)tiles8, (unsigned long long)gc.dec_rows,
+                    (unsigned long long)gate_blocks, (unsigned long long)gate_blocks,
+                    (unsigned long long)dc.dec_rows, (unsigned long long)down_blocks,
+                    (unsigned long long)dec_bytes, (unsigned long long)uniq_bytes);
+        }
         uint64_t t_f0 = q4_now_ns();
         free(hq8); free(hqd); free(hbs); free(hq8p); free(hqdp); free(hbsp);
         free(hsum); free(hsp);
@@ -18358,6 +18399,13 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
             pthread_cond_signal(&rd.cv);
             pthread_mutex_unlock(&rd.mu);
         }
+    }
+    if (waste_log && (waste_layer < 0 || (uint64_t)waste_layer == il)) {
+        fprintf(stderr, "moe_waste_layer: layer=%llu experts=%llu gu_rows=%llu down_rows=%llu decoded_bytes=%llu unique_bytes=%llu ratio=%.6f\n",
+                (unsigned long long)il, (unsigned long long)w_experts,
+                (unsigned long long)w_gu_rows, (unsigned long long)w_down_rows,
+                (unsigned long long)w_dec_bytes, (unsigned long long)w_uniq_bytes,
+                w_uniq_bytes ? (double)w_dec_bytes / (double)w_uniq_bytes : 0.0);
     }
     {
         uint64_t t_expert1 = q4_now_ns();
