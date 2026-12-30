@@ -2128,3 +2128,65 @@ For the arm64 port: the NEON `q4_dot_iq*_q8_row` branches already dot without ro
 
 No phone binaries, no adb, no arm64 builds and no KV semantics changes were made in this pass.
 
+## Qwen4 arm64 NEON port and NEON IQ MoE fix (2026-12-30)
+
+Built the CPU-only arm64 Blood engine on the Fedora host with the archived NDK in Podman image `d4f828389f8a`:
+
+```
+BLOOD_STD_STORE=/home/yoav/blood/dev-std-store /home/yoav/blood/blood-stage1 build bl.qwen4stack.main --target android-arm64 --release -o bin/qwen4_stack_android
+```
+
+Archived NDK: `/home/yoav/blood/ndk/android-ndk-r27c`. Output: `bin/qwen4_stack_android` (1,173,664 bytes, ELF64 AArch64 PIE, sha256 `99d41fec820df90ce0844622091cd40c8279e5c3f9c3ee39af8a7a73d8e0e0b1`). `llvm-objdump` shows 2,974 `sdot` instructions, so the NEON dotprod paths are in the binary. Build fix: moved `q4_norm_ple_on` out of the NEON-only region in `blood/src/q4_kv.c` so the arm64 build compiles.
+
+Phone CPU-only runs must set every NPU hook to 0 (`Q4_QKV_NPU=0 Q4_ATTN_NPU=0 Q4_FFN_NPU=0 Q4_MOE_NPU=0 Q4_FULL_ATTN_NPU=0`), because unset NPU hooks default to on. `Q4_ACCEL=off` alone does not disable the NPU graphs. The `:8090` server was left running.
+
+### PPL gate
+
+x86 CPU gate: `sum_nll=148.21992870088565` (`nll_per_token=4.781288022609214`, `ppl=119.25785798015052`). On arm64 the CPU-only baseline and the current phone stack both give `sum_nll=148.5033031716549` (`nll_per_token=4.7904291345695125`, `ppl=120.35300521799144`), and the new binary gives the same arm64 value bit-for-bit. This is a pre-existing arm64/x86 arithmetic-order difference, not caused by this change. The 31-token PPL check passes at the arm64 baseline, not at the x86 number; that x86/arm64 difference is still open.
+
+### Q4_K batch coverage and per-thread rates
+
+Phone profiles show `type=Q4_K` with the batched/hcfast NEON rows for all three paths: `kind=qkv path=batched`, `kind=attn_oproj path=batched`, and `kind=hc path=hcfast`. Warm optimized-binary rates:
+
+| Path | 1T GMAC/s | 4T total GMAC/s | 4T GMAC/s per thread | current stack 4T total / per thread |
+|---|---:|---:|---:|---:|
+| Q4_K qkv | 31.137 | 71.537 | 17.88 | 81.677 / 20.42 |
+| Q4_K attn oproj | 30.666 | 68.687 | 17.17 | 76.584 / 19.15 |
+| Q4_K hc low-rank | 30.715 | 67.866 | 16.97 | 73.214 / 18.30 |
+
+Rates vary with phone clock/thermal state (earlier cold/new runs were lower). The NEON dotprod Q4_K batch path covers QKV, oproj and HC low-rank; the x86 scalar gap does not apply here.
+
+### NEON IQ decode microbenchmark and fix
+
+Pinned to CPU6 (`taskset 40`), 256 synthetic rows in memory, old vs new binary. Earlier unpinned runs moved between little and big cores, so those absolute rates were not reliable; these paired pinned numbers are:
+
+| Kernel | Old ns/row | Old GMAC/s | New ns/row | New GMAC/s |
+|---|---:|---:|---:|---:|
+| `q4_dot_iq1s_q8_row` 2048 | 291.41 | 7.03 | 291.41 | 7.03 |
+| IQ1_S packed 2048 | 255.35 | 8.02 | 253.40 | 8.08 |
+| `q4_dot_iq1m_q8_row_sum` 2048 | 564.47 | 3.63 | 485.86 | 4.22 |
+| IQ1_M packed 2048 | 412.33 | 4.97 | 409.82 | 5.00 |
+| `q4_dot_iq2xxs_q8_row` 2048 | 299.41 | 6.84 | 231.13 | 8.86 |
+| IQ2_XXS packed 2048 | 715.81 | 2.86 | 217.16 | 9.43 |
+| `q4_dot_iq2xs_q8_row` 512 | 130.56 | 3.92 | 97.04 | 5.28 |
+| IQ2_XS packed 512 | 201.21 | 2.54 | 68.63 | 7.46 |
+
+Old decoded-row reference in the same run: IQ1_S 6.80, IQ1_M 3.39, IQ2_XXS 7.99, IQ2_XS 4.58 GMAC/s. After the fix every `q4_dot1_packed` op is faster than the old decoded-row path.
+
+Change, keeping `Q4_USE_NEON` / `Q4_USE_AVX2` plus scalar fallback: moved `Q4_DOT4_TARGET` above its first use and marked the four `q4_dot_iq*_q8_row` kernels with the dotprod target attribute. Their NEON branches now pair 8-byte grid groups into 16-byte `vdotq_s32` operations instead of four 8-byte multiplies; IQ1_M still extracts two sums with `vpadd_s32` and keeps the original per-lane double order. `q4_dot1_packed` now has direct NEON branches for IQ1_S/IQ1_M/IQ2_XXS/IQ2_XS that load grid and sign vectors and dot them without the scalar sign-decode buffer; AVX2 and scalar paths are unchanged. Integer sums and double accumulation order match the prior paths.
+
+### Phone short prompt: optimized vs current stack
+
+The 20 GB model exceeds phone RAM/page cache, so the first run after idle pays UFS reads. These are warm alternating 4T pairs (`Q4_THREADS=4`, all NPU hooks 0, `Q4_KV=q8_0 Q4_PREFILL_BATCH=1024 Q4_PROFILE=1 Q4_CHUNK_PROFILE=1`, short prompt `What is 2+2?`, 31 prompt tokens, 7 emitted). Both binaries answered `2 + 2 = 4` with `OK 31 7 ...`.
+
+| Metric (4T) | Optimized median (runs) | Current stack median (runs) |
+|---|---:|---:|
+| Prefill ms/new token | 55.884 (58.452, 53.316) | 57.190 (55.033, 59.347) |
+| Decode ms/token | 202.988 (206.190, 199.789) | 212.681 (212.388, 212.975) |
+| Routed experts ms/token | 39.526 (40.423, 38.629) | 49.947 (51.570, 48.324) |
+| Routed-expert share | 19.5% (19.6%, 19.3%) | 23.5% (24.3%, 22.7%) |
+
+The fix cuts routed-expert decode by about 21% and total decode by about 4.6%; prefill is statistically tied within phone noise. Cold first-run prefill was 4,005.9 ms (129.2 ms/new token) due to UFS reads, so compare warm pairs. Optimized 1T warm short prompt: prefill 3,978 ms total (128.349 ms/new token), decode 432.533 ms/token, routed experts 95.176 ms/token (22.0% share).
+
+Remaining gaps: `q4_dot_iq1m_q8_row_sum` is still slower than the old decoded-row reference; IQ1_S row time is mostly 64 KB grid-table cache pressure; and the arm64 vs x86 PPL difference (`148.5033031716549` vs `148.21992870088565`) is not explained by this fix. x86 dense tuning was left untouched.
+

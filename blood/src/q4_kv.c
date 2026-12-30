@@ -1814,6 +1814,15 @@ typedef struct {
     float *inject; float *lo_batch; float *mixed;
 } Q4PrefillHcCtx;
 
+static int q4_norm_ple_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("Q4_NORM_PLE");
+        on = (!e || !*e || *e != '0') ? 1 : 0;
+    }
+    return on;
+}
+
 #if Q4KV_HAVE_NEON
 static int q4_norm_fast_on(void) {
     static int on = -1;
@@ -1861,14 +1870,6 @@ static void q4_prefill_hc_norm_row(void *vc, uint64_t t) {
     }
 }
 #else
-static int q4_norm_ple_on(void) {
-    static int on = -1;
-    if (on < 0) {
-        const char *e = getenv("Q4_NORM_PLE");
-        on = (!e || !*e || *e != '0') ? 1 : 0;
-    }
-    return on;
-}
 static void q4_prefill_hc_norm_row(void *vc, uint64_t t) {
     Q4PrefillHcCtx *c = (Q4PrefillHcCtx *)vc;
     const float eps = 0.000001f;
