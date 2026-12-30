@@ -96,6 +96,9 @@ shareable extern service Q4Simd {
     fn q4_prefill_hc_combine_i16(B: u64, mut hc: [f32]) = "q4_prefill_hc_combine_i16";
     fn q4_prefill_ple_emb(B: u64, ids: [u64], start: u64, w: [u8], ple_base: u64, mut out: [f32]) = "q4_prefill_ple_emb";
     fn q4_prefill_ple_post(B: u64, pka: [f32], pva: [f32], mut hc: [f32], w: [u8], w_nk: u64, w_nq: u64, w_nc: u64, w_pc: u64, mut ple_hist: [f32]) = "q4_prefill_ple_post";
+    fn q4_blood_hc_norm_quant(nx: [f32], w: [u8], wn: u64, mut hn: [f32], mut qd: [f32], mut q8: [i8]) = "q4_blood_hc_norm_quant";
+    fn q4_blood_hc_gate_mix(hn: [f32], hg: [f32], mut mixed: [f32]) = "q4_blood_hc_gate_mix";
+    fn q4_decode_recr_state(slot: u64, v_conv: [f32], k_norm: [f32], q_norm: [f32], beta_sig: [f32], gate: [f32], mut states: [f32], mut attn_out: [f32]) = "q4_decode_recr_state";
     fn q4_prefill_moe_layer(B: u64, il: u64, w: [u8], w_ginp: u64, w_sginp: u64, w_gate: u64, w_up: u64, w_down: u64, x: [f32], shx: [f32], mut out: [f32]) = "q4_prefill_moe_layer";
     fn q4_moe_pref_stats_reset() = "q4_moe_pref_stats_reset";
     fn q4_pref_prof_reset() = "q4_pref_prof_reset";
@@ -260,13 +263,16 @@ fn hc_mix(m: bl.model.Model, all: [u8], il: u64, is_ffn: bool, is_head: bool, hc
     let uname: str = if is_head { "output_hc_up.weight" } else if is_ffn { "blk.$il.hc_ffn_up.weight" } else { "blk.$il.hc_attn_up.weight" }
     let (wn, _twn) = tensor_mt(m, all, wname)
     let hc_norm: [f32; 8192] = [0.0f32; 8192]
-    for i in 0..8192u64 { hc_norm[i] = norm_x[i] * f32_at(all, wn + 4u64 * i) }
-    if do_dump { dump_f32("$sdir/l${il}_${stag}_hc_norm.bin", hc_norm, 8192u64) }
     let qd0: [f32; 256] = [0.0f32; 256]
     let q80: [i8; 8192] = [0i8; 8192]
-    bl.qwen4kern.quant_q8_0(hc_norm, 0u64, 8192u64, mut qd0, mut q80)
+    Q4Simd.q4_blood_hc_norm_quant(norm_x, all, wn, mut hc_norm, mut qd0, mut q80)
+    if do_dump { dump_f32("$sdir/l${il}_${stag}_hc_norm.bin", hc_norm, 8192u64) }
+    Q4Simd.q4_prof_add(20u64, std.perf.now_ns() - t_hc)
+    let t_hc21: u64 = std.perf.now_ns()
     let lo_inject: [f32; 260] = [0.0f32; 260]
     mv_q80(m, all, dname, 260u64, 8192u64, q80, qd0, mut lo_inject)
+    Q4Simd.q4_prof_add(21u64, std.perf.now_ns() - t_hc21)
+    let t_hc22: u64 = std.perf.now_ns()
     for h in 0..4u64 { inject[h] = lo_inject[256u64 + h] * 0.25f32 }
     if do_dump {
         let iv: [f32] = inject.view_of()
@@ -289,14 +295,11 @@ fn hc_mix(m: bl.model.Model, all: [u8], il: u64, is_ffn: bool, is_head: bool, hc
         if do_dump { dump_q8k_block("$sdir/l${il}_${stag}_hc_gate_q8k.bin", qd1, q81, bs1, 1u64) }
         mv_q8k(m, all, uname, 8192u64, 256u64, q81, qd1, bs1, mut hc_gate)
     }
+    Q4Simd.q4_prof_add(22u64, std.perf.now_ns() - t_hc22)
     if do_dump { dump_f32("$sdir/l${il}_${stag}_hc_gate.bin", hc_gate, 8192u64) }
-    for i in 0..2048u64 {
-        let acc: f32 = 0.0f32
-        for s in 0..4u64 {
-            acc += hc_norm[s * 2048u64 + i] * bl.qwen4kern.sigmoid(hc_gate[s * 2048u64 + i])
-        }
-        mixed[i] = acc * 0.25f32
-    }
+    let t_hc23: u64 = std.perf.now_ns()
+    Q4Simd.q4_blood_hc_gate_mix(hc_norm, hc_gate, mut mixed)
+    Q4Simd.q4_prof_add(23u64, std.perf.now_ns() - t_hc23)
     Q4Simd.q4_prof_add(14u64, std.perf.now_ns() - t_hc)
     if do_dump {
         let mv: [f32] = mixed.view_of()
@@ -486,6 +489,7 @@ fn run_recr_attn(m: bl.model.Model, all: [u8], il: u64, slot: u64, x: Vec<f32>, 
     let t_r1: u64 = std.perf.now_ns()
     Q4Simd.q4_prof_add(0u64, (t_r1 - t_r0) - t_rba_ns)
     if do_dump { dump_f32("$sdir/l${il}_beta_alpha.bin", ba, 64u64) }
+    let t_ra0: u64 = std.perf.now_ns()
     let beta_raw: [f32; 32] = [0.0f32; 32]
     let alpha_raw: [f32; 32] = [0.0f32; 32]
     for h in 0..32u64 { beta_raw[h] = ba[h]; alpha_raw[h] = ba[32u64 + h] }
@@ -507,6 +511,8 @@ fn run_recr_attn(m: bl.model.Model, all: [u8], il: u64, slot: u64, x: Vec<f32>, 
         dump_f32("$sdir/l${il}_a_softplus.bin", a_sp, 32u64)
         dump_f32("$sdir/l${il}_gate.bin", gate, 32u64)
     }
+    Q4Simd.q4_prof_add(28u64, std.perf.now_ns() - t_ra0)
+    let t_rc0: u64 = std.perf.now_ns()
     let w_conv: u64 = tensor_mt(m, all, "blk.$il.ssm_conv1d.weight").0
     let conv_raw: [f32; 8192] = [0.0f32; 8192]
     let cbase: u64 = slot * 24576u64
@@ -538,6 +544,8 @@ fn run_recr_attn(m: bl.model.Model, all: [u8], il: u64, slot: u64, x: Vec<f32>, 
         dump_f32("$sdir/l${il}_k_conv.bin", k_conv, 2048u64)
         dump_f32("$sdir/l${il}_v_conv.bin", v_conv, 4096u64)
     }
+    Q4Simd.q4_prof_add(24u64, std.perf.now_ns() - t_rc0)
+    let t_rqk0: u64 = std.perf.now_ns()
     let q_norm: [f32; 2048] = [0.0f32; 2048]
     let k_norm: [f32; 2048] = [0.0f32; 2048]
     for h in 0..16u64 {
@@ -560,48 +568,22 @@ fn run_recr_attn(m: bl.model.Model, all: [u8], il: u64, slot: u64, x: Vec<f32>, 
         dump_f32("$sdir/l${il}_q_conv_predelta.bin", q_norm, 2048u64)
         dump_f32("$sdir/l${il}_k_conv_predelta.bin", k_norm, 2048u64)
     }
+    Q4Simd.q4_prof_add(25u64, std.perf.now_ns() - t_rqk0)
+    let t_rs0: u64 = std.perf.now_ns()
     let attn_out: [f32; 4096] = [0.0f32; 4096]
     let sbase_layer: u64 = slot * 524288u64
     if do_dump {
         let sv: [f32] = states.view_of()
         dump_f32_slice("$sdir/l${il}_state_pre.bin", sv, sbase_layer, 524288u64)
     }
-    for h in 0..32u64 {
-        let hk: u64 = h % 16u64
-        let eg: f32 = std.f32.exp(gate[h])
-        let bh: f32 = beta_sig[h]
-        let sbase: u64 = sbase_layer + h * 16384u64
-        for k in 0..16384u64 { states[sbase + k] = states[sbase + k] * eg }
-        let delta: [f32; 128] = [0.0f32; 128]
-        for j in 0..128u64 {
-            let sum: f32 = 0.0f32
-            let ro: u64 = sbase + j * 128u64
-            for i in 0..128u64 {
-                sum += states[ro + i] * k_norm[hk * 128u64 + i]
-            }
-            delta[j] = (v_conv[h * 128u64 + j] - sum) * bh
-        }
-        for j in 0..128u64 {
-            let ro: u64 = sbase + j * 128u64
-            for i in 0..128u64 {
-                states[ro + i] = states[ro + i] + delta[j] * k_norm[hk * 128u64 + i]
-            }
-        }
-        let scale: f32 = 1.0f32 / std.f32.sqrt(128.0f32)
-        for j in 0..128u64 {
-            let sum: f32 = 0.0f32
-            let ro: u64 = sbase + j * 128u64
-            for i in 0..128u64 {
-                sum += states[ro + i] * q_norm[hk * 128u64 + i]
-            }
-            attn_out[h * 128u64 + j] = sum * scale
-        }
-    }
+    Q4Simd.q4_decode_recr_state(slot, v_conv, k_norm, q_norm, beta_sig, gate, mut states, mut attn_out)
     if do_dump {
         let sv: [f32] = states.view_of()
         dump_f32_slice("$sdir/l${il}_new_state.bin", sv, sbase_layer, 524288u64)
         dump_f32("$sdir/l${il}_attn_output.bin", attn_out, 4096u64)
     }
+    Q4Simd.q4_prof_add(26u64, std.perf.now_ns() - t_rs0)
+    let t_rp0: u64 = std.perf.now_ns()
     let ssm_norm_w: u64 = tensor_mt(m, all, "blk.$il.ssm_norm.weight").0
     let gated_norm_plain: [f32; 4096] = [0.0f32; 4096]
     let final_out: [f32; 4096] = [0.0f32; 4096]
@@ -626,6 +608,7 @@ fn run_recr_attn(m: bl.model.Model, all: [u8], il: u64, slot: u64, x: Vec<f32>, 
         dump_f32_slice("$sdir/l${il}_z.bin", qkvz, 8192u64, 4096u64)
         dump_f32("$sdir/l${il}_final_output.bin", final_out, 4096u64)
     }
+    Q4Simd.q4_prof_add(27u64, std.perf.now_ns() - t_rp0)
     let t_r2: u64 = std.perf.now_ns()
     Q4Simd.q4_prof_add(5u64, t_r2 - t_r1)
     let qd4: [f32; 16] = [0.0f32; 16]

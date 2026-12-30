@@ -2251,3 +2251,68 @@ Same phone, same model (`Qwen4-35B-A3B-UD-IQ1_S`), documented in `docs/qwen4-35b
 
 Phone logs: `/tmp/split_1.log`, `/tmp/split_2.log`, `/tmp/vdot_1.log`, `/tmp/vdot2_1.log`..`3.log`, `/tmp/pair_old_*.log`, `/tmp/pair_new_*.log`, `/tmp/count_*.log`, `/tmp/gen_*.log`, `/tmp/trace_*.txt`, `/tmp/out_vdot2`; host build `/tmp/qwen4_stack_vdot2`.
 
+## Bit-exact hc_mix/attn_linear_state decode fix, expert reads, long-turn E2E (2026-12-30)
+
+### Builds and safety
+
+- New 16k binary: `/data/local/tmp/q4android/qwen4_stack_hcstate_16k`, SHA256 `392bd64d858faf362c035f9cecefdaaf8a854572cdfef816660a891f47fb4f62` (built with `MAXSEQ=16384` and the two `scores` arrays at 16384; source default stayed 4096). A 4k build at `/data/local/tmp/q4android/qwen4_stack_hcstate` was also used for early gates, SHA256 `9c28725c65249ac37f8ac052b1e85baafb00fb0597e6b8a0a8783e2a995dd502`.
+- `:8090` was not repointed. Production PIDs `17877` (`qwen4-chat-server`) and `17884` (`qwen4_stack_16k_cache ... SERVE`) stayed running, and `http://127.0.0.1:8090/healthz` returned `ok` after the tests. Production binary `/data/local/tmp/qwen4_stack_16k_cache` and rollback `/data/local/tmp/qwen4_stack_16k_cache_arm64_neon` were not changed.
+- Spare-port E2E used `/data/local/tmp/qwen4chat/kv_final_s54`, the same 16k q8_0 cache directory as production. The two test saves added `e9fedfb279fc4ed1.kv` and `ca146f0d131ebc81.kv`; the normal 4-file retention auto-evicted old entries `686401ab74500d10.kv` and `223c8d50f48acf0a.kv`.
+
+### Bit-exact change
+
+Added decode-only C helpers in `blood/src/q4_kv.c` and bound them through `blood/package.blood` and `blood/src/qwen4_stack.blood`:
+
+- `q4_blood_hc_norm_quant`: one loop for `hc_norm[i] = norm_x[i] * norm_weight[i]`, then exact `quant_q8_0` with NEON amax, exact truncation/tie-to-even integer rounding, and round-to-nearest-even f16 scale. This replaces the Blood weight loop and Blood `quant_q8_0` in `hc_mix`.
+- `q4_blood_hc_gate_mix`: scalar C loop that keeps the original order `acc += hc_norm[s,i] * sigmoid(hc_gate[s,i])`, then `mixed[i] = acc * 0.25f`, using `q4_blood_sigmoid`.
+- `q4_decode_recr_state`: exact per-head recurrent state loop over 32 heads, run through the existing `q4_parallel_rows_force` worker pool. Each head keeps the original decay, dot, delta, update and output orders, uses `q4_blood_expf` for `eg`, and disables FP contraction around the new kernels.
+- Added detail profile slots 20-28 (`hc_prep`, `hc_down_mv`, `hc_up`, `hc_gate_mix`, `recr_conv`, `recr_qknorm`, `recr_state`, `recr_post`, `recr_alpha`); slots 0-19 still form the reported total.
+
+### Gates
+
+- 4-step greedy `GEN` top-5 trace on both the 4k and 16k new binaries matches the earlier trace byte-for-byte: SHA256 `815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad`.
+- 31-token PPL gate on the 16k new binary (`Q4_PREFILL_BATCH=1024`, 1T): `ppl_result: count=31 sum_nll=148.5033031716549 nll_per_token=4.7904291345695125 ppl=120.35300521799144` (identical).
+- Short prompt before the NEON quantizer change still answered `2 + 2 = 4`; the later quantizer change was checked by the trace and PPL gates above.
+
+### Paired warm 4T decode profile (short prompt, 28-30 emitted tokens)
+
+Two alternating old/new pairs ran in the same thermal state; routed experts varied with thermal/page-cache state, so the changed items are the direct comparison.
+
+| Item (ms/token) | Old binary (2 runs) | New binary (2 runs) |
+|---|---:|---:|
+| `hc_mix` | 28.958, 26.419 | 15.495, 16.564 |
+| `attn_linear_state` | 27.085, 24.441 | 10.885, 12.580 |
+| profile total | 214.165, 195.821 | 176.255, 186.242 |
+
+New detail sub-costs: `hc_prep` 1.043-1.154 ms (old detail runs 9.28-9.77 ms), `hc_down_mv` 6.30-7.15 ms, `hc_up` 5.80-6.50 ms, `hc_gate_mix` 1.69-1.86 ms (old 5.41-5.79 ms), `recr_state` 6.77-8.11 ms (old 22.36-23.49 ms). `hc_mix` is now near its Q8_0/Q4_K memory floor plus ~1 ms quant and ~1.8 ms gate mix; `attn_linear_state` is mostly `recr_state`.
+
+### Routed experts: read time vs math at 4T
+
+`Q4_EXPERT_READ_PROFILE=1` on the new binary, 4T, warm run (15 decode tokens in the first valid request):
+
+- `bytes_per_token=231211008` (220.5 MiB), `reads_per_token=960` (40 layers x 8 gate + 8 up + 8 down spans).
+- `io_ms_per_token=93.636`, `wait_ms_per_token=93.636`, `compute_ms_per_token=43.561`, `wall_ms_per_token=137.197`.
+- The normal `routed_experts` profile slot was 43.673 ms/token in the same request. That slot measures expert matvec compute only, so the 39-41 ms clean `routed_experts` number is math, not the explicit read wait.
+- The forced synchronous read path adds 93.6 ms/token at about 2.47 GB/s effective (231.2 MB / 93.6 ms); this is about 2.1x the 43.6 ms math time. The measured pread path can be served partly from page cache; from the UFS table in `docs/qwen4-35b-phone.md` (1 MiB sequential ~1733 MB/s, 256 KiB random ~518 MB/s), a cold 231.2 MB would take about 133 ms sequential or 447 ms random, before syscall/span overhead.
+
+### Long agent-style end-to-end turn on spare port
+
+Started `qwen4-chat-server` on `127.0.0.1:18091` on the phone with `-blood /data/local/tmp/q4android/qwen4_stack_hcstate_16k`, `LLAMA_CTX=16384`, `Q4_KV=q8_0`, `Q4_KV_DIR=/data/local/tmp/qwen4chat/kv_final_s54`, `Q4_ACCEL=off`, all NPU hooks 0, `Q4_THREADS=4`, `Q4_PREFILL_BATCH=1024`. One POST `/chat` used a long agent-style prompt (system with reasoning off, `add` tool definition, 600 filler words of earlier tool context, user turn, assistant ` thinking` prefix), 3,817 prompt bytes, `max_tokens=64`.
+
+| Metric | Value |
+|---|---:|
+| Rendered prompt tokens | 719 |
+| Cache result | miss (`cached=747 > np=719`, `lcp=717`, `reuse=false`) |
+| Encode time | 350.576 ms |
+| Prefill time | 38,597.652 ms (18.628 prompt tok/s) |
+| First-token time | **38,948.229 ms (38.95 s)** |
+| Reply tokens | 53 (complete `tool_call` reply, no truncation) |
+| Total time | 50,401.170 ms |
+| Decode time / steps | 11,452.941 ms / 52 steps |
+| Decode speed | **4.54 tok/s** (220.2 ms/token) |
+| Curl wall | 51 s |
+
+Server `tokens_per_s` was 1.052 because it divides all tokens by total time including prefill; the decode figure above uses the 52 decode steps after the first token. The spare server was stopped after the test. Production `:8090` PIDs `17877`/`17884` stayed up and healthy.
+
+Phone logs: `/tmp/hcstate_1.log`, `/tmp/gen_hcstate2.log`, `/tmp/ppl_hcstate2.log`, `/tmp/paired_old_*.log`, `/tmp/paired_new_*.log`, `/tmp/eio_new.log`, `/tmp/e2e_server.log`, `/tmp/e2e_resp2.json`, `/tmp/trace_hcstate16k.txt`; host builds `/tmp/qwen4_stack_hcstate`, `/tmp/qwen4_stack_hcstate_16k`.
+

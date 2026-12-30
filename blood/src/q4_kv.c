@@ -2414,6 +2414,228 @@ void q4_prefill_ple_post(uint64_t B, const float *pka, size_t pka_len,
 #pragma clang fp contract(on)
 #endif
 
+/* ---------- Decode-only bit-exact helpers for HC mix and recurrent state ---------- */
+#if defined(__clang__)
+#pragma clang fp contract(off)
+#endif
+static inline float q4_blood_half_round(float v) {
+#if defined(__aarch64__) || defined(__ARM_NEON)
+    __fp16 h = (__fp16)v;
+    return (float)h;
+#else
+    uint32_t x;
+    memcpy(&x, &v, 4);
+    uint32_t sign = (x >> 16) & 0x8000u;
+    uint32_t exp = (x >> 23) & 0xffu;
+    uint32_t mant = x & 0x7fffffu;
+    uint32_t h;
+    if (exp == 0xffu) {
+        h = sign | (mant ? 0x7e00u : 0x7c00u);
+    } else {
+        int e = (int)exp - 127 + 15;
+        if (e >= 31) h = sign | 0x7c00u;
+        else if (e <= 0) {
+            if (e < -10) h = sign;
+            else {
+                uint32_t m = mant | 0x800000u;
+                uint32_t sh = (uint32_t)(14 - e);
+                uint32_t q = (m + (1u << (sh - 1u)) - 1u + ((m >> sh) & 1u)) >> sh;
+                h = sign | q;
+            }
+        } else {
+            uint32_t q = (mant + 0x0fffu + ((mant >> 13) & 1u)) >> 13;
+            if (q == 0x400u) { e++; q = 0; }
+            if (e >= 31) h = sign | 0x7c00u;
+            else h = sign | ((uint32_t)e << 10) | q;
+        }
+    }
+    uint32_t oexp = (h >> 10) & 0x1fu;
+    uint32_t omant = h & 0x3ffu;
+    uint32_t o;
+    if (oexp == 0) {
+        if (omant == 0) o = (h & 0x8000u) << 16;
+        else {
+            uint32_t e = 1;
+            while ((omant & 0x400u) == 0) { omant <<= 1; e--; }
+            omant &= 0x3ffu;
+            o = ((h & 0x8000u) << 16) | ((e + 112u) << 23) | (omant << 13);
+        }
+    } else if (oexp == 31) {
+        o = ((h & 0x8000u) << 16) | 0x7f800000u | (omant << 13);
+    } else {
+        o = ((h & 0x8000u) << 16) | ((oexp + 112u) << 23) | (omant << 13);
+    }
+    float r; memcpy(&r, &o, 4); return r;
+#endif
+}
+static void q4_blood_quant_q8_0_core(const float *x, uint64_t cols, float *qd, int8_t *q8) {
+    uint64_t blocks = cols / 32u;
+    for (uint64_t bi = 0; bi < blocks; ++bi) {
+        const float *xb = x + bi * 32u;
+#if defined(__aarch64__) || defined(__ARM_NEON)
+        float32x4_t am0 = vabsq_f32(vld1q_f32(xb + 0));
+        float32x4_t am1 = vabsq_f32(vld1q_f32(xb + 4));
+        float32x4_t am2 = vabsq_f32(vld1q_f32(xb + 8));
+        float32x4_t am3 = vabsq_f32(vld1q_f32(xb + 12));
+        float32x4_t am4 = vabsq_f32(vld1q_f32(xb + 16));
+        float32x4_t am5 = vabsq_f32(vld1q_f32(xb + 20));
+        float32x4_t am6 = vabsq_f32(vld1q_f32(xb + 24));
+        float32x4_t am7 = vabsq_f32(vld1q_f32(xb + 28));
+        am0 = vmaxq_f32(vmaxq_f32(am0, am1), vmaxq_f32(am2, am3));
+        am4 = vmaxq_f32(vmaxq_f32(am4, am5), vmaxq_f32(am6, am7));
+        float amax = vmaxvq_f32(vmaxq_f32(am0, am4));
+        float d = amax / 127.0f;
+        float id = (amax != 0.0f) ? (127.0f / amax) : 0.0f;
+        qd[bi] = q4_blood_half_round(d);
+        float32x4_t vid = vdupq_n_f32(id);
+        float32x4_t vzero = vdupq_n_f32(0.0f);
+        float32x4_t vhalf = vdupq_n_f32(0.5f);
+        int32x4_t vone = vdupq_n_s32(1);
+        int8_t *qb = q8 + bi * 32u;
+        for (int j = 0; j < 32; j += 8) {
+            float32x4_t v0 = vmulq_f32(vld1q_f32(xb + j), vid);
+            float32x4_t v1 = vmulq_f32(vld1q_f32(xb + j + 4), vid);
+            float32x4_t a0 = vabsq_f32(v0);
+            float32x4_t a1 = vabsq_f32(v1);
+            int32x4_t t0 = vcvtq_s32_f32(a0);
+            int32x4_t t1 = vcvtq_s32_f32(a1);
+            float32x4_t f0 = vsubq_f32(a0, vcvtq_f32_s32(t0));
+            float32x4_t f1 = vsubq_f32(a1, vcvtq_f32_s32(t1));
+            uint32x4_t gt0 = vcgtq_f32(f0, vhalf), lt0 = vcltq_f32(f0, vhalf);
+            uint32x4_t gt1 = vcgtq_f32(f1, vhalf), lt1 = vcltq_f32(f1, vhalf);
+            int32x4_t te0 = vaddq_s32(t0, vandq_s32(t0, vone));
+            int32x4_t te1 = vaddq_s32(t1, vandq_s32(t1, vone));
+            int32x4_t m0 = vbslq_s32(gt0, vaddq_s32(t0, vone), vbslq_s32(lt0, t0, te0));
+            int32x4_t m1 = vbslq_s32(gt1, vaddq_s32(t1, vone), vbslq_s32(lt1, t1, te1));
+            int32x4_t q0 = vbslq_s32(vcltq_f32(v0, vzero), vnegq_s32(m0), m0);
+            int32x4_t q1 = vbslq_s32(vcltq_f32(v1, vzero), vnegq_s32(m1), m1);
+            int16x8_t s16 = vcombine_s16(vmovn_s32(q0), vmovn_s32(q1));
+            vst1_s8(qb + j, vmovn_s16(s16));
+        }
+#else
+        float amax = 0.0f;
+        for (int j = 0; j < 32; ++j) {
+            float av = fabsf(xb[j]);
+            if (av > amax) amax = av;
+        }
+        float d = amax / 127.0f;
+        float id = (amax != 0.0f) ? (127.0f / amax) : 0.0f;
+        qd[bi] = q4_blood_half_round(d);
+        int8_t *qb = q8 + bi * 32u;
+        for (int j = 0; j < 32; ++j) {
+            float v = xb[j] * id;
+            float av = fabsf(v);
+            int32_t ti = (int32_t)av;
+            float frac = av - (float)ti;
+            int32_t mag;
+            if (frac > 0.5f) mag = ti + 1;
+            else if (frac < 0.5f) mag = ti;
+            else mag = ((ti & 1) == 0) ? ti : (ti + 1);
+            int32_t q = (v < 0.0f) ? -mag : mag;
+            qb[j] = (int8_t)q;
+        }
+#endif
+    }
+}
+void q4_blood_quant_q8_0(const float *x, size_t x_len, uint64_t xoff, uint64_t cols,
+                         float *qd, size_t qd_len, int8_t *q8, size_t q8_len) {
+    (void)x_len; (void)qd_len; (void)q8_len;
+    q4_blood_quant_q8_0_core(x + xoff, cols, qd, q8);
+}
+void q4_blood_hc_norm_quant(const float *nx, size_t nx_len, const uint8_t *w, size_t wlen,
+                            uint64_t wn, float *hn, size_t hn_len,
+                            float *qd, size_t qd_len, int8_t *q8, size_t q8_len) {
+    (void)nx_len; (void)wlen; (void)hn_len; (void)qd_len; (void)q8_len;
+    for (uint64_t i = 0; i < 8192u; i += 4u) {
+#if defined(__aarch64__) || defined(__ARM_NEON)
+        float32x4_t xv = vld1q_f32(nx + i);
+        float32x4_t wv = vld1q_f32((const float *)(w + wn) + i);
+        vst1q_f32(hn + i, vmulq_f32(xv, wv));
+#else
+        for (uint64_t k = 0; k < 4u; ++k) {
+            float xv = nx[i + k];
+            float wv = q4pf_ldf(w, wn + 4u * (i + k));
+            hn[i + k] = xv * wv;
+        }
+#endif
+    }
+    q4_blood_quant_q8_0_core(hn, 8192u, qd, q8);
+}
+void q4_blood_hc_gate_mix(const float *hn, size_t hn_len, const float *hg, size_t hg_len,
+                          float *mixed, size_t mixed_len) {
+    (void)hn_len; (void)hg_len; (void)mixed_len;
+    for (uint64_t i = 0; i < 2048u; ++i) {
+        float acc = 0.0f;
+        for (uint64_t s = 0; s < 4u; ++s) {
+            float sig = q4_blood_sigmoid(hg[s * 2048u + i]);
+            float prod = hn[s * 2048u + i] * sig;
+            acc = acc + prod;
+        }
+        mixed[i] = acc * 0.25f;
+    }
+}
+typedef struct {
+    uint64_t slot;
+    const float *v_conv, *k_norm, *q_norm, *beta_sig, *gate;
+    float *states, *attn_out;
+} Q4DecRecrCtx;
+static void q4_decode_recr_head(void *vc, uint64_t h) {
+    Q4DecRecrCtx *c = (Q4DecRecrCtx *)vc;
+    uint64_t hk = h % 16u;
+    const float *kp = c->k_norm + hk * 128u;
+    const float *qp = c->q_norm + hk * 128u;
+    const float *vp = c->v_conv + h * 128u;
+    float *st = c->states + c->slot * 524288u + h * 16384u;
+    float eg = q4_blood_expf(c->gate[h]);
+    float bh = c->beta_sig[h];
+    float delta[128];
+    for (uint64_t j = 0; j < 128u; ++j) {
+        float *row = st + j * 128u;
+        float sum = 0.0f;
+        for (uint64_t i = 0; i < 128u; ++i) {
+            float sv = row[i] * eg;
+            row[i] = sv;
+            float prod = sv * kp[i];
+            sum = sum + prod;
+        }
+        float sub = vp[j] - sum;
+        delta[j] = sub * bh;
+    }
+    float *out = c->attn_out + h * 128u;
+    float inv_sqrt128 = 1.0f / sqrtf(128.0f);
+    for (uint64_t j = 0; j < 128u; ++j) {
+        float *row = st + j * 128u;
+        float dj = delta[j];
+        float sum = 0.0f;
+        for (uint64_t i = 0; i < 128u; ++i) {
+            float prod = dj * kp[i];
+            float sv = row[i] + prod;
+            row[i] = sv;
+            float qprod = sv * qp[i];
+            sum = sum + qprod;
+        }
+        out[j] = sum * inv_sqrt128;
+    }
+}
+void q4_decode_recr_state(uint64_t slot,
+                          const float *v_conv, size_t v_conv_len,
+                          const float *k_norm, size_t k_norm_len,
+                          const float *q_norm, size_t q_norm_len,
+                          const float *beta_sig, size_t beta_sig_len,
+                          const float *gate, size_t gate_len,
+                          float *states, size_t states_len,
+                          float *attn_out, size_t attn_out_len) {
+    (void)v_conv_len; (void)k_norm_len; (void)q_norm_len;
+    (void)beta_sig_len; (void)gate_len; (void)states_len; (void)attn_out_len;
+    Q4DecRecrCtx c;
+    c.slot = slot; c.v_conv = v_conv; c.k_norm = k_norm; c.q_norm = q_norm;
+    c.beta_sig = beta_sig; c.gate = gate; c.states = states; c.attn_out = attn_out;
+    q4_parallel_rows_force(q4_decode_recr_head, &c, 32ULL);
+}
+#if defined(__clang__)
+#pragma clang fp contract(on)
+#endif
+
 /* ---------- Persistent KV cache (Step 42) ----------
  * File layout (little-endian):
  *   128-byte header: magic "QW4KVC01", version, model_hash, cfg_hash,

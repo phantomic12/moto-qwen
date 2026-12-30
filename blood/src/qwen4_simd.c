@@ -2444,7 +2444,7 @@ uint64_t q4_pool_spin_ns(void) { return g_q4_barrier_spin_ns; }
 uint64_t q4_pool_barriers(void) { return g_q4_barriers; }
 uint64_t q4_pool_calls(void) { return g_q4_matvec_calls; }
 
-#define Q4_PROF_SLOTS 20
+#define Q4_PROF_SLOTS 32
 extern uint64_t q4_kv_prof_bytes(void);
 extern void q4_kv_prof_reset_bytes(void);
 static uint64_t g_q4_prof_ns[Q4_PROF_SLOTS];
@@ -2548,10 +2548,12 @@ void q4_prof_report(uint64_t tokens) {
         "routed_experts", "attn_linear_state", "ple_ffn_elem_emb", "norms_hc",
         "sampling_head", "",
         "attn_scores", "attn_softmax", "attn_value", "kv_read_q4",
-        "hc_mix", "shared_expert", "ple_mv", "recr_beta_alpha", "full_attn_kv", ""
+        "hc_mix", "shared_expert", "ple_mv", "recr_beta_alpha", "full_attn_kv", "",
+        "hc_prep", "hc_down_mv", "hc_up", "hc_gate_mix",
+        "recr_conv", "recr_qknorm", "recr_state", "recr_post", "recr_alpha", "", "", ""
     };
     uint64_t tot = 0;
-    for (int i = 0; i < Q4_PROF_SLOTS; ++i) tot += g_q4_prof_ns[i];
+    for (int i = 0; i < 20 && i < Q4_PROF_SLOTS; ++i) tot += g_q4_prof_ns[i];
     double tk = tokens ? (double)tokens : 1.0;
     fprintf(stderr, "decode_profile tokens %llu total_ms_per_token %.3f\n",
             (unsigned long long)tokens, (double)tot / 1000000.0 / tk);
