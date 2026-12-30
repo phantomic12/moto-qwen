@@ -1280,3 +1280,122 @@ graph; the q8_0 KV cache also needs unpacking before transfer. Estimated
 actual saving is **2-3.5 s off 5.56 s** (NPU compute 0.3-0.6 s plus unpack/
 transfer overhead), not the full 5.56 s. This is an estimate only; no QK graph
 was built or measured.
+
+### 10.15 Fused B=1024 full-attention graph: built, measured, accuracy fail (2026-12-29)
+
+Built one static QNN context for the 10 full-attention layers (`il%4==3`):
+`attn_b1024` (`attn_b1024.htp.bin`, 2,580,480 B), graph builder
+`tools/npu/npu-expert/make_attn_b1024_onnx.py`, build script
+`build_attn_b1024.sh`, standalone runner `qnn_attn.c` + `build_attn_tool.sh`.
+Inputs are Q [1024,16,256], K [1024,2,256], V [1024,2,256]; output is
+O [1024,16,256] = attention result **before** the output gate. The graph has
+no layer weights, so the same context serves all 10 layers. It applies causal
+mask, scale 0.0625, and fused softmax + PV. Mask additive is `-50` (not
+`-10000`) so masked scores keep usable resolution. Input encodings are
+synthetic: Q/K/V range [-8,8], O range [-16,16]. The converter still forced
+8-bit quantized second MatMul operands (Kt and Vrep) (28
+`UFIXED_POINT_8` conversions) even with 16-bit activations/weights; this sets
+the accuracy limit of the graph.
+
+Runtime wiring is opt-in with `Q4_FULL_ATTN_NPU=1` (default off):
+`q4_kv_prefill_attn_npu` in `blood/src/q4_kv.c` unpacks the q8_0 KV cache to
+float, calls `q4_fullattn_npu_run` in `blood/src/qwen4_accel.c`, then applies
+the sigmoid gate on CPU. Host QNN layout needs a transpose: Q as
+[1024,256,16] (`t*4096 + d*16 + h`), K/V as [1024,256,2]
+(`t*512 + d*2 + kvh`); rows B..1023 are padded with zero-encoding values.
+Candidate binary built on Fedora with `bench/build_maxseq.sh 16384 attn`
+(`/tmp/qwen4_stack_attn`, md5 `f3f516c56628b9a65fc28019125d0158`, 1,171,840 B)
+was copied to `/data/local/tmp/attn_b1024/qwen4_stack_attn`. It loaded the
+context once (`fullattn_npu: ready graph=attn_b1024 ...`) and made exactly 10
+calls per B=31 / passage run with no fallback. The deployed
+`/data/local/tmp/qwen4_stack_16k_cache` (md5
+`025b9b3d1d132c41fd1b23ee74c3fb4a`) was not replaced.
+
+**Accuracy gate: B=31 PASS, pooled 24-set FAIL -> no deploy.**
+
+- B=31 (`Q4_PPL=1`, log   phone `/data/local/tmp/attn_b1024/b31_fa_ppl.log`): sum_nll
+  **145.78087309219092** (count 31, ppl 110.234378) <= 147.73 threshold;
+  CPU is 148.503303. This clause passes by about 1.95.
+- Pooled 24-set corpus (all 24 `passageXX.txt`, logs
+  `bench/npu_corpus/phone_out_fa/passageXX_fa.log`): tokens 11,278; ref
+  16,318.927182; CPU 15,009.964067; fused 18,881.620534. CPU pool distance
+  1,308.963114; fused pool distance **2,562.693353**; gap
+  **+1,253.730238** (fused is farther from ref). All 24 passages are over the
+  2% clause. Worst is **passage06 +333.4668%** (fused 413.2731 vs CPU
+  95.3414). Other high errors: passage19 +175.388%, passage05 +105.708%,
+  passage08 +105.334%, passage17 +109.403%, passage07 +86.548%, passage18
+  +80.196%, passage20 +85.342%; the remaining 16 passages are +6.5% to
+  +20.8%. Because both clauses are required and pooling fails, the candidate
+  is **not deployed**. Isolation: fused-off on passage06 gives 94.488751,
+  matching the deployed ring4 MoE log; the regression comes from the fused
+  graph path. On passage06's first 31 tokens fused is slightly better than
+  fused-off (23.1421 vs 23.9253); the severe error appears at longer passage
+  lengths (B=399-584). Likely cause is the forced 8-bit Kt/Vrep operand or
+  the synthetic input ranges, not diagnosed further because the gate failed.
+
+**Paired cooled B=1024 timing (server stopped; 2 alternating pairs,
+`bench/attn_fa_b1024_bench.py`, logs `bench/attn_fa_b1024_{base,cand}_r{1,2}.log`).**
+Same env on both binaries: `Q4_THREADS=4 Q4_ACCEL=off Q4_PREFILL_BATCH=1024
+Q4_KV=q8_0 Q4_PPL=1 Q4_CHUNK_PROFILE=1`, batched QKV/HC/PLE/ATTN flags on;
+candidate adds `Q4_FULL_ATTN_NPU=1`. Start CPU temp was 32.0-39.2 C; each run
+peaked at 71-83 C; cooling waited until CPU temp <= 41.5 C before each run.
+
+| Run | total chunk ms | attention_scores_softmax ms (recr core + full attn) | full attn ms (`attn_full_scores_ms`) | output_projection ms |
+|---|---:|---:|---:|---:|
+| base r1 | 39,928.401 | 3,536.457 (2,551.771 + 984.686) | 984.686 | 1,292.519 |
+| cand r1 | 39,419.006 | 3,084.121 (2,500.160 + 583.960) | 583.960 | 1,276.488 |
+| base r2 | 40,097.836 | 3,572.471 (2,561.211 + 1,011.260) | 1,011.260 | 1,317.612 |
+| cand r2 | 39,897.045 | 3,120.220 (2,504.744 + 615.476) | 615.476 | 1,314.849 |
+| paired mean base | 40,013.119 | 3,554.464 | 997.973 | 1,305.066 |
+| paired mean cand | 39,658.026 | 3,102.171 | 599.718 | 1,295.669 |
+| mean delta | -355.093 | -452.293 | **-398.255** | -9.397 (unchanged) |
+
+Full-attention compute+gate is replaced only inside
+`attention_scores_softmax`. The recurrent core (`attn_recr_core_ms`,
+~2.50-2.56 s) and the separate `attention_output_projection` slot (~1.30 s)
+are unchanged. The user framing of 2.84 s + 1.17 s therefore cannot all be
+removed by this graph; the actual paired saving is **about 0.40 s on full
+attention** (98.5 -> 58.4 ms/layer, 99.80 -> 59.97 ms/layer) and **0.36 s on
+the whole chunk** (40.01 -> 39.66 s), about 0.9%.
+
+Host unpack cost and phase split in the candidate (`q4_chunk_fa`; note label
+mapping: `score_ms` is unpack here, `value_ms` is the full NPU call, plus
+`gate_ms`):
+
+| Phase (10 layers) | r1 ms | r2 ms | mean ms | mean per layer ms |
+|---|---:|---:|---:|---:|
+| q8_0 KV unpack (host) | 12.958 | 13.185 | 13.072 | 1.307 |
+| NPU prep+exec+out | 444.997 | 467.437 | 456.217 | 45.622 |
+| sigmoid gate (host) | 83.368 | 87.672 | 85.520 | 8.552 |
+| phase sum | 541.323 | 568.294 | 554.809 | 55.481 |
+
+Per NPU call averaged over the 10 layers: prep 4.8-6.1 ms, exec 26.3-26.9
+ms, out 7.7-8.8 ms, total 38.8-41.8 ms/layer. The unpack is **13.1 ms for all
+10 layers = 1.31 ms/layer** (about 2.4% of the fused path); NPU execution is
+about 82% and the gate about 15%. So the host q8_0 KV unpack is counted and
+is small; the NPU call and gate dominate. The candidate still fell back to
+CPU for any B>1024 or nonzero start.
+
+The `:8090` server was stopped for the measurement and restarted with the
+old deployed binary and prior env; `/healthz` = `ok`. No deploy was made.
+
+**Bucket needs for 2k/4k/8k/16k and dynamic question.** The current context
+is statically shaped at T=1024. It already handles shorter prefixes by padding
+rows B..1023 with zero-encoding values (B=31 and B=399-584 were executed),
+but padded rows still pay full fixed graph cost. A 2k, 4k, 8k, or 16k bucket
+needs its own context built at that T (or at the bucket maximum), with causal
+mask [T,T], Q [T,16,256], K/V [T,2,256], O [T,16,256]; runtime buffers, host
+transpose, and q8_0 unpack grow linearly with T. Dense attention work grows
+as O(T^2): at T=1024 the graph computes 8.6 GMAC/layer; at 2048 it is 4x,
+4096 16x, 8192 64x, 16384 256x, so per-layer exec and memory/context size
+would grow much faster than input transfer. None of the 2k/4k/8k/16k
+contexts was built or measured. One dynamic bucket graph is **not possible
+with the current static converter/context flow as built**; it would need
+dynamic-shape ONNX/QNN converter support and runtime buffers allocated for
+the maximum T, and was not verified. A dynamic graph would not remove the
+dense causal work; it would only avoid separate contexts per bucket.
+
+Evidence: `bench/attn_fa_b1024_*.log/.json`, `bench/attn_fa_b1024_bench.py`,
+`bench/npu_corpus/phone_out_fa/passageXX_fa.log`; phone logs
+`/data/local/tmp/attn_b1024/{b31_fa_ppl.log,p06_off.log}`. Candidate source
+remains uncommitted-opt-in with `Q4_FULL_ATTN_NPU` default off.

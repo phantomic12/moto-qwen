@@ -1,3 +1,6 @@
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 // Qwen4 dense output-head acceleration through QNN HTP (Hexagon NPU).
 // CPU matvec remains the default; Q4_ACCEL=npu enables the NPU context binary.
 // Q4_ACCEL_VERIFY=1 runs the CPU q8_K matvec too and prints parity.
@@ -3133,4 +3136,242 @@ int q4_ffn_npu_route_wait(uint64_t il, uint64_t B) {
 const uint16_t *q4_ffn_npu_out_i16_data(void) { return (const uint16_t *)g_ffn.out_buf; }
 float q4_ffn_npu_out_i16_scale(void) { return g_ffn.out_scale; }
 int32_t q4_ffn_npu_out_i16_off(void) { return g_ffn.out_off; }
+// ---------------------------------------------------------------------------
+// Fused B=1024 full-attention graph (Q,K,V -> attention output before gate).
+// Opt-in with Q4_FULL_ATTN_NPU=1. One context binary serves all 10 layers.
+// Input buffers use QNN's ONNX-converted layout: Q [1024,256,16],
+// K/V [1024,256,2]. Output buffer is [1024,16,256].
+// ---------------------------------------------------------------------------
+#define FA_CTX_DEFAULT "/data/local/tmp/attn_b1024/attn_b1024.htp.bin"
+typedef struct {
+    int state; // 0 uninit, 1 ready, -1 failed
+    int verbose;
+    void *lib_htp, *lib_sys;
+    void *backend_create, *device_create, *context_from_bin;
+    void *graph_retrieve, *graph_execute;
+    void *sys_ctx_create, *sys_binary_info;
+    void *sysctx, *backend, *device, *context, *graph;
+    void *bin; size_t bin_size;
+    uint64_t in_t[3][Q4_QNN_TENSOR_SIZE / 8];
+    uint64_t out_t[Q4_QNN_TENSOR_SIZE / 8];
+    uint16_t *in_buf[3], *out_buf;
+    size_t in_n[3], out_n;
+    float in_scale[3]; int32_t in_off[3];
+    float out_scale; int32_t out_off;
+    uint64_t calls;
+    double prep_ns, exec_ns, out_ns;
+} FullAttnNpu;
+static FullAttnNpu g_fa;
 
+static int fa_init(void) {
+    if (g_fa.state != 0) return g_fa.state == 1 ? 0 : -1;
+    const char *vp = getenv("Q4_FULL_ATTN_NPU_VERBOSE");
+    g_fa.verbose = !(vp && vp[0] == '0');
+    const char *npudir = getenv("Q4_ACCEL_NPU_DIR");
+    if (!npudir || !*npudir) npudir = "/data/local/tmp/qnn-poc";
+    char libdir[512], dspdir[512], dsp_env[1024], lib_env[1024], htplib[560], syslib[560];
+    const char *e = getenv("Q4_ACCEL_DSPDIR");
+    if (e && *e) snprintf(dspdir, sizeof(dspdir), "%s", e);
+    else snprintf(dspdir, sizeof(dspdir), "%s/dsp", npudir);
+    e = getenv("ADSP_LIBRARY_PATH");
+    if (e && *e) snprintf(dsp_env, sizeof(dsp_env), "%s:%s", dspdir, e);
+    else snprintf(dsp_env, sizeof(dsp_env), "%s", dspdir);
+    setenv("ADSP_LIBRARY_PATH", dsp_env, 1);
+    e = getenv("Q4_ACCEL_LIBDIR");
+    if (e && *e) snprintf(libdir, sizeof(libdir), "%s", e);
+    else snprintf(libdir, sizeof(libdir), "%s/lib", npudir);
+    e = getenv("LD_LIBRARY_PATH");
+    if (e && *e) snprintf(lib_env, sizeof(lib_env), "%s:%s", libdir, e);
+    else snprintf(lib_env, sizeof(lib_env), "%s", libdir);
+    setenv("LD_LIBRARY_PATH", lib_env, 1);
+    snprintf(htplib, sizeof(htplib), "%s/libQnnHtp.so", libdir);
+    snprintf(syslib, sizeof(syslib), "%s/libQnnSystem.so", libdir);
+    g_fa.lib_htp = dlopen(htplib, RTLD_NOW | RTLD_LOCAL);
+    if (!g_fa.lib_htp) { fprintf(stderr, "fullattn_npu: dlopen %s failed: %s\n", htplib, dlerror()); goto fail; }
+    typedef uint64_t (*fa_get_prov_fn)(const void ***, uint32_t *);
+    fa_get_prov_fn gp = (fa_get_prov_fn)dlsym(g_fa.lib_htp, "QnnInterface_getProviders");
+    const void **provs = NULL; uint32_t np = 0;
+    if (!gp || gp(&provs, &np) != 0 || !provs || np == 0 || !provs[0]) {
+        fprintf(stderr, "fullattn_npu: QnnInterface_getProviders failed\n"); goto fail;
+    }
+    g_fa.backend_create = load_ptr(provs[0], Q4_QNN_IFACE_OFF_backendCreate);
+    g_fa.device_create = load_ptr(provs[0], Q4_QNN_IFACE_OFF_deviceCreate);
+    g_fa.context_from_bin = load_ptr(provs[0], Q4_QNN_IFACE_OFF_contextCreateFromBinary);
+    g_fa.graph_retrieve = load_ptr(provs[0], Q4_QNN_IFACE_OFF_graphRetrieve);
+    g_fa.graph_execute = load_ptr(provs[0], Q4_QNN_IFACE_OFF_graphExecute);
+    g_fa.lib_sys = dlopen(syslib, RTLD_NOW | RTLD_LOCAL);
+    if (!g_fa.lib_sys) { fprintf(stderr, "fullattn_npu: dlopen %s failed: %s\n", syslib, dlerror()); goto fail; }
+    fa_get_prov_fn gs = (fa_get_prov_fn)dlsym(g_fa.lib_sys, "QnnSystemInterface_getProviders");
+    const void **sprovs = NULL; uint32_t nsp = 0;
+    if (!gs || gs(&sprovs, &nsp) != 0 || !sprovs || nsp == 0 || !sprovs[0]) {
+        fprintf(stderr, "fullattn_npu: QnnSystemInterface_getProviders failed\n"); goto fail;
+    }
+    g_fa.sys_ctx_create = load_ptr(sprovs[0], Q4_QNN_SYSIFACE_OFF_systemContextCreate);
+    g_fa.sys_binary_info = load_ptr(sprovs[0], Q4_QNN_SYSIFACE_OFF_systemContextGetBinaryInfo);
+    if (!g_fa.backend_create || !g_fa.device_create || !g_fa.context_from_bin ||
+        !g_fa.graph_retrieve || !g_fa.graph_execute || !g_fa.sys_ctx_create || !g_fa.sys_binary_info) {
+        fprintf(stderr, "fullattn_npu: missing QNN function pointer\n"); goto fail;
+    }
+    const char *ctx_path = getenv("Q4_FULL_ATTN_NPU_CTX");
+    if (!ctx_path || !*ctx_path) ctx_path = FA_CTX_DEFAULT;
+    g_fa.bin = accel_read_file(ctx_path, &g_fa.bin_size);
+    if (!g_fa.bin) { fprintf(stderr, "fullattn_npu: cannot read context %s\n", ctx_path); goto fail; }
+    qnn_sys_ctx_create_fn sys_create = (qnn_sys_ctx_create_fn)g_fa.sys_ctx_create;
+    qnn_sys_binary_info_fn sys_info = (qnn_sys_binary_info_fn)g_fa.sys_binary_info;
+    if (sys_create(&g_fa.sysctx) != 0 || !g_fa.sysctx) {
+        fprintf(stderr, "fullattn_npu: systemContextCreate failed\n"); goto fail;
+    }
+    const void *info = NULL; uint64_t isz = 0;
+    if (sys_info(g_fa.sysctx, g_fa.bin, (uint64_t)g_fa.bin_size, &info, &isz) != 0 || !info) {
+        fprintf(stderr, "fullattn_npu: systemContextGetBinaryInfo failed\n"); goto fail;
+    }
+    uint32_t iver = rd_u32(info, Q4_QNN_BININFO_OFF_VERSION);
+    size_t off_ng, off_graphs;
+    if (iver == 1u) { off_ng = Q4_QNN_BININFO_V1_OFF_numGraphs; off_graphs = Q4_QNN_BININFO_V1_OFF_graphs; }
+    else if (iver == 2u) { off_ng = Q4_QNN_BININFO_V2_OFF_numGraphs; off_graphs = Q4_QNN_BININFO_V2_OFF_graphs; }
+    else { off_ng = Q4_QNN_BININFO_V3_OFF_numGraphs; off_graphs = Q4_QNN_BININFO_V3_OFF_graphs; }
+    uint32_t ng = rd_u32(info, off_ng);
+    const uint8_t *ginfo = NULL;
+    memcpy(&ginfo, (const uint8_t *)info + off_graphs, sizeof(ginfo));
+    if (ng < 1u || !ginfo) { fprintf(stderr, "fullattn_npu: no graph\n"); goto fail; }
+    const char *gname = NULL;
+    memcpy(&gname, ginfo + Q4_QNN_GRAPHINFO_V1_OFF_NAME, sizeof(gname));
+    uint32_t nin = rd_u32(ginfo, Q4_QNN_GRAPHINFO_V1_OFF_NUM_IN);
+    uint32_t nout = rd_u32(ginfo, Q4_QNN_GRAPHINFO_V1_OFF_NUM_OUT);
+    const uint8_t *in_meta = NULL, *out_meta = NULL;
+    memcpy(&in_meta, ginfo + Q4_QNN_GRAPHINFO_V1_OFF_INPUTS, sizeof(in_meta));
+    memcpy(&out_meta, ginfo + Q4_QNN_GRAPHINFO_V1_OFF_OUTPUTS, sizeof(out_meta));
+    if (!gname || nin != 3u || nout != 1u || !in_meta || !out_meta) {
+        fprintf(stderr, "fullattn_npu: bad graph metadata nin=%u nout=%u\n", nin, nout); goto fail;
+    }
+    const size_t want_n[3] = { 1024u * 256u * 16u, 1024u * 256u * 2u, 1024u * 256u * 2u };
+    for (uint32_t i = 0; i < 3u; ++i) {
+        memcpy(g_fa.in_t[i], in_meta + (size_t)i * Q4_QNN_TENSOR_SIZE, Q4_QNN_TENSOR_SIZE);
+        if (rd_u32(g_fa.in_t[i], Q4_QNN_TENSOR_OFF_VERSION) != Q4_QNN_TENSOR_VERSION_2 ||
+            rd_u32(g_fa.in_t[i], Q4_QNN_TV2_OFF_dataType) != Q4_QNN_DATATYPE_UFIXED_POINT_16 ||
+            rd_u32(g_fa.in_t[i], Q4_QNN_TV2_OFF_QUANT_ENC) != Q4_QNN_QUANT_ENCODING_SCALE_OFFSET) {
+            fprintf(stderr, "fullattn_npu: bad input tensor %u metadata\n", i); goto fail;
+        }
+        g_fa.in_n[i] = tensor_elems(g_fa.in_t[i]);
+        if (g_fa.in_n[i] != want_n[i]) {
+            fprintf(stderr, "fullattn_npu: bad input %u elems=%zu want=%zu\n", i, g_fa.in_n[i], want_n[i]); goto fail;
+        }
+        g_fa.in_scale[i] = rd_f32(g_fa.in_t[i], Q4_QNN_TV2_OFF_QUANT_SCALE);
+        g_fa.in_off[i] = rd_i32(g_fa.in_t[i], Q4_QNN_TV2_OFF_QUANT_OFFSET);
+        g_fa.in_buf[i] = (uint16_t *)calloc(g_fa.in_n[i], 2u);
+        if (!g_fa.in_buf[i]) { fprintf(stderr, "fullattn_npu: input alloc failed\n"); goto fail; }
+        wr_u32(g_fa.in_t[i], Q4_QNN_TV2_OFF_type, Q4_QNN_TENSOR_TYPE_APP_WRITE);
+        wr_u32(g_fa.in_t[i], Q4_QNN_TV2_OFF_memType, Q4_QNN_TENSORMEMTYPE_RAW);
+        wr_ptr(g_fa.in_t[i], Q4_QNN_TV2_OFF_BUF_DATA, g_fa.in_buf[i]);
+        wr_u32(g_fa.in_t[i], Q4_QNN_TV2_OFF_BUF_SIZE, (uint32_t)(g_fa.in_n[i] * 2u));
+    }
+    memcpy(g_fa.out_t, out_meta, Q4_QNN_TENSOR_SIZE);
+    if (rd_u32(g_fa.out_t, Q4_QNN_TENSOR_OFF_VERSION) != Q4_QNN_TENSOR_VERSION_2 ||
+        rd_u32(g_fa.out_t, Q4_QNN_TV2_OFF_dataType) != Q4_QNN_DATATYPE_UFIXED_POINT_16 ||
+        rd_u32(g_fa.out_t, Q4_QNN_TV2_OFF_QUANT_ENC) != Q4_QNN_QUANT_ENCODING_SCALE_OFFSET) {
+        fprintf(stderr, "fullattn_npu: bad output tensor metadata\n"); goto fail;
+    }
+    g_fa.out_n = tensor_elems(g_fa.out_t);
+    if (g_fa.out_n != want_n[0]) { fprintf(stderr, "fullattn_npu: bad output elems=%zu\n", g_fa.out_n); goto fail; }
+    g_fa.out_scale = rd_f32(g_fa.out_t, Q4_QNN_TV2_OFF_QUANT_SCALE);
+    g_fa.out_off = rd_i32(g_fa.out_t, Q4_QNN_TV2_OFF_QUANT_OFFSET);
+    g_fa.out_buf = (uint16_t *)calloc(g_fa.out_n, 2u);
+    if (!g_fa.out_buf) { fprintf(stderr, "fullattn_npu: output alloc failed\n"); goto fail; }
+    wr_u32(g_fa.out_t, Q4_QNN_TV2_OFF_type, Q4_QNN_TENSOR_TYPE_APP_READ);
+    wr_u32(g_fa.out_t, Q4_QNN_TV2_OFF_memType, Q4_QNN_TENSORMEMTYPE_RAW);
+    wr_ptr(g_fa.out_t, Q4_QNN_TV2_OFF_BUF_DATA, g_fa.out_buf);
+    wr_u32(g_fa.out_t, Q4_QNN_TV2_OFF_BUF_SIZE, (uint32_t)(g_fa.out_n * 2u));
+    qnn_backend_create_fn bc = (qnn_backend_create_fn)g_fa.backend_create;
+    qnn_device_create_fn dc = (qnn_device_create_fn)g_fa.device_create;
+    qnn_ctx_from_bin_fn cf = (qnn_ctx_from_bin_fn)g_fa.context_from_bin;
+    qnn_graph_retrieve_fn gr = (qnn_graph_retrieve_fn)g_fa.graph_retrieve;
+    if (bc(NULL, NULL, &g_fa.backend) != 0) { fprintf(stderr, "fullattn_npu: backendCreate failed\n"); goto fail; }
+    if (dc(NULL, NULL, &g_fa.device) != 0) { fprintf(stderr, "fullattn_npu: deviceCreate failed\n"); goto fail; }
+    if (cf(g_fa.backend, g_fa.device, NULL, g_fa.bin, g_fa.bin_size, &g_fa.context, NULL) != 0) {
+        fprintf(stderr, "fullattn_npu: contextCreateFromBinary failed\n"); goto fail;
+    }
+    if (gr(g_fa.context, gname, &g_fa.graph) != 0 || !g_fa.graph) {
+        fprintf(stderr, "fullattn_npu: graphRetrieve failed graph=%s\n", gname); goto fail;
+    }
+    fprintf(stderr, "fullattn_npu: ready graph=%s Qscale=%.9g Kscale=%.9g Vscale=%.9g Oscale=%.9g\n",
+            gname, g_fa.in_scale[0], g_fa.in_scale[1], g_fa.in_scale[2], g_fa.out_scale);
+    g_fa.state = 1;
+    return 0;
+fail:
+    g_fa.state = -1;
+    return -1;
+}
+
+static inline uint16_t fa_quant(float x, float scale, int32_t off) {
+    float q = x / scale - (float)off;
+    long v = (long)(q >= 0.0f ? q + 0.5f : q - 0.5f);
+    if (v < 0) v = 0;
+    if (v > 65535) v = 65535;
+    return (uint16_t)v;
+}
+
+// Q: [B,16,256], K/V: [B,2,256], O: [B,16,256] (normal row-major layouts).
+int q4_fullattn_npu_run(const float *Q, const float *K, const float *V, float *O, uint64_t B) {
+    if (!Q || !K || !V || !O || B == 0u || B > 1024u) return -1;
+    if (g_fa.state == 0 && fa_init() != 0) return -1;
+    if (g_fa.state != 1) return -1;
+    const size_t T = 1024u;
+    double a = accel_now_ns();
+    uint16_t *qb = g_fa.in_buf[0], *kb = g_fa.in_buf[1], *vb = g_fa.in_buf[2];
+    const float qs = g_fa.in_scale[0], ks = g_fa.in_scale[1], vs = g_fa.in_scale[2];
+    const int32_t qo = g_fa.in_off[0], ko = g_fa.in_off[1], vo = g_fa.in_off[2];
+    const uint16_t qzq = (uint16_t)(-qo), qzk = (uint16_t)(-ko), qzv = (uint16_t)(-vo);
+    for (uint64_t t = 0; t < B; ++t) {
+        const float *qt = Q + t * 4096u;
+        const float *kt = K + t * 512u;
+        const float *vt = V + t * 512u;
+        uint16_t *qrow = qb + (size_t)t * 4096u;
+        uint16_t *krow = kb + (size_t)t * 512u;
+        uint16_t *vrow = vb + (size_t)t * 512u;
+        for (uint64_t h = 0; h < 16u; ++h) {
+            const float *qh = qt + h * 256u;
+            for (uint64_t d = 0; d < 256u; ++d)
+                qrow[d * 16u + h] = fa_quant(qh[d], qs, qo);
+        }
+        for (uint64_t k = 0; k < 2u; ++k) {
+            const float *kk = kt + k * 256u;
+            const float *vv = vt + k * 256u;
+            for (uint64_t d = 0; d < 256u; ++d) {
+                krow[d * 2u + k] = fa_quant(kk[d], ks, ko);
+                vrow[d * 2u + k] = fa_quant(vv[d], vs, vo);
+            }
+        }
+    }
+    for (uint64_t t = B; t < T; ++t) {
+        uint16_t *qrow = qb + (size_t)t * 4096u;
+        uint16_t *krow = kb + (size_t)t * 512u;
+        uint16_t *vrow = vb + (size_t)t * 512u;
+        for (size_t i = 0; i < 4096u; ++i) qrow[i] = qzq;
+        for (size_t i = 0; i < 512u; ++i) { krow[i] = qzk; vrow[i] = qzv; }
+    }
+    double b = accel_now_ns();
+    qnn_graph_execute_fn ge = (qnn_graph_execute_fn)g_fa.graph_execute;
+    uint64_t rc = ge(g_fa.graph, (const void *)g_fa.in_t, 3u, (void *)g_fa.out_t, 1u, NULL, NULL);
+    double c = accel_now_ns();
+    if (rc != 0) {
+        fprintf(stderr, "fullattn_npu: graphExecute failed rc=0x%x\n", (unsigned)rc);
+        return -1;
+    }
+    const uint16_t *ob = g_fa.out_buf;
+    const float os = g_fa.out_scale;
+    const int32_t oo = g_fa.out_off;
+    const uint64_t total = B * 4096u;
+    for (uint64_t i = 0; i < total; ++i)
+        O[i] = ((float)ob[i] + (float)oo) * os;
+    double d = accel_now_ns();
+    g_fa.calls++;
+    g_fa.prep_ns += (b - a);
+    g_fa.exec_ns += (c - b);
+    g_fa.out_ns += (d - c);
+    if (g_fa.verbose) {
+        fprintf(stderr, "fullattn_npu: call=%llu B=%llu prep_ms=%.3f exec_ms=%.3f out_ms=%.3f total_ms=%.3f\n",
+                (unsigned long long)g_fa.calls, (unsigned long long)B,
+                (b - a) / 1e6, (c - b) / 1e6, (d - c) / 1e6, (d - a) / 1e6);
+    }
+    return 0;
+}

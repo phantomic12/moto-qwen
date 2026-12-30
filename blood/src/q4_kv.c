@@ -1176,11 +1176,87 @@ static void q4kv_verify_compare(const char *tag, uint64_t slot, uint64_t a, uint
     calls++;
 }
 
+extern int q4_fullattn_npu_run(const float *Q, const float *K, const float *V, float *O, uint64_t B);
+
+static int q4_fa_npu_env_on(void) {
+    static int on = -1;
+    if (on < 0) {
+        const char *e = getenv("Q4_FULL_ATTN_NPU");
+        on = (e && strcmp(e, "1") == 0) ? 1 : 0;
+    }
+    return on;
+}
+
+typedef struct {
+    const float *pre;
+    const float *gate;
+    float *gated;
+} Q4FaGateCtx;
+
+static void q4_fa_gate_row(void *vc, uint64_t row) {
+    Q4FaGateCtx *c = (Q4FaGateCtx *)vc;
+    uint64_t t = row / 16u;
+    uint64_t h = row % 16u;
+    uint64_t off = t * 4096u + h * 256u;
+    const float *pp = c->pre + off;
+    const float *gp = c->gate + off;
+    float *op = c->gated + off;
+    for (uint64_t d = 0; d < 256u; ++d) {
+        float sig = 1.0f / (1.0f + expf(-gp[d]));
+        op[d] = pp[d] * sig;
+    }
+}
+
+static int q4_kv_prefill_attn_npu(uint64_t slot, uint64_t start, uint64_t B,
+                                  const float *qn_all, const float *gate_all,
+                                  float *gated_all) {
+    if (start != 0u || B == 0u || B > 1024u) return 0;
+    if (slot >= Q4KV_MAX_SLOTS || !g_kq[slot] || !g_vq[slot]) return 0;
+    size_t kn = (size_t)B * 512u;
+    size_t on = (size_t)B * 4096u;
+    float *K = (float *)malloc(kn * sizeof(float));
+    float *V = (float *)malloc(kn * sizeof(float));
+    float *O = (float *)malloc(on * sizeof(float));
+    if (!K || !V || !O) { free(K); free(V); free(O); return 0; }
+    int pf = q4kv_prof_on();
+    uint64_t t0 = pf ? q4kv_now_ns() : 0ULL;
+    float ktmp[256], vtmp[256];
+    int kfmt = g_kfmt[slot], vfmt = g_vfmt[slot];
+    for (uint64_t t = 0; t < B; ++t) {
+        for (uint64_t kvh = 0; kvh < 2u; ++kvh) {
+            const uint8_t *kp = kv_ptr(0, slot, kvh, t);
+            const uint8_t *vp = kv_ptr(1, slot, kvh, t);
+            if (!kp || !vp) { free(K); free(V); free(O); return 0; }
+            q4kv_unpack_fmt(kfmt, kp, ktmp, 256u);
+            q4kv_unpack_fmt(vfmt, vp, vtmp, 256u);
+            memcpy(K + t * 512u + kvh * 256u, ktmp, 256u * sizeof(float));
+            memcpy(V + t * 512u + kvh * 256u, vtmp, 256u * sizeof(float));
+        }
+    }
+    uint64_t t1 = pf ? q4kv_now_ns() : 0ULL;
+    int rc = q4_fullattn_npu_run(qn_all, K, V, O, B);
+    uint64_t t2 = pf ? q4kv_now_ns() : 0ULL;
+    if (rc != 0) { free(K); free(V); free(O); return 0; }
+    Q4FaGateCtx gc;
+    gc.pre = O; gc.gate = gate_all; gc.gated = gated_all;
+    q4_parallel_rows_force_dyn(q4_fa_gate_row, &gc, B * 16u);
+    uint64_t t3 = pf ? q4kv_now_ns() : 0ULL;
+    free(K); free(V); free(O);
+    if (pf) {
+        g_pref_full_attn_ns += t3 - t0;
+        __atomic_fetch_add(&g_fa_phase_ns[0], t1 - t0, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&g_fa_phase_ns[2], t2 - t1, __ATOMIC_RELAXED);
+        __atomic_fetch_add(&g_fa_phase_ns[3], t3 - t2, __ATOMIC_RELAXED);
+    }
+    return 1;
+}
+
 void q4_kv_prefill_attn_all(uint64_t slot, uint64_t start, uint64_t B,
                             const float *qn_all, size_t qnlen,
                             const float *gate_all, size_t gatelen,
                             float *gated_all, size_t gatedlen) {
     (void)qnlen; (void)gatelen;
+    if (q4_fa_npu_env_on() && q4_kv_prefill_attn_npu(slot, start, B, qn_all, gate_all, gated_all)) return;
 #if Q4KV_HAVE_NEON
     if (!q4kv_verify_on()) {
         q4_kv_prefill_attn_all_neon(slot, start, B, qn_all, qnlen, gate_all, gatelen, gated_all, gatedlen);
