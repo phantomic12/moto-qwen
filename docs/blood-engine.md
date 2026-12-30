@@ -2088,3 +2088,43 @@ Per-thread Q4_K rate after the change: qkv 14.44 GMAC/s at 1T and 13.21/thread a
 4. Carry forward the remaining x86 scalar batch targets (Q5_K, BF16) and the 4T scaling holes (`attn_linear_state`, `other_dense`, prefill `norm_elementwise`) as separate measured items; none of them is a reason to block the arm64 port on the Q4_K work, which is now closed.
 
 No phone binaries, no adb, no arm64 builds and no KV semantics changes were made in this pass.
+
+
+## Qwen4 decode MoE packed-row path and AVX2 IQ dot kernels (2026-12-30)
+
+Host: Intel i5-10210U (4 cores / 8 threads, ~2.8 GHz), Fedora x86_64, Qwen4-35B-A3B UD-IQ1_S. CPU only, no phone/adb and no arm64 port work in this pass. Baseline binary is commit `0b9a2a7` saved as `bin/qwen4_stack_host_0b9a2a7`; the short-prompt SERVE command and 31-token PPL gate are the same as the previous section.
+
+### Finding: `q4_row_decode` is not on the one-token decode path
+
+- SERVE decode calls `q4_expert_gate_up_iq1s_q8` / `iq1m` / `iq2xxs` and `q4_expert_down_iq2xxs_q8` / `iq2xs` in `blood/src/qwen4_stack.blood` (~lines 993-1034). Those go through `q4_expert_gate_up_batch` / `q4_expert_down_batch` -> `q4_parallel_rows` -> `q4_batch_row` -> `q4_run_row` -> `q4_dot_iq1s_q8_row`, `q4_dot_iq1m_q8_row_sum`, `q4_dot_iq2xxs_q8_row`, `q4_dot_iq2xs_q8_row`.
+- Those four kernels already compute the dot straight from the packed IQ row; they did not expand rows to int8. `q4_row_decode` is used by the routed-MoE **prefill** path (`q4_moe_gate_row`, `q4_moe_down_row`, `q4_moe_down_tile`) once per row per batch, including sparse groups with `cnt == 1`.
+- Therefore changing `q4_row_decode` for one-token decode could not by itself close the SERVE decode gap; the real decode work is the four packed row-dot kernels above.
+
+### Changes
+
+1. Added `q4_dot1_packed` and portable AVX2 group-decode helpers (`q4_pack_iq1s_32`, `q4_pack_iq1s_16`, `q4_decode_iq2_8`) that decode a 32-byte IQ group locally and dot it straight from the packed row. Wired into `q4_moe_gate_row`, `q4_moe_down_row` and `q4_moe_down_tile` when `row_once && cnt == 1 && q4_dec_rem_enabled()` (gate IQ1_S/IQ1_M/IQ2_XXS, down IQ2_XXS/IQ2_XS). IQ1_M gate/up uses the same packed per-row dot for each matrix; its integer result matches the old `q4_dec_dot1_iq1m_gu` default lane/correction path.
+2. Optimized the actual decode kernels on AVX2: `q4_dot_iq1s_q8_row` and `q4_dot_iq1m_q8_row_sum` build 32-byte groups from `Q4_IQ1S_GRID` (with a 64-entry high-bit expansion table for IQ1_S) and use `vpmaddubsw`/`vpmaddwd` with q8-sum bias correction; `q4_dot_iq2xxs_q8_row` and `q4_dot_iq2xs_q8_row` decode signed groups with `_mm_sign_epi8` and use 32-byte / 16-byte maddubs with `bsum16` bias correction. IQ1_M keeps the old per-position double accumulation order; IQ2_XS keeps the old `db0`/`db1` 16-value split. NEON and scalar branches are unchanged.
+
+### Measured results (baseline `0b9a2a7` vs new, same commands)
+
+| Metric | 1-thread baseline | 1-thread after | 4-thread baseline | 4-thread after |
+|---|---:|---:|---:|---:|
+| Short-prompt prefill total | 11,106.0 ms | **10,635.3 ms** | 3,262.6 ms | **3,167.1 ms** |
+| Prefill routed MoE total | 4,187.5 ms | **3,879.2 ms** | 1,181.1 ms | **1,110.5 ms** |
+| Decode total | 729.760 ms/token | **704.665 ms/token** | 238.957 ms/token | **232.559 ms/token** |
+| Routed experts decode | 275.833 ms/token | **250.690 ms/token (-9.1%)** | 69.612 ms/token | **63.573 ms/token (-8.7%)** |
+
+`attn_linear_state` decode was 45.312 ms/token at 1T and 43.696 ms/token at 4T after the change (baseline 43.661 at 4T). The 31-token PPL gate is bit-exact: both binaries give `sum_nll=148.21992870088565`, `nll_per_token=4.781288022609214`, `ppl=119.25785798015052`. The short answer is unchanged (`2 + 2 = 4`, 7 emitted tokens). Logs on Fedora: `/tmp/base0_t1.log`, `/tmp/base0_t4.log`, `/tmp/table_t1.log`, `/tmp/table_t4.log`, `/tmp/ppl_table.log`.
+
+### Gap verdict and what waits
+
+`bin/llama_run` from the previous section measured 315 ms/token at 1T and 108 ms/token at 4T on the same model. After this pass the gap is **704.7 / 315 = 2.24x at 1T** and **232.6 / 108 = 2.15x at 4T**; it is not mostly closed by the MoE work. Routed experts are only 35.6% of 1T decode and 27.3% of 4T decode, so even zero routed-expert compute leaves ~454 ms/token at 1T and ~169 ms/token at 4T. The condition for the next named items ("if that closes most of the gap") is therefore not met, and they wait for a separate pass:
+
+- `attn_linear_state` decode is flat across threads (45.3 ms/token at 1T and 43.7 ms/token at 4T, 18.8% of 4T decode) and is the clearest decode scaling hole.
+- Q5_K batched (~6.0-6.3 GMAC/s at 1T) and BF16 batched (~9.6 GMAC/s at 1T) remain scalar x86 prefill kernels; they do not explain the one-token decode gap.
+- On the MoE side, `q4_dot_iq1m_q8_row_sum` and `q4_dot_iq2xs_q8_row` remain slower per weight than IQ1_S/IQ2_XXS because of per-position double accumulation and 16-value scaling; the new AVX2 paths are bit-exact but only reduced routed-expert time by ~9%.
+
+For the arm64 port: the NEON `q4_dot_iq*_q8_row` branches already dot without row expansion (they were untouched here), and the new `q4_dot1_packed` non-AVX fallback is scalar for IQ2 sign decode, so add a NEON packed-decode branch or keep the existing NEON prefill paths when porting. Keep the same 31-token PPL gate (`sum_nll=148.21992870088565`) and 1T/4T short-prompt profile commands as the port's regression baseline.
+
+No phone binaries, no adb, no arm64 builds and no KV semantics changes were made in this pass.
+
