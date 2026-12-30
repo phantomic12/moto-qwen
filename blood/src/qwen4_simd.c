@@ -504,15 +504,17 @@ static uint64_t q4_op_rb(int op, uint64_t cols) {
 }
 
 /* ---- Decode expert explicit read layer ----------------------------------
- * Flags (default off):
+ * Flags:
  *   Q4_EXPERT_COALESCE=1       explicit pread of layer experts, merging
  *                              adjacent selected expert spans in file order
- *   Q4_EXPERT_PREFETCH=1       explicit pread on a small persistent reader
- *                              thread; down spans load while gate/up computes
+ *   Q4_EXPERT_PREFETCH=0       disable explicit pread on the persistent reader
+ *                              threads (default on: 4 big readers; down spans
+ *                              load while gate/up computes)
  *   Q4_EXPERT_READ_PROFILE=1   explicit synchronous single-span reads used to
  *                              measure load wait vs compute (no coalesce).
  *   Q4_EXPERT_ADVISE=1         helper thread issues posix_fadvise(WILLNEED)
  *                              for the layer spans; compute reads mmap directly.
+ *                              Off by default; when on it replaces prefetch.
  *   Q4_EXPERT_READERS=N        reader/helper thread count (1..4).
  *   Q4_EXPERT_READER_BIG=1     pin helper threads to CPU3-7 instead of CPU0-2.
  * The GGUF layout keeps each selected expert block contiguous; gate/up tensors
@@ -635,12 +637,12 @@ static void q4_eio_init(void) {
     const char *e;
     e = getenv("Q4_EXPERT_COALESCE");
     g_eio.coalesce = (e && e[0] == '1') ? 1 : 0;
-    e = getenv("Q4_EXPERT_PREFETCH");
-    g_eio.prefetch = (e && e[0] == '1') ? 1 : 0;
     e = getenv("Q4_EXPERT_READ_PROFILE");
     g_eio.profile = (e && e[0] == '1') ? 1 : 0;
     e = getenv("Q4_EXPERT_ADVISE");
     g_eio.advise = (e && e[0] == '1') ? 1 : 0;
+    e = getenv("Q4_EXPERT_PREFETCH");
+    g_eio.prefetch = g_eio.advise ? 0 : (!e || !*e || e[0] != '0') ? 1 : 0;
     g_eio.enabled = g_eio.coalesce || g_eio.prefetch || g_eio.profile || g_eio.advise;
     g_eio.nworkers = g_eio.advise ? 1 : Q4_EIO_READERS;
     g_eio.reader_little = g_eio.advise ? 1 : 0;
@@ -17942,6 +17944,223 @@ Q4_DOT4_TARGET static void q4_moe_fast_gu_iq2xxs_8(
     }
 }
 
+static int q4_moe_iq1s_split_enabled(void) {
+    const char *e = getenv("Q4_PREFILL_MOE_IQ1S_SPLIT");
+    return (e && e[0] != '0') ? 1 : 0;
+}
+
+/* One IQ1_S matrix (gate or up) for all tokens: pre-decode the 8 groups of a
+ * 256-weight block into registers once, then use them for every 4-token tile.
+ * Integer lane/group order and double sum order match q4_moe_fast_gu_iq1s_4,
+ * so splitting gate and up into two passes is bit-exact. */
+Q4_DOT4_TARGET static void q4_moe_fast_iq1s_row_tile(const uint8_t *w, uint64_t woff,
+    uint64_t cols, const int8_t * const *q8p, const float * const *qdp,
+    const int16_t * const *bsp, uint64_t base, uint64_t cnt, double *sum) {
+    const uint64_t blocks = cols / 256u;
+    const int32x4_t zero = vdupq_n_s32(0);
+    for (uint64_t bi = 0; bi < blocks; ++bi) {
+        const uint8_t *bw = w + woff + bi * 50u;
+        float d = q4_f16_to_f32(q4_ld16(bw));
+        int8x16_t g01[8], g23[8];
+        int32_t ls[8], cw[8];
+#pragma clang loop unroll(full)
+        for (uint32_t j = 0; j < 8u; ++j) {
+            uint32_t qh = (uint32_t)q4_ld16(bw + 34u + 2u * (uint64_t)j);
+            uint32_t q4v = q4_ld32(bw + 2u + 4u * (uint64_t)j);
+            uint64_t j0 = (uint64_t)((q4v & 0xFFu) | (((qh >> 0u) & 7u) << 8));
+            uint64_t j1 = (uint64_t)(((q4v >> 8) & 0xFFu) | (((qh >> 3u) & 7u) << 8));
+            uint64_t j2 = (uint64_t)(((q4v >> 16) & 0xFFu) | (((qh >> 6u) & 7u) << 8));
+            uint64_t j3 = (uint64_t)(((q4v >> 24) & 0xFFu) | (((qh >> 9u) & 7u) << 8));
+            g01[j] = vcombine_s8(vld1_s8((const int8_t *)&Q4_IQ1S_GRID[j0]),
+                                 vld1_s8((const int8_t *)&Q4_IQ1S_GRID[j1]));
+            g23[j] = vcombine_s8(vld1_s8((const int8_t *)&Q4_IQ1S_GRID[j2]),
+                                 vld1_s8((const int8_t *)&Q4_IQ1S_GRID[j3]));
+            ls[j] = (int32_t)(2u * ((qh >> 12) & 7u) + 1u);
+            cw[j] = (qh & 0x8000u) ? -ls[j] : ls[j];
+        }
+        uint64_t ntt = cnt & ~(uint64_t)3u;
+        for (uint64_t t0 = 0; t0 < ntt; t0 += 4u) {
+            const int8_t *q0 = q8p[base + t0 + 0u];
+            const float *qd0 = qdp[base + t0 + 0u];
+            const int16_t *bs0 = bsp[base + t0 + 0u];
+            const int8_t *q1 = q8p[base + t0 + 1u];
+            const float *qd1 = qdp[base + t0 + 1u];
+            const int16_t *bs1 = bsp[base + t0 + 1u];
+            const int8_t *q2 = q8p[base + t0 + 2u];
+            const float *qd2 = qdp[base + t0 + 2u];
+            const int16_t *bs2 = bsp[base + t0 + 2u];
+            const int8_t *q3 = q8p[base + t0 + 3u];
+            const float *qd3 = qdp[base + t0 + 3u];
+            const int16_t *bs3 = bsp[base + t0 + 3u];
+            int32x4_t a0 = zero, a1 = zero, a2 = zero, a3 = zero;
+            int32_t c0 = 0, c1 = 0, c2 = 0, c3 = 0;
+#pragma clang loop unroll(full)
+            for (uint32_t j = 0; j < 8u; ++j) {
+                const uint64_t off = bi * 256u + (uint64_t)j * 32u;
+                const uint64_t bo = bi * 16u + (uint64_t)j * 2u;
+                const int32_t lsj = ls[j];
+                const int32_t cwj = cw[j];
+#define Q4_IQ1S_TILE_TOKEN(Q, A, C, BS) do { \
+                const int8_t *aq_ = (Q) + off; \
+                int8x16_t a01_ = vld1q_s8(aq_); \
+                int8x16_t a23_ = vld1q_s8(aq_ + 16u); \
+                int32x4_t dv_ = vdotq_s32(zero, g01[j], a01_); \
+                dv_ = vdotq_s32(dv_, g23[j], a23_); \
+                (A) = vmlaq_n_s32((A), dv_, lsj); \
+                int32_t bsum_ = (int32_t)(BS)[bo] + (int32_t)(BS)[bo + 1u]; \
+                (C) += cwj * bsum_; \
+            } while (0)
+                Q4_IQ1S_TILE_TOKEN(q0, a0, c0, bs0);
+                Q4_IQ1S_TILE_TOKEN(q1, a1, c1, bs1);
+                Q4_IQ1S_TILE_TOKEN(q2, a2, c2, bs2);
+                Q4_IQ1S_TILE_TOKEN(q3, a3, c3, bs3);
+#undef Q4_IQ1S_TILE_TOKEN
+            }
+            sum[t0 + 0u] += (double)d * (double)qd0[bi] * (double)((float)vaddvq_s32(a0) + 0.125f * (float)c0);
+            sum[t0 + 1u] += (double)d * (double)qd1[bi] * (double)((float)vaddvq_s32(a1) + 0.125f * (float)c1);
+            sum[t0 + 2u] += (double)d * (double)qd2[bi] * (double)((float)vaddvq_s32(a2) + 0.125f * (float)c2);
+            sum[t0 + 3u] += (double)d * (double)qd3[bi] * (double)((float)vaddvq_s32(a3) + 0.125f * (float)c3);
+        }
+        for (uint64_t tt = ntt; tt < cnt; ++tt) {
+            const int8_t *q0 = q8p[base + tt];
+            const float *qd0 = qdp[base + tt];
+            const int16_t *bs0 = bsp[base + tt];
+            int32x4_t a0 = zero;
+            int32_t c0 = 0;
+#pragma clang loop unroll(full)
+            for (uint32_t j = 0; j < 8u; ++j) {
+                const uint64_t off = bi * 256u + (uint64_t)j * 32u;
+                const uint64_t bo = bi * 16u + (uint64_t)j * 2u;
+                const int32_t lsj = ls[j];
+                const int32_t cwj = cw[j];
+                const int8_t *aq = q0 + off;
+                int8x16_t a01 = vld1q_s8(aq);
+                int8x16_t a23 = vld1q_s8(aq + 16u);
+                int32x4_t dv = vdotq_s32(zero, g01[j], a01);
+                dv = vdotq_s32(dv, g23[j], a23);
+                a0 = vmlaq_n_s32(a0, dv, lsj);
+                int32_t bsum = (int32_t)bs0[bo] + (int32_t)bs0[bo + 1u];
+                c0 += cwj * bsum;
+            }
+            sum[tt] += (double)d * (double)qd0[bi] * (double)((float)vaddvq_s32(a0) + 0.125f * (float)c0);
+        }
+    }
+}
+
+#define Q4_IQ1S_DEC(BW, ZERO, J, G01, G23, LSV, CWV) do { \
+    uint32_t qh_ = (uint32_t)q4_ld16((BW) + 34u + 2u * (uint64_t)(J)); \
+    uint32_t q4v_ = q4_ld32((BW) + 2u + 4u * (uint64_t)(J)); \
+    uint64_t j0_ = (uint64_t)((q4v_ & 0xFFu) | (((qh_ >> 0u) & 7u) << 8)); \
+    uint64_t j1_ = (uint64_t)(((q4v_ >> 8) & 0xFFu) | (((qh_ >> 3u) & 7u) << 8)); \
+    uint64_t j2_ = (uint64_t)(((q4v_ >> 16) & 0xFFu) | (((qh_ >> 6u) & 7u) << 8)); \
+    uint64_t j3_ = (uint64_t)(((q4v_ >> 24) & 0xFFu) | (((qh_ >> 9u) & 7u) << 8)); \
+    (G01) = vcombine_s8(vld1_s8((const int8_t *)&Q4_IQ1S_GRID[j0_]), \
+                        vld1_s8((const int8_t *)&Q4_IQ1S_GRID[j1_])); \
+    (G23) = vcombine_s8(vld1_s8((const int8_t *)&Q4_IQ1S_GRID[j2_]), \
+                        vld1_s8((const int8_t *)&Q4_IQ1S_GRID[j3_])); \
+    (LSV) = (int32_t)(2u * ((qh_ >> 12) & 7u) + 1u); \
+    (CWV) = (qh_ & 0x8000u) ? -(LSV) : (LSV); \
+} while (0)
+#define Q4_IQ1S_STEP(ZERO, J, G01, G23, LSV, CWV, Q, BS, A, C, BI) do { \
+    const uint64_t off_ = (BI) * 256u + (uint64_t)(J) * 32u; \
+    const uint64_t bo_ = (BI) * 16u + (uint64_t)(J) * 2u; \
+    const int8_t *aq_ = (Q) + off_; \
+    int8x16_t a01_ = vld1q_s8(aq_); \
+    int8x16_t a23_ = vld1q_s8(aq_ + 16u); \
+    int32x4_t dv_ = vdotq_s32((ZERO), (G01), a01_); \
+    dv_ = vdotq_s32(dv_, (G23), a23_); \
+    (A) = vmlaq_n_s32((A), dv_, (LSV)); \
+    int32_t bsum_ = (int32_t)(BS)[bo_] + (int32_t)(BS)[bo_ + 1u]; \
+    (C) += (CWV) * bsum_; \
+} while (0)
+#define Q4_IQ1S_TOKEN(ZERO, Q, BS, A, C, BI) do { \
+    (A) = (ZERO); (C) = 0; \
+    Q4_IQ1S_STEP(ZERO, 0u, g01_0, g23_0, ls0, cw0, Q, BS, A, C, BI); \
+    Q4_IQ1S_STEP(ZERO, 1u, g01_1, g23_1, ls1, cw1, Q, BS, A, C, BI); \
+    Q4_IQ1S_STEP(ZERO, 2u, g01_2, g23_2, ls2, cw2, Q, BS, A, C, BI); \
+    Q4_IQ1S_STEP(ZERO, 3u, g01_3, g23_3, ls3, cw3, Q, BS, A, C, BI); \
+    Q4_IQ1S_STEP(ZERO, 4u, g01_4, g23_4, ls4, cw4, Q, BS, A, C, BI); \
+    Q4_IQ1S_STEP(ZERO, 5u, g01_5, g23_5, ls5, cw5, Q, BS, A, C, BI); \
+    Q4_IQ1S_STEP(ZERO, 6u, g01_6, g23_6, ls6, cw6, Q, BS, A, C, BI); \
+    Q4_IQ1S_STEP(ZERO, 7u, g01_7, g23_7, ls7, cw7, Q, BS, A, C, BI); \
+} while (0)
+
+Q4_DOT4_TARGET static void q4_moe_fast_iq1s_row_tile_reg(const uint8_t *w, uint64_t woff,
+    uint64_t cols, const int8_t * const *q8p, const float * const *qdp,
+    const int16_t * const *bsp, uint64_t base, uint64_t cnt, double *sum) {
+    const uint64_t blocks = cols / 256u;
+    const int32x4_t zero = vdupq_n_s32(0);
+    for (uint64_t bi = 0; bi < blocks; ++bi) {
+        const uint8_t *bw = w + woff + bi * 50u;
+        float d = q4_f16_to_f32(q4_ld16(bw));
+        int8x16_t g01_0, g23_0, g01_1, g23_1, g01_2, g23_2, g01_3, g23_3;
+        int8x16_t g01_4, g23_4, g01_5, g23_5, g01_6, g23_6, g01_7, g23_7;
+        int32_t ls0, cw0, ls1, cw1, ls2, cw2, ls3, cw3;
+        int32_t ls4, cw4, ls5, cw5, ls6, cw6, ls7, cw7;
+        Q4_IQ1S_DEC(bw, zero, 0u, g01_0, g23_0, ls0, cw0);
+        Q4_IQ1S_DEC(bw, zero, 1u, g01_1, g23_1, ls1, cw1);
+        Q4_IQ1S_DEC(bw, zero, 2u, g01_2, g23_2, ls2, cw2);
+        Q4_IQ1S_DEC(bw, zero, 3u, g01_3, g23_3, ls3, cw3);
+        Q4_IQ1S_DEC(bw, zero, 4u, g01_4, g23_4, ls4, cw4);
+        Q4_IQ1S_DEC(bw, zero, 5u, g01_5, g23_5, ls5, cw5);
+        Q4_IQ1S_DEC(bw, zero, 6u, g01_6, g23_6, ls6, cw6);
+        Q4_IQ1S_DEC(bw, zero, 7u, g01_7, g23_7, ls7, cw7);
+        uint64_t ntt = cnt & ~(uint64_t)3u;
+        for (uint64_t t0 = 0; t0 < ntt; t0 += 4u) {
+            const int8_t *q0 = q8p[base + t0 + 0u];
+            const float *qd0 = qdp[base + t0 + 0u];
+            const int16_t *bs0 = bsp[base + t0 + 0u];
+            const int8_t *q1 = q8p[base + t0 + 1u];
+            const float *qd1 = qdp[base + t0 + 1u];
+            const int16_t *bs1 = bsp[base + t0 + 1u];
+            const int8_t *q2 = q8p[base + t0 + 2u];
+            const float *qd2 = qdp[base + t0 + 2u];
+            const int16_t *bs2 = bsp[base + t0 + 2u];
+            const int8_t *q3 = q8p[base + t0 + 3u];
+            const float *qd3 = qdp[base + t0 + 3u];
+            const int16_t *bs3 = bsp[base + t0 + 3u];
+            int32x4_t a0, a1, a2, a3;
+            int32_t c0, c1, c2, c3;
+            Q4_IQ1S_TOKEN(zero, q0, bs0, a0, c0, bi);
+            Q4_IQ1S_TOKEN(zero, q1, bs1, a1, c1, bi);
+            Q4_IQ1S_TOKEN(zero, q2, bs2, a2, c2, bi);
+            Q4_IQ1S_TOKEN(zero, q3, bs3, a3, c3, bi);
+            sum[t0 + 0u] += (double)d * (double)qd0[bi] * (double)((float)vaddvq_s32(a0) + 0.125f * (float)c0);
+            sum[t0 + 1u] += (double)d * (double)qd1[bi] * (double)((float)vaddvq_s32(a1) + 0.125f * (float)c1);
+            sum[t0 + 2u] += (double)d * (double)qd2[bi] * (double)((float)vaddvq_s32(a2) + 0.125f * (float)c2);
+            sum[t0 + 3u] += (double)d * (double)qd3[bi] * (double)((float)vaddvq_s32(a3) + 0.125f * (float)c3);
+        }
+        for (uint64_t tt = ntt; tt < cnt; ++tt) {
+            const int8_t *q0 = q8p[base + tt];
+            const float *qd0 = qdp[base + tt];
+            const int16_t *bs0 = bsp[base + tt];
+            int32x4_t a0;
+            int32_t c0;
+            Q4_IQ1S_TOKEN(zero, q0, bs0, a0, c0, bi);
+            sum[tt] += (double)d * (double)qd0[bi] * (double)((float)vaddvq_s32(a0) + 0.125f * (float)c0);
+        }
+    }
+}
+#undef Q4_IQ1S_TOKEN
+#undef Q4_IQ1S_STEP
+#undef Q4_IQ1S_DEC
+
+Q4_DOT4_TARGET static void q4_moe_fast_gu_iq1s_4_split(
+    const uint8_t *w, uint64_t goff, uint64_t uoff, uint64_t cols,
+    const int8_t * const *q8p, const float * const *qdp,
+    const int16_t * const *bsp, const int16_t * const *ssp,
+    uint64_t base, uint64_t cnt, float *gout, float *uout, uint64_t out_stride) {
+    (void)ssp;
+    double sumg[cnt], sumu[cnt];
+    for (uint64_t t = 0; t < cnt; ++t) { sumg[t] = 0.0; sumu[t] = 0.0; }
+    q4_moe_fast_iq1s_row_tile_reg(w, goff, cols, q8p, qdp, bsp, base, cnt, sumg);
+    q4_moe_fast_iq1s_row_tile_reg(w, uoff, cols, q8p, qdp, bsp, base, cnt, sumu);
+    for (uint64_t t = 0; t < cnt; ++t) {
+        gout[(base + t) * out_stride] = (float)sumg[t];
+        uout[(base + t) * out_stride] = (float)sumu[t];
+    }
+}
+
 static int q4_moe_fast_gu_tile(void) {
     const char *e = getenv("Q4_PREFILL_MOE_GUT");
     return (e && atoi(e) == 8) ? 8 : 4;
@@ -17952,6 +18171,7 @@ static void q4_moe_fast_gu(int op, int tile, const uint8_t *w, uint64_t goff, ui
                            uint64_t base, uint64_t cnt, float *gout, float *uout, uint64_t out_stride) {
     if (op == Q4_OP_IQ1S) {
         if (tile == 8) q4_moe_fast_gu_iq1s_8(w, goff, uoff, cols, q8p, qdp, bsp, ssp, base, cnt, gout, uout, out_stride);
+        else if (q4_moe_iq1s_split_enabled()) q4_moe_fast_gu_iq1s_4_split(w, goff, uoff, cols, q8p, qdp, bsp, ssp, base, cnt, gout, uout, out_stride);
         else q4_moe_fast_gu_iq1s_4(w, goff, uoff, cols, q8p, qdp, bsp, ssp, base, cnt, gout, uout, out_stride);
     }
     else if (op == Q4_OP_IQ1M) {

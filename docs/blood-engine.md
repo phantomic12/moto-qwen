@@ -2366,3 +2366,57 @@ Baseline long-turn profile (`Q4_PROFILE=1`, same 719-token prompt) measured `dec
 
 Phone logs: `/tmp/readpair_*.log`, `/tmp/eio2_*.log`, `/tmp/adv_*.log`, `/tmp/normal_*.log`, `/tmp/longprof_server.log`, `/tmp/adve2e_server.log`, `/tmp/fine2e_server.log`, `/tmp/eioe2e_server.log`, `/tmp/trace_advise.txt`, `/tmp/trace_eio_prefetch.txt`; host builds `/tmp/qwen4_stack_eio16k`, `/tmp/qwen4_stack_adv16k`, `/tmp/qwen4_stack_readfix_16k`.
 
+## Prefetch default, arm64 4T prefill profile, prefill scratch reuse, final install (2026-12-30)
+
+### Install and defaults
+
+- Installed `/data/local/tmp/q4android/qwen4_stack_readfix_16k` (SHA256 `c0cd84eda126e339e80b4526700a0f7bf66fa32091c4691a8c14498afe81799d`) as `/data/local/tmp/qwen4_stack_16k_cache`. Saved the previous production binary as `/data/local/tmp/qwen4_stack_16k_cache_rollback_hcstate` (SHA256 `392bd64d858faf362c035f9cecefdaaf8a854572cdfef816660a891f47fb4f62`); older rollback `/data/local/tmp/qwen4_stack_16k_cache_rollback_17a34bb` stays (SHA256 `4e1780698620a310f84429a9872f7935b34b9f2dd368557b9ce6ad38c6683bd0`). Production `:8090` was restarted with `Q4_ACCEL=off`, all NPU hooks `0`, `Q4_KV=q8_0`, `Q4_THREADS=4`, `Q4_PREFILL_BATCH=1024`, `LLAMA_CTX=16384`; `/healthz=ok` and the short turn returned `2 + 2 = 4`.
+- `Q4_EXPERT_PREFETCH` default is now **on** (4 big readers); `Q4_EXPERT_PREFETCH=0` disables it. `Q4_EXPERT_ADVISE` stays opt-in (**off**); `Q4_EXPERT_ADVISE=1` still uses one little-core helper and turns prefetch off for that run.
+- Final prefill-fix binary `/data/local/tmp/q4android/qwen4_stack_scratchfix_16k`, SHA256 `661468420a95b2001ba27876aab3fb6d61dd36a296dd5b7122b6c36935df4d35`, is now `/data/local/tmp/qwen4_stack_16k_cache`. The readfix binary is kept as `/data/local/tmp/qwen4_stack_16k_cache_rollback_readfix` (SHA256 `c0cd84ed...`). Production PIDs `16106` / `16113`, `/healthz=ok`; short turn `What is 2+2?` returned `2 + 2 = 4` (`prefill_ms=5497.609`, `first_token_ms=5543.825`, `tokens=7`, `prompt_tokens=31`, `ms=6732.467`; the phone was hot after the gates).
+
+### arm64 4T prefill profile on the 719-token agent prompt
+
+Spare server, production CPU-only 4T q8_0 settings, same 719-token prompt and `max_tokens=64`, `Q4_PROFILE=1`, cache miss. Baseline here is the prefetch-default binary without scratch reuse (split off):
+
+| Phase / item | ms |
+|---|---:|
+| prefill total | 40,102.2 |
+| embedding | 32 |
+| PLE | 1,005 |
+| HC norm/gate/combine + low-rank | 4,162 |
+| recurrent attention (QKV/out GEMM + layer) | 12,780 |
+| full attention (4 layers) | 4,136 |
+| FFN (shared + MoE) | 17,827 |
+| head | 94 |
+| MoE routed experts | 15,984.3 |
+| MoE route + quantize | 672.1 |
+| MoE group | 5.9 |
+| MoE gather | 131.3 |
+| MoE hidden quant | 297.8 |
+| MoE gate+up | 9,966.0 |
+| MoE down | 4,906.4 |
+| MoE gate spin / down spin | 332.9 / 551.4 |
+
+MoE expert types (baseline): IQ1_S gate 5,415.1 ms (53.46 GMAC/s), IQ1_M gate 2,746.0 ms (35.14), IQ2_XXS gate 1,805.5 ms (53.45), IQ2_XXS down 3,747.1 ms (51.51), IQ2_XS down 1,160.0 ms (41.60); routed matmul total 14,873.6 ms at 48.66 GMAC/s.
+
+### Bit-exact change: reuse prefill scratch buffers across layers
+
+The 40-layer prefill loop allocated and zeroed its large temporary `Vec<f32>` buffers on every layer. `prefill_chunk` in `blood/src/qwen4_stack.blood` now allocates them once per chunk and passes them into `prefill_attn_recr`, `prefill_attn_full` and `prefill_ffn`:
+
+- recurrent attention: `qkvz_all` (B*12288), `ba_all` (B*64), `final_all` (B*4096);
+- full attention: `qraw_all` reuses the B*12288 buffer, `kraw_all` / `vraw_all` (B*512 each), `gated_all` reuses B*4096, plus `qn_all_vec` / `gate_all_vec` (B*4096);
+- shared FFN: `sg_all`, `su_all`, `shid_all` (B*512 each), `shexp_all` (B*2048);
+- layer output batches: `lin_batch` and `ffn_batch` (B*2048 each).
+
+Every buffer is fully overwritten in the same element order, so the math and all rounding are unchanged. Profile after the change (same prompt/settings): prefill total 40,186.9 ms; non-MoE phase total 23,648 vs 24,052 ms (-404 ms), with `attn_recr` 12,389 vs 12,780 (-391) and `attn_full` 3,924 vs 4,136 (-212). MoE varied +539 ms in that run (thermal); the long-turn total was first token 40,555.6 ms / 52,288.7 ms total vs 40,455.4 / 52,002.7 ms before, i.e. the total is flat within run-to-run heat noise. A hot repeat right after the gates measured prefill 41,071.5 ms, first token 41,448.7 ms, total 53,561.1 ms (53-token reply).
+
+Rejected experiment: splitting IQ1_S gate and up into two passes that pre-decode the 8 groups of each 256-weight block into registers once per block. It was bit-exact but slower: `Q4_PREFILL_MOE_IQ1S_SPLIT` left default **off**; array version 53.46 -> 42.04 GMAC/s, explicit-register version 37.12 GMAC/s. Doubling the activation q8 loads and register pressure cost more than the decode reuse saved.
+
+### Gates
+
+- 4-step greedy `GEN` top-5 trace on the final binary: SHA256 `815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad`, identical.
+- 31-token PPL (`Q4_THREADS=1`, `Q4_PREFILL_BATCH=1024`): `count=31 sum_nll=148.5033031716549 nll_per_token=4.7904291345695125 ppl=120.35300521799144`, identical.
+- Same 719-token long turn returned the same 53-token tool-call reply (`add` with `a=17`, `b=25`).
+
+Phone logs: `/data/local/tmp/qwen4chat/prof_split_off.log`, `prof_scratch.log`, `prof_final.log`, `qwen4-chat.log`; build `/tmp/qwen4_stack_scratchfix_16k` (remote `bin/qwen4_stack_scratchfix_16k`).
+
