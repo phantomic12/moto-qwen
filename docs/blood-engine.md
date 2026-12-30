@@ -2653,3 +2653,45 @@ In `blood/src/qwen4_simd.c`, add `wake_gen` to the pool. `q4_apply_phase_config`
 - Production short turn `What is 2 + 2?` reply `4`, `/healthz=ok`.
 - Production installed as `/data/local/tmp/qwen4_stack_16k_cache` (SHA256 `0e851e66...`); previous production `a098ae61...` kept as `/data/local/tmp/qwen4_stack_16k_cache_rollback_a098ae61`; new binary copy kept as `/data/local/tmp/qwen4_stack_16k_cache_rollback_0e851e66`; older rollbacks `_rollback_6bf95d08` and `_rollback_c09b3af` stay.
 - Production long 719-token turn after fix: `serve_prefix: cached=39 lcp=11 reuse=false start=0 np=719`, total 44,425.8 ms, first token 33,874.6 ms, 53 tokens, decode 202.9 ms/token over 52 decode steps; `q4_phase: phase=prefill threads=8 mask=0xff`, `q4_phase: phase=decode threads=5 mask=0xf8`; `/healthz=ok` after the turn.
+
+
+## Decode profile and decode-speed experiments (2026-12-30)
+
+### Q4_DECODE_PROFILE=1
+
+Added a first-N-step decode profiler (`Q4_DECODE_PROFILE=1`, default 20 steps; `Q4_DECODE_PROFILE_STEPS=N` overrides). `q4_prof_reset` turns it on, `q4_decode_prof_step` records each `run_token` wall time and stops accumulation after N steps, and `q4_prof_report` prints `decode_profile_table` rows plus `decode_profile_detail` for the "other" bucket. Rows: expert IO wall, expert gate/up, expert down, attention QKV, full attention over KV, HC mix, PLE, sampling/logits, and other. The old `Q4_PROFILE=1` report is unchanged.
+
+### Profile on the 719-token agent request (first 20 decode steps, final profile binary)
+
+Profile run on a fresh KV dir with production CPU-only env and `Q4_DECODE_PROFILE=1`; output was 53 tokens, 43,475.6 ms total, first token 32,527.9 ms.
+
+| Item | ms/token | share |
+|---|---:|---:|
+| expert IO wall (block wait) | 26.947 | 12.39% |
+| expert gate/up | 32.389 | 14.89% |
+| expert down | 12.676 | 5.83% |
+| attention QKV | 31.399 | 14.44% |
+| full attention over KV | 5.652 | 2.60% |
+| HC mix | 21.831 | 10.04% |
+| PLE | 9.687 | 4.45% |
+| sampling/logits | 12.935 | 5.95% |
+| other | 63.954 | 29.41% |
+| **total** | **217.468** | 100% |
+
+`decode_expert_io` for all 53 tokens: `io_ms_per_token=225.719 wait_ms_per_token=27.778 compute_ms_per_token=43.968 wall_ms_per_token=71.747` (expert worker read sum 598.154 ms/token in the first 20 steps). `decode_profile_detail` for other: `dense_ssm_out=8.921 dense_attn_output=3.536 attn_linear_state=13.820 shared_expert=27.362 ffn_other=8.983 embedding=0.160 remaining_other=1.171`. Shared expert was 4-5 ms/token in warm short runs, so its long-turn 27 ms and the dense misses are page-cache/CPU-contention effects after the 5.86 GB prefill expert stream.
+
+### Decode-speed A/B attempts (all rejected)
+
+- Expert read page-cache advice `Q4_EXPERT_FADV_DONTNEED=1` with `POSIX_FADV_RANDOM`: decode got slower (A baseline 205.53 ms/token vs B 284.99 ms/token on a long turn). Removing `POSIX_FADV_RANDOM` and keeping only `POSIX_FADV_DONTNEED` was also slower (profile run 259.542 ms/token, expert IO wait 57.0 ms/token, worker read 829.4 ms/token). The pread itself still allocates page-cache pages before DONTNEED, and evicting expert pages loses hits. Removed.
+- Dense/Q5_K small-tensor anonymous RAM cache (`Q4_DENSE_RAM=1`, copying 512x2048 and 2048x512 Q5_K tensors up to 2 MiB on first use): no improvement (profile run 260.665 ms/token, shared expert 32.473 ms/token). Removed.
+- Moving 4 expert readers to little CPUs 0-2 (`Q4_EXPERT_READER_LITTLE=1`): much worse (profile run 634.116 ms/token, expert IO wait 248.7 ms/token, worker read 2286.7 ms/token). Removed.
+- No variant won by more than noise, so no decode-speed default was changed. The target under 150 ms/token was not reached; production long-turn decode remains about 203-208 ms/token.
+
+### Gates and install
+
+- Final profile-enabled binary `qwen4_stack_dprof_final_16k`, SHA256 `b8f6992d8ebdb0c9c1bb7ffa9a39b4056c0f6f5bb103e8ed6bea522de0bb54a9`.
+- 4-step greedy trace SHA256 `815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad`, exact.
+- PPL `count=31 sum_nll=148.5033031716549`, exact.
+- `bench/prefix_crash_regression.sh` on production `:8090` after install: `PASS prefix regression: 4 then 6, healthz ok`.
+- Production `/data/local/tmp/qwen4_stack_16k_cache` SHA256 `b8f6992d...`; rollback copies `_rollback_b8f6992d` (new binary) and `_rollback_0e851e66` (previous production `0e851e66...`); older `_rollback_a098ae61`, `_rollback_6bf95d08`, `_rollback_c09b3af` stay.
+- Production long 719-token turn after install: `serve_prefix: cached=39 lcp=11 reuse=false start=0 np=719`, total 45,198.3 ms, prefill 34,017.6 ms, first token 34,367.0 ms, 53 tokens, decode 208.3 ms/token over 52 steps; `q4_phase: phase=prefill threads=8 mask=0xff`, `q4_phase: phase=decode threads=5 mask=0xf8`; `/healthz=ok` after the turn.

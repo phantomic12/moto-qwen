@@ -35,6 +35,7 @@ shareable extern service Q4Simd {
     fn q4_prof_reset() = "q4_prof_reset";
     fn q4_prof_add(slot: u64, ns: u64) = "q4_prof_add";
     fn q4_prof_report(tokens: u64) = "q4_prof_report";
+    fn q4_decode_prof_step(ns: u64) = "q4_decode_prof_step";
     fn q4_accel_head(x: [f32], mut y: [f32], w: [u8], abs_off: u64, rows: u64, cols: u64, q8: [i8], qd: [f32], bs: [i16]) = "q4_accel_head";
     fn q4_accel_warmup() = "q4_accel_warmup";
     fn q4_qkv_npu_start(il: u64, x: [f32], B: u64, cols: u64) -> u64 = "q4_qkv_npu_start";
@@ -460,7 +461,7 @@ fn apply_ple(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, curtok: u6
         }
     }
     let t_ple1: u64 = std.perf.now_ns()
-    Q4Simd.q4_prof_add(6u64, (t_ple1 - t_ple0) - ple_mv_ns)
+    Q4Simd.q4_prof_add(32u64, (t_ple1 - t_ple0) - ple_mv_ns)
 }
 
 /// Recurrent attention (gated delta net) for one layer/token.
@@ -1037,7 +1038,7 @@ fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<
     // ffn_total minus expert matvec and shared-expert matvec times; expert calls
     // already reported in slot 4, so derive the elementwise share via a local timer.
     let ffn_elem_ns: u64 = (t_ffn1 - t_ffn0) - ffn_mv_ns - ffn_exp_ns
-    Q4Simd.q4_prof_add(6u64, ffn_elem_ns)
+    Q4Simd.q4_prof_add(33u64, ffn_elem_ns)
     if do_dump {
         dump_f32("$sdir/l${il}_ffn_shexp.bin", ffn_shexp, 2048u64)
         dump_f32_one("$sdir/l${il}_shared_expert_gate.bin", sgate)
@@ -2647,7 +2648,9 @@ fn serve_loop(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, 
             } else if k == 1u64 {
                 if np >= 1u64 { ids[np - 1u64] } else { eos }
             } else { emitted[k - 2u64] }
+            let t_dstep0: u64 = std.perf.now_ns()
             run_token(m, all, all2, ple_base, ti, row_bytes, curtok, pos_after, c1, c2, mut res, mut states, mut conv_hist, mut ple_hist, mut kv_k, mut kv_v, mut logits, false, "", "", 0u64, mut ldummy, mut adummy)
+            Q4Simd.q4_decode_prof_step(std.perf.now_ns() - t_dstep0)
             prof_steps += 1u64
             pos_after += 1u64
             let chosen: u64 = argmax_v(logits.view_of(), nv)

@@ -19,7 +19,8 @@ static int q4kv_prof_on(void) {
     if (on < 0) {
         const char *e = getenv("Q4_PROFILE");
         const char *c = getenv("Q4_CHUNK_PROFILE");
-        on = ((e && *e && *e != '0') || (c && *c && *c != '0')) ? 1 : 0;
+        const char *d = getenv("Q4_DECODE_PROFILE");
+        on = ((e && *e && *e != '0') || (c && *c && *c != '0') || (d && *d && *d != '0')) ? 1 : 0;
     }
     return on;
 }

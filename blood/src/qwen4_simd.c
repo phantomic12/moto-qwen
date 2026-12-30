@@ -77,6 +77,7 @@ static uint64_t g_q4_barrier_spin_ns = 0;
 static uint64_t g_q4_futex_sleeps = 0;
 static uint64_t g_q4_futex_wakes = 0;
 static inline uint64_t q4_now_ns(void);
+void q4_prof_add(uint64_t slot, uint64_t ns);
 typedef void (*q4_row_fn)(void *ctx, uint64_t r);
 #define Q4_SPIN_ITERS 200000
 static inline void q4_cpu_relax(void) {
@@ -1214,8 +1215,10 @@ static void q4_expert_gate_up_batch(int op, const uint8_t *w, size_t wlen,
     const uint64_t *go = gate_offs, *uo = up_offs;
     const uint8_t *use_w = w;
     size_t use_wlen = wlen;
+    uint64_t tw0 = q4_now_ns();
     int eio_used = q4_eio_remap_gateup(gate_offs, up_offs, g2, u2);
     if (eio_used) {
+        q4_prof_add(31u, q4_now_ns() - tw0);
         go = g2; uo = u2; use_w = g_eio.buf; use_wlen = g_eio.buf_cap;
     }
     uint64_t tc0 = q4_now_ns();
@@ -1258,7 +1261,9 @@ static void q4_expert_gate_up_batch(int op, const uint8_t *w, size_t wlen,
     }
     q4_parallel_rows(q4_batch_row, &b, (uint64_t)b.n * rows);
     free(sums);
-    if (eio_used) g_eio.compute_ns += q4_now_ns() - tc0;
+    uint64_t te0 = q4_now_ns();
+    q4_prof_add(29u, te0 - tc0);
+    if (eio_used) g_eio.compute_ns += te0 - tc0;
 }
 
 static void q4_expert_down_batch(int op, const uint8_t *w, size_t wlen,
@@ -1272,8 +1277,10 @@ static void q4_expert_down_batch(int op, const uint8_t *w, size_t wlen,
     const uint64_t *doffs = down_offs;
     const uint8_t *use_w = w;
     size_t use_wlen = wlen;
+    uint64_t tw0 = q4_now_ns();
     int eio_used = q4_eio_remap_down(down_offs, d2);
     if (eio_used) {
+        q4_prof_add(31u, q4_now_ns() - tw0);
         doffs = d2; use_w = g_eio.buf; use_wlen = g_eio.buf_cap;
     }
     uint64_t tc0 = q4_now_ns();
@@ -1305,8 +1312,10 @@ static void q4_expert_down_batch(int op, const uint8_t *w, size_t wlen,
     }
     q4_parallel_rows(q4_batch_row, &b, (uint64_t)b.n * rows);
     free(sums_all);
+    uint64_t td1 = q4_now_ns();
+    q4_prof_add(30u, td1 - tc0);
     if (eio_used) {
-        g_eio.compute_ns += q4_now_ns() - tc0;
+        g_eio.compute_ns += td1 - tc0;
         g_eio.have_map = 0;
         g_eio.async_mode = 0;
     }
@@ -2537,22 +2546,46 @@ uint64_t q4_pool_spin_ns(void) { return g_q4_barrier_spin_ns; }
 uint64_t q4_pool_barriers(void) { return g_q4_barriers; }
 uint64_t q4_pool_calls(void) { return g_q4_matvec_calls; }
 
-#define Q4_PROF_SLOTS 32
+#define Q4_PROF_SLOTS 40
 extern uint64_t q4_kv_prof_bytes(void);
 extern void q4_kv_prof_reset_bytes(void);
 static uint64_t g_q4_prof_ns[Q4_PROF_SLOTS];
+static int g_decode_prof_on = 0;
+static int g_decode_prof_limit = 20;
+static int g_decode_prof_steps = 0;
+static uint64_t g_decode_prof_total_ns = 0;
 void q4_eio_stats_reset(void);
 void q4_eio_stats_print(uint64_t tokens);
 void q4_expert_ram_stats_reset(void);
 void q4_expert_ram_stats_print(uint64_t tokens);
 void q4_prof_reset(void) {
     memset(g_q4_prof_ns, 0, sizeof g_q4_prof_ns);
+    g_decode_prof_on = 0;
+    g_decode_prof_limit = 20;
+    g_decode_prof_steps = 0;
+    g_decode_prof_total_ns = 0;
+    const char *dp = getenv("Q4_DECODE_PROFILE");
+    if (dp && dp[0] == '1' && dp[1] == 0) {
+        g_decode_prof_on = 1;
+        const char *ls = getenv("Q4_DECODE_PROFILE_STEPS");
+        if (ls && *ls) {
+            int lim = atoi(ls);
+            if (lim > 0) g_decode_prof_limit = lim;
+        }
+    }
     q4_kv_prof_reset_bytes();
     q4_eio_stats_reset();
     q4_expert_ram_stats_reset();
 }
 void q4_prof_add(uint64_t slot, uint64_t ns) {
+    if (g_decode_prof_on && g_decode_prof_steps >= g_decode_prof_limit) return;
     if (slot < Q4_PROF_SLOTS) g_q4_prof_ns[slot] += ns;
+}
+void q4_decode_prof_step(uint64_t ns) {
+    if (!g_decode_prof_on) return;
+    if (g_decode_prof_steps >= g_decode_prof_limit) return;
+    g_decode_prof_steps += 1;
+    g_decode_prof_total_ns += ns;
 }
 
 #define Q4_CHUNK_PROF_SLOTS 24
@@ -2634,6 +2667,51 @@ void q4_chunk_prof_print(uint64_t total_ns, uint64_t B) {
 void q4_prof_report(uint64_t tokens) {
     q4_eio_stats_print(tokens);
     q4_expert_ram_stats_print(tokens);
+    if (g_decode_prof_on) {
+        uint64_t n = (uint64_t)g_decode_prof_steps;
+        double tk = n ? (double)n : 1.0;
+        double total_ms = (double)g_decode_prof_total_ns / 1e6 / tk;
+        uint64_t expert_io = g_q4_prof_ns[31];
+        uint64_t expert_gu = g_q4_prof_ns[29];
+        uint64_t expert_dn = g_q4_prof_ns[30];
+        uint64_t attn_qkv = g_q4_prof_ns[0] + g_q4_prof_ns[17] + g_q4_prof_ns[2] + g_q4_prof_ns[18];
+        uint64_t full_kv = g_q4_prof_ns[10] + g_q4_prof_ns[11] + g_q4_prof_ns[12] + g_q4_prof_ns[13];
+        uint64_t hc = g_q4_prof_ns[7] + g_q4_prof_ns[14];
+        uint64_t ple = g_q4_prof_ns[16] + g_q4_prof_ns[32];
+        uint64_t sample = g_q4_prof_ns[8];
+        uint64_t sum = expert_io + expert_gu + expert_dn + attn_qkv + full_kv + hc + ple + sample;
+        uint64_t other = g_decode_prof_total_ns > sum ? g_decode_prof_total_ns - sum : 0u;
+        double io_read_ms = ((double)g_eio.sync_read_ns + (double)g_eio.async_read_ns) / 1e6 / tk;
+        double io_wait_ms = (double)expert_io / 1e6 / tk;
+        struct { const char *name; uint64_t ns; } rows[] = {
+            {"expert_io_wall", expert_io},
+            {"expert_gate_up", expert_gu},
+            {"expert_down", expert_dn},
+            {"attention_qkv", attn_qkv},
+            {"full_attn_over_kv", full_kv},
+            {"hc_mix", hc},
+            {"ple", ple},
+            {"sampling_logits", sample},
+            {"other", other},
+        };
+        fprintf(stderr, "decode_profile_table tokens=%llu steps_done=%d limit=%d total_ms_per_token=%.3f expert_io_worker_read_ms_per_token=%.3f expert_io_block_ms_per_token=%.3f\n",
+                (unsigned long long)n, g_decode_prof_steps, g_decode_prof_limit,
+                total_ms, io_read_ms, io_wait_ms);
+        for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i) {
+            fprintf(stderr, "decode_profile_table item=%-18s ms_per_token=%.3f share_pct=%.2f\n",
+                    rows[i].name, (double)rows[i].ns / 1e6 / tk,
+                    g_decode_prof_total_ns ? (double)rows[i].ns * 100.0 / (double)g_decode_prof_total_ns : 0.0);
+        }
+        uint64_t d_ssm = g_q4_prof_ns[1], d_ao = g_q4_prof_ns[3], d_lin = g_q4_prof_ns[5];
+        uint64_t d_sh = g_q4_prof_ns[15], d_ffnov = g_q4_prof_ns[33], d_emb = g_q4_prof_ns[6];
+        uint64_t d_sub = d_ssm + d_ao + d_lin + d_sh + d_ffnov + d_emb;
+        uint64_t d_rem = other > d_sub ? other - d_sub : 0u;
+        fprintf(stderr, "decode_profile_detail dense_ssm_out=%.3f dense_attn_output=%.3f attn_linear_state=%.3f shared_expert=%.3f ffn_other=%.3f embedding=%.3f remaining_other=%.3f\n",
+                (double)d_ssm / 1e6 / tk, (double)d_ao / 1e6 / tk, (double)d_lin / 1e6 / tk,
+                (double)d_sh / 1e6 / tk, (double)d_ffnov / 1e6 / tk, (double)d_emb / 1e6 / tk,
+                (double)d_rem / 1e6 / tk);
+        fflush(stderr);
+    }
     const char *e = getenv("Q4_PROFILE");
     if (!e || !*e || *e == '0') return;
     static const char *names[Q4_PROF_SLOTS] = {
@@ -2643,7 +2721,9 @@ void q4_prof_report(uint64_t tokens) {
         "attn_scores", "attn_softmax", "attn_value", "kv_read_q4",
         "hc_mix", "shared_expert", "ple_mv", "recr_beta_alpha", "full_attn_kv", "",
         "hc_prep", "hc_down_mv", "hc_up", "hc_gate_mix",
-        "recr_conv", "recr_qknorm", "recr_state", "recr_post", "recr_alpha", "", "", ""
+        "recr_conv", "recr_qknorm", "recr_state", "recr_post", "recr_alpha",
+        "expert_gate_up", "expert_down", "expert_io_wait", "ple_post", "ffn_other",
+        "", "", "", "", "", ""
     };
     uint64_t tot = 0;
     for (int i = 0; i < 20 && i < Q4_PROF_SLOTS; ++i) tot += g_q4_prof_ns[i];
