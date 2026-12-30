@@ -2733,3 +2733,150 @@ Tried dispatch-model changes behind flags, then removed them because none won:
 - Coarse dynamic row stealing `Q4_DECODE_STEAL=1`: profile sync 27.614 vs 49.321 ms/token, but long-turn A/B (ABBA, battery <=31 C) gave A 215.08, 221.04 (median 218.06) vs B 230.44, 219.34 (median 224.89) ms/token. No win. Removed.
 - `Q4_BARRIER_YIELD=1`: profile total 244.085 ms/token, sync 59.241 ms/token. No win. Removed.
 A full token-level worker layer loop was not implemented: the Blood layer loop owns sequential layer dependencies and moving all 40 layers to C was too large for this window. No code or default changed. Production stayed `/data/local/tmp/qwen4_stack_16k_cache` SHA256 `655f0df0...`, rollback `_rollback_655f0df0`; gates re-ran exact, long turn 47,279.9 ms total / 35,135.3 ms prefill / first token 35,520.9 ms / 226.13 ms/token (phone hot after PPL), prefix regression passed.
+
+
+## Turn 4: flash floor vs contention, UFS bandwidth, reader core split (2026-12-30)
+
+### Step 1: bytes/token and UFS bandwidth
+
+Profiled a full 53-token decode of the 719-token request with the diagnostic build (`Q4_DECODE_PROFILE=1 Q4_DECODE_PROFILE_STEPS=60`, fresh KV):
+
+- Routed experts read per token: `decode_expert_io bytes_per_token=231211008` (960 pread spans/token, 40 layers x 8 experts x 3 tensors) = **231.21 MB/token (220.50 MiB/token)**.
+- Dense/attention matvec bytes per token (`decode_profile_bytes`): **1,767,360,512 B = 1,767.36 MB/token** logical touched weights; these are RAM/page-cache resident, not UFS reads per token.
+- Total logical touched: **1,998,571,520 B = 1,998.57 MB/token** (cross-check doc estimate 1,800.67 MB logical; dense counter is higher due counting every `q4_run_row` weight pass).
+- UFS plain `read()` 1 MB chunks, 4.0 GiB scratch `/data/local/tmp/ufs_bw.bin`, `POSIX_FADV_DONTNEED` before each run (file deleted after):
+  - 1 reader: 2352.9, 2387.8 MB/s (~2.37 GB/s).
+  - 4 concurrent readers (split file ranges): 3310.2, 3136.6, 3150.1 MB/s (~3.15-3.20 GB/s aggregate).
+- Floor: routed-expert flash floor = 231.211 MB / 3.20 GB/s = **72.3 ms/token** (97.6 ms at single-reader 2.37 GB/s); if all 1,998.6 MB logical bytes came from flash the floor would be 625 ms/token, above observed ~205-225 ms/token, proving dense weights are RAM-resident.
+- Verdict: decode ~205-226 ms/token is **~2.8-3.1x the routed-expert flash floor**; **not bandwidth-floor-bound**, contention/compute/RAM bound. Step 3 (live-routing RAM cache) was therefore skipped; existing static `qworm4_expert_hot.bin` live hit was already only 5.46-18.02%.
+
+### Step 2: reader/compute core-split sweep
+
+Long 719-token turn, 53 tokens, fresh KV each run, battery 31 C (charger went Full 0 mA late; 30.0 C could not be held; two earlier 30 C checkpoints matched). Added diagnostic env `Q4_EXPERT_PIN_CPUS` (default unchanged cores 3-7) and `decode_profile_bytes`; default queue already enqueues all 24 spans = 8 experts ahead per layer, so fewer-reader arms already run with 8-expert-ahead batches.
+
+| Arm | Readers | Reader pin | Decode 5 pin | Decode ms/token |
+|---|---:|---|---|---:|
+| A baseline R4D5 | 4 | default 0xF8 | 0xF8 | 202.76, 224.37, 217.49 (median 217.49) |
+| R3D5 | 3 | 0xF8 | 0xF8 | 231.00 |
+| R2D5 | 2 | 0xF8 | 0xF8 | 252.00 |
+| R1D5 | 1 | 0xF8 | 0xF8 | 411.42 |
+| R2D5 split | 2 | 0xE0 | 0xF8 | 277.55 |
+| R2D5 split | 2 | 0xE0 | 0x1F | 642.79 |
+| R2D5 split | 2 | 0xC0 | 0xF8 | 335.18 |
+
+Default 4 readers on big cluster with 5 decode threads on 0xF8 stays best; no variant won beyond noise. No default changed, production binary unchanged.
+
+### Verification (no install; production unchanged)
+
+- Production `/data/local/tmp/qwen4_stack_16k_cache` SHA256 `655f0df08a421a1cd6aac4c7fbcd59cbf6acaeff94f90adcaf3ae1dba95f00b9`, restarted on `:8090`, `/healthz=ok`.
+- 4-step greedy trace SHA256 `815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad`, exact.
+- PPL `count=31 sum_nll=148.5033031716549`, exact.
+- Long 719 turn: 53 tokens, total 46,043.0 ms, prefill 34,482.7 ms, first token 34,840.4 ms, decode 215.43 ms/token.
+- `bench/prefix_crash_regression.sh`: `PASS prefix regression: 4 then 6, healthz ok` after the long turn.
+- Diagnostic source changes left in `blood/src/qwen4_simd.c` only (defaults unchanged); tests binary `qwen4_stack_bw_16k` not installed.
+
+
+## Turn 5: RAM bandwidth floor, per-tensor reads, output-head tile attempt (2026-12-30)
+
+### Step 1: RAM bandwidth and floors (1536 MiB hot buffer, pinned CPUs 7 / 4-7 / 0-7)
+
+| Test | 1 thread | 4 threads | 8 threads |
+|---|---:|---:|---:|
+| plain 64-bit loads (GB/s) | 29.31 | 45.85 | 41.21 |
+| NEON loads (GB/s) | 35.58 | 48.83 | 43.22 |
+| memcpy (copy GB/s / read+write traffic GB/s) | 19.22 / 38.45 | 20.29 / 40.58 | 18.52 / 37.04 |
+| Q4_K-like scalar dequant to f32 (packed GB/s) | 0.86 | 1.58 | 1.26 |
+| Q4_K-like NEON dequant to f32 (packed / f32-eq GB/s) | 3.45 / 24.54 | 6.64 / 47.19 | 4.85 / 34.47 |
+
+RAM floor for 1,998.57 MB/token: plain 68.2 / 43.6 / 48.5 ms; NEON 56.2 / **40.9** / 46.2 ms; memcpy traffic 52.0 / 49.3 / 54.0 ms (copy-only 104 / 98.5 / 108 ms); Q4 scalar dequant 2324 / 1265 / 1586 ms; Q4 NEON dequant packed-equivalent 579 / 301 / 412 ms. Best pure streaming floor is **40.9 ms/token**; the scalar/NEON f32 dequant path is compute-limited and does not match the real integer-dot kernels (`vdotq_s32`), which take ~215 ms/token.
+
+### Step 2: per-tensor dense/attention bytes per token
+
+Instrumented `q4_run_row` with `Q4_TENSOR_PROFILE=1` on the full 53-token decode; matched 455 file-offset entries (1536.15 MB/token) plus 72 expert-staging entries (231.21 MB/token) = 1767.36 MB/token dense. **No dense/attention tensor is read more than once per token: every matched entry has calls_per_token=1.00.** Top families (all layer instances read once):
+
+| Tensor family | Type/dims | instances | each MB/tok | total MB/tok |
+|---|---|---:|---:|---:|
+| attn_qkv_gate.weight | Q4_K 2048x12288 | 30 | 14.16 | 424.67 |
+| output.weight (LM head) | Q4_K 2048x248320 | 1 | 286.06 | 286.06 |
+| ssm_out.weight | Q4_K 4096x2048 | 30 | 4.72 | 141.56 |
+| attn_q.weight | Q5_K 2048x8192 | 10 | 11.53 | 115.34 |
+| hc_attn_down_inject.weight | Q8_0 8192x260 | 40 | 2.26 | 90.52 |
+| hc_ffn_down_inject.weight | Q8_0 8192x260 | 40 | 2.26 | 90.52 |
+| ffn_gate_inp.weight | F32 2048x256 | 40 | 2.10 | 83.89 |
+| attn_output.weight | Q5_K 4096x2048 | 10 | 5.77 | 57.67 |
+| hc_ffn_up.weight | Q4_K 256x8192 | 40 | 1.18 | 47.19 |
+| hc_attn_up.weight | Q4_K 256x8192 | 40 | 1.18 | 47.19 |
+
+Embedding/PLE/LM head: `token_embd.weight` (IQ4_NL, 286.06 MB full table) is read as one row only, 64 blocks x 18 B = 1,152 B/token. `per_layer_token_embd.weight` (10.99 GB table on shard 2) is read as 16 rows x 72 B = 1,152 B/token. `blk.1.ple_key.weight` (33.55 MB) and `ple_value.weight` (8.39 MB) are read once per token in full. `output.weight` (286.06 MB) is read in full once per token; unavoidable for exact full-vocab top-5 argmax with the current sampler (14.3% of dense bytes).
+
+### Step 3: output-head tile/dequant experiment (rejected)
+
+No duplicate read was found, so tried the largest tensor (output.head 286.06 MB): `Q4_HEAD_TILE=1` tiled 64 rows (~148 KB scratch/L2), dequantized nibbles/scale/min once into an int8 scratch tile, and prefetched packed rows 2 tiles ahead. It used integer dot with identical arithmetic order; 4-step trace SHA256 stayed `815fa45f...` and long-turn reply SHA16 matched baseline.
+
+Long-turn A/B (3 pairs, same binary, fresh KV, battery 29-31 C):
+- baseline A: 218.68, 223.58, 215.55 -> **median 218.68 ms/token**
+- head tile B: 274.40, 293.00, 292.44 -> **median 292.44 ms/token** (+33.7%, slower)
+Rejected and removed (`Q4_HEAD_TILE` not in source or defaults).
+
+### Verification (production unchanged)
+
+- Production `/data/local/tmp/qwen4_stack_16k_cache` SHA256 `655f0df08a421a1cd6aac4c7fbcd59cbf6acaeff94f90adcaf3ae1dba95f00b9` restarted on `:8090`, `/healthz=ok`.
+- Trace SHA256 `815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad` exact; PPL `count=31 sum_nll=148.5033031716549` exact; production long 719 turn 53 tokens, total 46,132.0 ms, prefill 34,753.7 ms, first token 35,128.2 ms, decode 211.61 ms/token; prefix regression `PASS prefix regression: 4 then 6, healthz ok`.
+
+## Turn 6: instruction-level decode kernels and layer-level sync fold
+
+### Q4_K/Q5_K hot-loop disassembly and cycles per 32 weights
+
+Disassembled the arm64 release build (`bench/base_sym_16k`) where both kernels are inlined into `q4_run_row` (Q4_K `0xb6ff8..0xb7448`, Q5_K `0xb7608..0xb7a30`; no separate symbols). Static counts per 256-weight block and per 32 weights:
+
+| Kernel | instr/block | instr/32w | loads | unpack/shift/AND/mov | float | other | sdot |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Q4_K | 240 | 30.00 | 43 (5.38) | 86 (10.75) | 48 (6.00) | 47 (5.88) | 16 (2.00) |
+| Q5_K | 229 | 28.63 | 22 (2.75) | 114 (14.25) | 27 (3.38) | 50 (6.25) | 16 (2.00) |
+
+Both use `sdot`; baseline has no `smmla`. Simpleperf `cpu-cycles:u` (`-f 4000`) on the phone at decode threads 5, mask `0xF8`, 21-token prompt / 48 output tokens (47 decode steps), fresh KV, `Q4_ACCEL=off`, CPU-only, gave:
+
+- Q4_K: **7.276 cycles per 32 weights** (17,986,014,929 cycles over 47 x 52,592,640 chunks; 946,667,520 Q4_K bytes/token)
+- Q5_K: **8.699 cycles per 32 weights** (5,091,023,080 cycles over 47 x 12,451,840 chunks; 273,940,480 Q5_K bytes/token)
+
+### i8mm detection and exact Q4_K variant (rejected and removed)
+
+Runtime detection was absent. Added an `AT_HWCAP2` test for `HWCAP2_I8MM (1 << 13)` and a probe confirmed on the phone `hwcap2=0x26181 i8mm=1`. No build-wide i8mm flag was added; A510 little cores are unaffected.
+
+Implemented a gated `target("i8mm,dotprod")` Q4_K kernel using `smmla` (`Q4_I8MM=1`, default off) with an exact lane-preserving sign split: two `smmla` per 16 weights (`r1 = w*a`, `r2 = w*(a*signmask)` with `{1,1,1,1,-1,-1,-1,-1,...}`), then `(p +/- m) >> 1` to recover the four `vdotq_s32` lanes in the same integer order. Exactness gates passed on the i8mm binary: trace SHA256 `815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad`, PPL `count=31 sum_nll=148.5033031716549`.
+
+Simpleperf on the i8mm kernel at the same setup gave **14.750 cycles per 32 weights** for Q4_K (2.03x baseline; the exact variant doubles the dot work); Q5_K unchanged at 8.699. Long 719-token turn, 3 interleaved pairs, fresh KV, decode 5 threads/mask `0xF8`, battery starts 26-31 C (battery status reported Full/Charging; device stayed connected):
+
+| Run | Pair 1 | Pair 2 | Pair 3 | Median |
+|---|---:|---:|---:|---:|
+| baseline (`Q4_I8MM=0`) ms/token | 198.262 | 214.467 | 219.439 | **214.467** |
+| i8mm (`Q4_I8MM=1`) ms/token | 283.132 | 293.149 | 313.131 | **293.149** (+78.682, +36.7%) |
+
+Rejected: clearly slower. Removed the kernel, runtime detection hook, flag, and branch from source; Q5_K i8mm was not attempted because Q4_K did not help. The exact kernel was correct, but it is not kept because it loses by a large margin and would add an unused default-off branch.
+
+### Layer-level sync fold: shared expert gate/up in routed gate/up dispatch (rejected and removed)
+
+Attempted one structural cut: extended the routed gate/up batch from 16 to 18 contexts (16 routed gate/up + shared gate/up Q5_K, all 512 rows), with new C exports and Blood bindings, so shared gate/up no longer pays its own two barriers per layer. Shared down stayed separate. Exactness gates on the candidate binary: trace SHA256 `815fa45f...` exact; PPL `count=31 sum_nll=148.5033031716549` exact.
+
+Long 719-token turn, 3 interleaved pairs, fresh KV, decode 5 threads/mask `0xF8`, profile enabled both sides, battery starts 31 C (status Full/Charging), candidate vs current production:
+
+| Metric | Baseline median | Fold median | Delta |
+|---|---:|---:|---:|
+| Server decode ms/token | 217.770 (217.770 / 224.284 / 208.263) | 241.532 (230.683 / 252.327 / 241.532) | +23.762 (+10.9%) |
+| Profile total ms/token | 213.191 | 236.504 | +23.313 |
+| Dispatches/token | 373.0 | 293.0 | -80 (-21.4%) |
+| Total sync ms/token | 50.484 (50.484 / 50.647 / 47.221) | 29.893 (29.893 / 34.157 / 27.420) | -20.591 (-40.8%) |
+| Shared item ms/token | 27.908 (120 dispatches) | 3.080 (40 dispatches) | -24.828 |
+| Shared item sync ms/token | 23.398 (25.241 / 23.398 / 22.559) | 1.576 (1.576 / 1.909 / 1.420) | -21.822 |
+
+The fold did remove 80 dispatches and about 20.6 ms/token of barrier wait, but total decode got 23.3-23.8 ms/token slower: the 18-context fused dispatch adds tail/layout/cache cost that outweighs the saved barriers. Rejected and removed (C batch extension, new C exports, Blood FFI, and pipeline reorder); the Q5_K/other decode path is unchanged.
+
+### Final state and conclusion
+
+No change won, so production was not replaced. `/data/local/tmp/qwen4_stack_16k_cache` SHA256 remains `655f0df08a421a1cd6aac4c7fbcd59cbf6acaeff94f90adcaf3ae1dba95f00b9`; rollback copy `_rollback_655f0df0` is present. Server on `:8090` was restarted and is healthy (`/healthz=ok`). Verification on the unchanged production binary:
+
+- Trace SHA256 `815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad` exact; PPL `count=31 sum_nll=148.5033031716549` exact.
+- Prefix regression: `PASS prefix regression: 4 then 6, healthz ok` (rc=0).
+- Long 719-token turn: 53 tokens, total 45,276.975 ms, prefill 34,142.437 ms, first token 34,513.003 ms, decode **207.0 ms/token**.
+
+Decode still has only limited room and did not reach the 150 ms/token target. The Q4_K loop already retires 30 instructions in 7.28 cycles (~4.1 instructions/cycle, close to the machine issue limit); Q5_K is lower at ~3.3 instructions/cycle with heavy unpack/shift/AND work. Exact i8mm is a dead end because the lane-exact sign-split doubles SMMLA work. Removing 80 barriers reduced measured sync by 20.6 ms/token but made wall time worse, so the remaining gap is not primarily barrier count; it is consistent with issue/latency limits under 5-big-core contention plus dispatch tail imbalance. Further progress would need smaller/balanced dispatch work (not a bigger merged batch) or Q5_K instruction-scheduling reductions, not another barrier fold.
