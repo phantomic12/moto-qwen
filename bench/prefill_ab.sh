@@ -25,12 +25,12 @@ cool_run() {
   tag=$1
   # Screen off, no fan, room air, USB connected (charging, Full/Charging).
   # Cool before every run so both runs in a pair start from the same state:
-  # wait until battery <= 31.0 C and stays there for 10 s (max 600 s wait).
+  # wait until battery is 30.0-31.0 C and stays there for 10 s (max 600 s wait).
   input keyevent KEYCODE_SLEEP >/dev/null 2>&1 || true
   waited=0; stable=0
   while [ $waited -lt 600 ]; do
     bt=$(btemp)
-    if [ -n "$bt" ] && [ "$bt" -ge 200 ] && [ "$bt" -le 310 ]; then
+    if [ -n "$bt" ] && [ "$bt" -ge 300 ] && [ "$bt" -le 310 ]; then
       stable=$((stable + 1))
       if [ $stable -ge 2 ]; then break; fi
     else
@@ -65,11 +65,13 @@ run_one() {
   ft=$(sed -n 's/.*"first_token_ms":\([0-9.]*\).*/\1/p' $resp | tail -1)
   if [ -z "$ft" ]; then
     echo "ERROR response pair=$pair slot=$slot label=$label resp=$(head -c 120 $resp)"
-    printf '%s\t%s\t%s\tFAIL\tFAIL\tFAIL\tFAIL\tFAIL\tFAIL\tFAIL\tFAIL\tFAIL\tFAIL\t%s\t%s\n' \
+    printf '%s\t%s\t%s\tFAIL\tFAIL\tFAIL\tFAIL\tFAIL\tFAIL\tFAIL\tFAIL\tFAIL\tFAIL\tFAIL\t%s\t%s\n' \
       "$pair" "$slot" "$label" "$bt" "$z50/$z76" >> $RESULTS
     return 1
   fi
   ms=$(sed -n 's/.*"tokens":[0-9]*,"ms":\([0-9.]*\).*/\1/p' $resp | tail -1)
+  toks=$(sed -n 's/.*"tokens":\([0-9]*\),"ms":.*/\1/p' $resp | tail -1)
+  dec=$(awk -v a="$ms" -v b="$ft" 'BEGIN { if (a == "" || b == "") print "FAIL"; else printf "%.3f", (a - b) / 1000.0 }')
   ptot=$(sed -n 's/.*prefill_phase:.* tot_ms=\([0-9.]*\).*/\1/p' $log | tail -1)
   recr=$(sed -n 's/.*prefill_phase:.* attn_recr_ms=\([0-9.]*\).*/\1/p' $log | tail -1)
   ffn=$(sed -n 's/.*prefill_phase:.* ffn_ms=\([0-9.]*\).*/\1/p' $log | tail -1)
@@ -78,13 +80,13 @@ run_one() {
   iq1s=$(awk -F'|' '/prefill_moe_types:/ {for(i=1;i<=NF;i++) if($i ~ /IQ1S gate_ms/){gsub(/.*gate_ms=/,"",$i); split($i,x," "); printf "%s", x[1]}}' $log | tail -1)
   iq1sr=$(awk -F'|' '/prefill_moe_types:/ {for(i=1;i<=NF;i++) if($i ~ /IQ1S gate_ms/){gsub(/.*gmac_s=/,"",$i); printf "%s", $i}}' $log | tail -1)
   spin=$(sed -n 's/.*prefill_moe_detail:.* gate_spin_ms=\([0-9.]*\) down_spin_ms=\([0-9.]*\).*/\1\/\2/p' $log | tail -1)
-  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
-    "$pair" "$slot" "$label" "$ptot" "$recr" "$ffn" "$moe" "$qkv" "$iq1s" "$iq1sr" "$spin" "$ft" "$ms" "$bt" "$z50/$z76" >> $RESULTS
-  echo "RESULT pair=$pair slot=$slot label=$label prefill=$ptot recr=$recr moe=$moe qkv=$qkv iq1s_ms=$iq1s iq1s_gmac_s=$iq1sr spin=$spin first=$ft total=$ms bt=$bt z=$z50/$z76"
+  printf '%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\t%s\n' \
+    "$pair" "$slot" "$label" "$ptot" "$recr" "$ffn" "$moe" "$qkv" "$iq1s" "$iq1sr" "$spin" "$ft" "$ms" "$dec" "$bt" "$z50/$z76" >> $RESULTS
+  echo "RESULT pair=$pair slot=$slot label=$label prefill=$ptot recr=$recr moe=$moe qkv=$qkv iq1s_ms=$iq1s iq1s_gmac_s=$iq1sr spin=$spin first=$ft total=$ms decode_s=$dec tokens=$toks bt=$bt z=$z50/$z76"
 }
 
 mkdir -p $DIR
-printf 'pair\tslot\tlabel\tprefill_ms\trecr_ms\tffn_ms\tmoe_ms\tqkv_ms\tiq1s_ms\tiq1s_gmac_s\tspin_gate_down\tfirst_token_ms\ttotal_ms\tbat_temp\tz50_z76\n' > $RESULTS
+printf 'pair\tslot\tlabel\tprefill_ms\trecr_ms\tffn_ms\tmoe_ms\tqkv_ms\tiq1s_ms\tiq1s_gmac_s\tspin_gate_down\tfirst_token_ms\ttotal_ms\tdecode_s\tbat_temp\tz50_z76\n' > $RESULTS
 echo "HARNESS start tag=$TAG pairs=$PAIRS A=$AB_LABEL_A:$AB_BIN_A:$AB_FLAGS_A B=$AB_LABEL_B:$AB_BIN_B:$AB_FLAGS_B"
 p=1
 while [ $p -le $PAIRS ]; do

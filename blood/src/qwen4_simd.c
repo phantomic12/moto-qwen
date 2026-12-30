@@ -88,9 +88,19 @@ static inline void q4_cpu_relax(void) {
     __asm__ __volatile__("" ::: "memory");
 #endif
 }
+#define Q4_DEFAULT_PREFILL_THREADS 8
+#define Q4_DEFAULT_DECODE_THREADS 5
+#define Q4_DEFAULT_PREFILL_PIN "FF"
+#define Q4_DEFAULT_DECODE_PIN "F8"
+static int g_q4_phase = 0;
+static int g_q4_phase_applied = -1;
+static unsigned long g_q4_phase_mask = 0;
+static volatile int g_q4_pin_seq = 0;
+static int g_q4_phase_gen = 0;
 typedef struct {
     pthread_t workers[Q4_MAX_THREADS];
     int initialized;
+    int capacity;
     int nthreads;
     unsigned long gen;
     int done;
@@ -111,10 +121,40 @@ static int q4_pool_dynamic_enabled(void) {
 }
 static Q4Pool g_q4_pool;
 static pthread_mutex_t g_q4_init_mu = PTHREAD_MUTEX_INITIALIZER;
+static void q4_set_cpu_mask(unsigned long mask) {
+#if defined(__linux__)
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    long ncpu = sysconf(_SC_NPROCESSORS_ONLN);
+    if (ncpu < 1) ncpu = 1;
+    if (ncpu > 64) ncpu = 64;
+    int n = 0;
+    if (mask) {
+        for (long c = 0; c < ncpu; ++c) {
+            if (mask & (1UL << c)) { CPU_SET((int)c, &set); n++; }
+        }
+    } else {
+        for (long c = 0; c < ncpu; ++c) { CPU_SET((int)c, &set); n++; }
+    }
+    if (n > 0) (void)sched_setaffinity(0, sizeof(set), &set);
+#else
+    (void)mask;
+#endif
+}
 static void *q4_worker_main(void *arg) {
     int id = (int)(intptr_t)arg;
     unsigned long seen = 0;
+    int seen_pin = 0;
     for (;;) {
+        if (id >= __atomic_load_n(&g_q4_pool.nthreads, __ATOMIC_ACQUIRE)) {
+#if defined(__linux__)
+            int pgen = __atomic_load_n(&g_q4_phase_gen, __ATOMIC_ACQUIRE);
+            (void)syscall(SYS_futex, &g_q4_phase_gen, FUTEX_WAIT_PRIVATE, pgen, NULL, NULL, 0);
+#else
+            usleep(1000);
+#endif
+            continue;
+        }
         int spins = 0;
         while (__atomic_load_n(&g_q4_pool.gen, __ATOMIC_ACQUIRE) == seen) {
             if (++spins < Q4_SPIN_ITERS) { q4_cpu_relax(); continue; }
@@ -129,10 +169,16 @@ static void *q4_worker_main(void *arg) {
             spins = 0;
         }
         seen = __atomic_load_n(&g_q4_pool.gen, __ATOMIC_ACQUIRE);
+        int pin_seq = __atomic_load_n(&g_q4_pin_seq, __ATOMIC_ACQUIRE);
+        if (pin_seq != seen_pin) {
+            seen_pin = pin_seq;
+            q4_set_cpu_mask(__atomic_load_n(&g_q4_phase_mask, __ATOMIC_RELAXED));
+        }
+        int nt = __atomic_load_n(&g_q4_pool.nthreads, __ATOMIC_ACQUIRE);
+        if (id >= nt) continue;
         q4_row_fn fn = g_q4_pool.fn;
         void *ctx = g_q4_pool.ctx;
         uint64_t rows = g_q4_pool.rows;
-        int nt = g_q4_pool.nthreads;
         if (g_q4_pool.dynamic) {
             for (;;) {
                 uint64_t r = __atomic_fetch_add(&g_q4_pool.next, 2u, __ATOMIC_RELAXED);
@@ -149,11 +195,12 @@ static void *q4_worker_main(void *arg) {
     }
     return NULL;
 }
-static int q4_thread_count(void) {
-    const char *e = getenv("Q4_THREADS");
+static int q4_phase_thread_count(int phase) {
+    const char *e = getenv(phase ? "Q4_PREFILL_THREADS" : "Q4_DECODE_THREADS");
+    if (!e || !*e) e = getenv("Q4_THREADS");
     if (!e || !*e) {
 #if defined(__aarch64__)
-        return 5;
+        return phase ? Q4_DEFAULT_PREFILL_THREADS : Q4_DEFAULT_DECODE_THREADS;
 #else
         return 1;
 #endif
@@ -163,56 +210,59 @@ static int q4_thread_count(void) {
     if (n > Q4_MAX_THREADS) n = Q4_MAX_THREADS;
     return n;
 }
-// Optional thread affinity for the row pool: Q4_PIN_CPUS is a hex CPU mask
-// (for example 78 = CPUs 3-6 on the rtwo big cluster). Default off: unset
-// leaves the scheduler free. Workers inherit the calling thread's mask.
-static void q4_apply_pin_mask(void) {
-#if defined(__linux__)
-    static int done = 0;
-    if (done) return;
-    done = 1;
-    const char *e = getenv("Q4_PIN_CPUS");
-    if (e && strcmp(e, "off") == 0) return;
-    /* Default: pin the row pool to CPUs 3-7 (4 medium + prime, no little). */
-    if (!e || !*e) e = "F8";
+static unsigned long q4_phase_pin_mask(int phase) {
+    const char *e = getenv(phase ? "Q4_PREFILL_PIN_CPUS" : "Q4_DECODE_PIN_CPUS");
+    if (!e || !*e) e = getenv("Q4_PIN_CPUS");
+    if (!e || !*e) e = phase ? Q4_DEFAULT_PREFILL_PIN : Q4_DEFAULT_DECODE_PIN;
+    if (strcmp(e, "off") == 0) return 0UL;
     char *end = NULL;
     unsigned long mask = strtoul(e, &end, 16);
-    if (end == e || mask == 0) return;
-    cpu_set_t set;
-    CPU_ZERO(&set);
-    int n = 0;
-    for (int c = 0; c < CPU_SETSIZE && c < 64; ++c) {
-        if (mask & (1UL << c)) { CPU_SET(c, &set); n++; }
+    if (end == e) return 0UL;
+    return mask;
+}
+static void q4_apply_phase_config(int phase) {
+    int nt = q4_phase_thread_count(phase);
+    unsigned long mask = q4_phase_pin_mask(phase);
+    pthread_mutex_lock(&g_q4_init_mu);
+    if (!g_q4_pool.initialized) {
+        g_q4_pool.capacity = 1;
+        __atomic_store_n(&g_q4_pool.gen, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_q4_pool.done, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_q4_pool.sleepers, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_q4_pool.initialized, 1, __ATOMIC_RELEASE);
     }
-    if (n == 0) return;
-    if (sched_setaffinity(0, sizeof(set), &set) == 0)
-        fprintf(stderr, "q4_pin: cpus mask=0x%lx n=%d\n", mask, n);
-    else
-        fprintf(stderr, "q4_pin: sched_setaffinity mask=0x%lx failed errno=%d\n", mask, errno);
+    while (g_q4_pool.capacity < nt) {
+        int i = g_q4_pool.capacity;
+        pthread_create(&g_q4_pool.workers[i], NULL, q4_worker_main, (void *)(intptr_t)i);
+        g_q4_pool.capacity = i + 1;
+    }
+    __atomic_store_n(&g_q4_pool.nthreads, nt, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_q4_phase_mask, mask, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&g_q4_pin_seq, 1, __ATOMIC_ACQ_REL);
+    __atomic_add_fetch(&g_q4_phase_gen, 1, __ATOMIC_ACQ_REL);
+#if defined(__linux__)
+    (void)syscall(SYS_futex, &g_q4_phase_gen, FUTEX_WAKE_PRIVATE, Q4_MAX_THREADS, NULL, NULL, 0);
 #endif
+    q4_set_cpu_mask(mask);
+    pthread_mutex_unlock(&g_q4_init_mu);
+    if (g_q4_phase_applied != phase) {
+        fprintf(stderr, "q4_phase: phase=%s threads=%d mask=0x%lx\n", phase ? "prefill" : "decode", nt, mask);
+    }
+    g_q4_phase_applied = phase;
+}
+void q4_phase_set(uint64_t phase) {
+    phase = phase ? 1u : 0u;
+    if (phase == g_q4_phase && g_q4_phase_applied == phase) return;
+    g_q4_phase = phase;
+    q4_apply_phase_config(phase);
 }
 static void q4_parallel_rows_min_mode(q4_row_fn fn, void *ctx, uint64_t rows, uint64_t minrows, int allow_dyn) {
     uint64_t t_start = q4_now_ns();
-    q4_apply_pin_mask();
-    int nt = q4_thread_count();
+    if (g_q4_phase_applied != g_q4_phase || !__atomic_load_n(&g_q4_pool.initialized, __ATOMIC_ACQUIRE))
+        q4_apply_phase_config(g_q4_phase);
+    int nt = __atomic_load_n(&g_q4_pool.nthreads, __ATOMIC_ACQUIRE);
     if (nt > 1 && rows >= minrows) {
-        if (!__atomic_load_n(&g_q4_pool.initialized, __ATOMIC_ACQUIRE)) {
-            pthread_mutex_lock(&g_q4_init_mu);
-            if (!g_q4_pool.initialized) {
-                g_q4_pool.nthreads = nt;
-                __atomic_store_n(&g_q4_pool.gen, 0, __ATOMIC_RELAXED);
-                __atomic_store_n(&g_q4_pool.done, 0, __ATOMIC_RELAXED);
-                __atomic_store_n(&g_q4_pool.sleepers, 0, __ATOMIC_RELAXED);
-                for (int i = 1; i < nt; ++i) {
-                    pthread_create(&g_q4_pool.workers[i], NULL, q4_worker_main, (void *)(intptr_t)i);
-                }
-                __atomic_store_n(&g_q4_pool.initialized, 1, __ATOMIC_RELEASE);
-            }
-            pthread_mutex_unlock(&g_q4_init_mu);
-        } else if (g_q4_pool.nthreads != nt) {
-            nt = g_q4_pool.nthreads;
-        }
-        if (nt > 1) {
+        {
             int use_dyn = allow_dyn && q4_pool_dynamic_enabled();
             g_q4_pool.fn = fn;
             g_q4_pool.ctx = ctx;

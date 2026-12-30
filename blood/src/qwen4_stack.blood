@@ -107,6 +107,7 @@ shareable extern service Q4Simd {
     fn q4_pref_hc_comb_ns() -> u64 = "q4_pref_hc_comb_ns";
     fn q4_pref_recr_ns() -> u64 = "q4_pref_recr_ns";
     fn q4_pref_full_attn_ns() -> u64 = "q4_pref_full_attn_ns";
+    fn q4_phase_set(phase: u64) = "q4_phase_set";
     fn q4_pool_ns() -> u64 = "q4_pool_ns";
     fn q4_pool_spin_ns() -> u64 = "q4_pool_spin_ns";
     fn q4_pool_barriers() -> u64 = "q4_pool_barriers";
@@ -1591,6 +1592,7 @@ fn prefill_batch_env() -> u64 needs { std.sys.Env } {
 }
 
 fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, row_bytes: u64, ids: [u64], start: u64, B: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut logits: Vec<f32>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, Q4Simd } {
+    Q4Simd.q4_phase_set(1u64)
     let prof: bool = match std.sys.Env.var("Q4_PROFILE") { .Some(v) => v == "1", .None => false }
     let cp: bool = match std.sys.Env.var("Q4_CHUNK_PROFILE") { .Some(v) => v == "1", .None => false }
     let t_emb0: u64 = std.perf.now_ns()
@@ -1862,6 +1864,7 @@ fn process_layer(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, il: u6
 }
 
 fn run_token(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, row_bytes: u64, tok: u64, pos: u64, ctx1: u64, ctx2: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut logits: Vec<f32>, dump: bool, dumpdir: str, sdir: str, tokstep: u64, mut layer_diffs: [f32; 80], mut ad: [f32; 40]) needs { std.sys.Fs, std.sys.Env, Q4Simd } {
+    Q4Simd.q4_phase_set(0u64)
     let t_emb0: u64 = std.perf.now_ns()
     let emb: [f32; 2048] = [0.0f32; 2048]
     dequant_row_iq4nl(all, m.tabs[ti] + tok * row_bytes, 64u64, mut emb)
@@ -2207,6 +2210,7 @@ fn send_stdout(out: [u8]) -> bool needs { std.sys.Stdio } {
 }
 
 fn prefill_prompt_from(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, row_bytes: u64, ids: [u64], start_pos: u64, np: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut logits: Vec<f32>) needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, Q4Simd } {
+    Q4Simd.q4_phase_set(1u64)
     let pbat: u64 = prefill_batch_env()
     let prof: bool = match std.sys.Env.var("Q4_PROFILE") { .Some(v) => v == "1", .None => false }
     if start_pos >= np { return }

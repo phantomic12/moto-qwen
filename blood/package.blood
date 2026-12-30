@@ -118,6 +118,7 @@ Package {
             "q4_pref_hc_comb_ns",
             "q4_pref_recr_ns",
             "q4_pref_full_attn_ns",
+            "q4_phase_set",
             "q4_pool_ns",
             "q4_pool_spin_ns",
             "q4_pool_barriers",

@@ -2552,3 +2552,75 @@ IQ1_S gate median: before 5,138.5 ms (56.34 GMAC/s), after 4,548.1 ms (63.65 GMA
 - Production short turn `What is 2 + 2?` reply `4`, `/healthz=ok`.
 - Final binary `qwen4_stack_t5pin_16k`, SHA256 `6bf95d08a043400e02fd1ec7910004b3a236377d529a744b1682646fd2618c74`, installed as `/data/local/tmp/qwen4_stack_16k_cache`. Previous production kept as `/data/local/tmp/qwen4_stack_16k_cache_rollback_c09b3af` (SHA256 `854b4f5ae5106659992376ba494c7cbba7ec150bae9775427b07c51a4c061ee7`); older rollbacks `_rollback_45aeb0c8` (SHA256 `45aeb0c8...`) and `_rollback_274a6d4` (SHA256 `06a368dd...`) stay. Production restarted with `Q4_ACCEL=off`, all NPU hooks `0`, `Q4_KV=q8_0`, `Q4_THREADS=5`, `Q4_PIN_CPUS=F8`, `Q4_PREFILL_BATCH=1024`, `LLAMA_CTX=16384`.
 
+## Phase-dependent threads and pins (2026-12-30)
+
+### Implementation
+
+`Q4_PREFILL_THREADS`, `Q4_PREFILL_PIN_CPUS`, `Q4_DECODE_THREADS`, `Q4_DECODE_PIN_CPUS` set thread count and affinity separately for prefill and decode (fallback: `Q4_THREADS` / `Q4_PIN_CPUS`). Blood calls `q4_phase_set(1)` at `prefill_prompt_from` and `prefill_chunk`, and `q4_phase_set(0)` at `run_token`; `q4_phase_set` is in `blood/package.blood` FFI symbols. The persistent pool grows to the maximum thread count seen. Workers above the active count sleep on a phase condition instead of spinning; this fixed slow decode when prefill used more threads than decode. Log line: `q4_phase: phase=prefill threads=8 mask=0xff`, `q4_phase: phase=decode threads=5 mask=0xf8`. Defaults on arm64: prefill 8 threads, mask `FF` (all 8 CPUs); decode 5 threads, mask `F8` (CPUs 3-7).
+
+### Job 1: prefill sweep (decode fixed T5 F8; medians)
+
+All rows use `bench/prefill_ab.sh`, cool to battery <=31.0 C before every run, 3 pairs (2 where noted). Harness now records `decode_s = (total_ms - first_token_ms) / 1000` and tokens (53 generated token timing events).
+
+| Prefill | QKV ms | QKV GMAC/s | Prefill ms | Decode s | Total ms | Tag |
+|---|---:|---:|---:|---:|---:|---|
+| T5 F8 | 6,704.5 | 80.96 | 33,684.5 | 11.521 | 45,649.4 | p4 |
+| T6 F8 | 6,839.7 | 79.36 | 35,521.9 | not valid (worker bug) | — | p1 |
+| T8 F8 | 6,856.4 | 79.17 | 35,399.3 | 11.075 | 46,735.3 | p3 |
+| T8 FF | 6,126.5 | 88.61 | **33,223.7** | ~11.1-11.6 | ~44,541-44,803 | p2 / fixed decode runs |
+| T7 FF | 6,252.3 | 86.82 | 33,295.1 | 11.261 | 44,787.0 | p4 |
+
+T8 FF won by median prefill and by baseline-adjusted delta. T6/T8 pinned to F8 oversubscribe the 5 fast CPUs and lose. T7 FF was 71 ms behind T8 FF median.
+
+### Job 1: decode sweep (prefill fixed T8 FF, fixed pool binary; medians)
+
+| Decode | Decode s | Total ms | Tag / result |
+|---|---:|---:|---|
+| T5 F8 | 11.259 | 44,541.4 | d1 baseline, winner |
+| T4 F8 | 11.842 | 45,197.5 | d1, slower |
+| T5 F8 | 11.592 | 44,946.7 | d2 baseline |
+| T4 off (unpinned) | 13.519 | 47,056.9 | d2, much slower |
+| T5 F8 | 11.131 | 44,373.4 | d3 baseline |
+| T5 off (unpinned) | 12.213 | 45,798.4 | d3, slower |
+
+Decode pinning is required; T5 F8 is the decode winner.
+
+### Job 2: QKV variants and MoE pools at T8 FF
+
+Two interleaved pairs per variant (cold start battery 31 C).
+
+| Variant | Base prefill ms | Variant prefill ms | Base QKV ms | Variant QKV ms | Result |
+|---|---:|---:|---:|---:|---|
+| `Q4_PREFILL_QKV_PAIR=1` | 32,870.2 (mean) | 32,502.6 (mean) | 6,114.2 | 5,856.6 | QKV faster 4.2%, prefill mixed (+106/-842 ms), median +367 ms; not clear prefill win, default off |
+| `Q4_PREFILL_QKV_QUAD=1` | 33,071.2 | 32,952.3 | 6,075.6 | 6,067.6 | prefill -119 ms (0.36%), QKV same; within noise, default off |
+| `Q4_PREFILL_BATCHED_QKV_BLOCK=256` | 32,985.9 | 33,585.1 | 6,105.9 | 6,445.8 | prefill +599 ms, QKV +340 ms slower, dropped |
+
+MoE pool check at T8 FF: gate spin 42-140 ms, down spin 36-153 ms across runs, about 0.1-0.3 s total out of 33 s prefill (under 1%). Gate pool has `ng * 512` rows in 2-row dynamic tasks and down pool has `ng * 64` tiles at `Q4_DOWN_TILE=32`; both have thousands of tasks for 8 threads, so dynamic stealing balances them. No split change was kept; spin overhead does not justify a new variant.
+
+### Job 3
+
+Profile after jobs 1 and 2 at T7/T8: routed experts 12.76 s (gateup 8.62 s, down 3.80 s), QKV projection 8.18 s, HC mix 3.85 s (low-rank projection 3.37 s), recurrent core 1.45 s (conv 0.31 s, head 1.14 s), full attention 3.37 s (score 1.33 s, value 1.30 s, softmax 0.36 s, gate 0.26 s). No clear single-kernel win was visible without guessing at a new algorithm, so work stopped at two jobs.
+
+### Gates and final install
+
+- Final default binary `qwen4_stack_phase_16k`, SHA256 `a098ae6193e211fb771b5f20a424f7e86337535a569db31cb21cef674a3c40d0`.
+- 4-step greedy trace SHA256 `815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad`, exact.
+- PPL `count=31 sum_nll=148.5033031716549`, exact.
+- Production at `/data/local/tmp/qwen4_stack_16k_cache` (SHA256 `a098ae61...`); previous production kept as `/data/local/tmp/qwen4_stack_16k_cache_rollback_6bf95d08` (SHA256 `6bf95d08...`); older rollback `_rollback_c09b3af` stays. Production env has no `Q4_THREADS`/`Q4_PIN_CPUS`, uses compile defaults; `/healthz=ok`, short turn reply `4`.
+
+### Final harness comparison (final, 2 interleaved pairs, medians)
+
+A = previous production `qwen4_stack_16k_cache_rollback_6bf95d08` with `Q4_THREADS=5 Q4_PIN_CPUS=F8`; B = new final binary defaults (prefill T8 FF, decode T5 F8).
+
+| Metric (719-token turn) | Old (ms) | New (ms) | Delta |
+|---|---:|---:|---:|
+| prefill total | 34,542.6 | 32,500.2 | -2,042.4 (-5.9%) |
+| recurrent attention | 10,799 | 9,797 | -1,002 (-9.3%) |
+| QKV Q4_K | 6,725.3 (80.71 GMAC/s) | 6,068.3 (89.45 GMAC/s) | -657.0 (-9.8%, rate +10.8%) |
+| routed experts | 13,681.0 | 12,997.5 | -683.5 (-5.0%) |
+| first token | 34,894.7 | 32,885.1 | -2,009.6 |
+| decode seconds | 11.546 | 11.465 | -0.081 |
+| total turn | 46,440.4 | 44,350.0 | -2,090.4 (-4.5%) |
+
+Raw rows: `/data/local/tmp/qwen4chat/ab_finalph.tsv`, `ab_p1.tsv` to `ab_p4.tsv`, `ab_d1ph.tsv` to `ab_d3ph.tsv`, `ab_j2p.tsv`, `ab_j2q3.tsv`, `ab_j2b.tsv`.
+
