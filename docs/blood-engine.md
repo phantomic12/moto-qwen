@@ -2455,3 +2455,44 @@ The same 719-token turn: final default binary reported first token 39,563.3 ms a
 
 Phone install: production `/data/local/tmp/qwen4_stack_16k_cache` (SHA256 `06a368dd40a0f3d8615d0aeead062f4c40106656b5617b6692d74ef5f375e2c2`, also at `/data/local/tmp/q4android/qwen4_stack_iq1mvec_16k`), rollback `/data/local/tmp/qwen4_stack_16k_cache_rollback_prebatch` (SHA256 `661468420a95b2001ba27876aab3fb6d61dd36a296dd5b7122b6c36935df4d35`). Logs: `/data/local/tmp/qwen4chat/prof_t1_base.log`, `prof_t1_qpar.log`, `prof_t1_pair.log`, `prof_t1_mb.log`, `prof_t1_mb2.log`, `prof_t1_iv.log`.
 
+## Prefill measurement harness, QKV GEMM analysis, IQ1_S gate kernel (2026-12-30)
+
+### Harness method and cooling condition
+
+The A/B harness `bench/prefill_ab.sh` (on phone `/data/local/tmp/qwen4chat/prefill_ab.sh`) runs the same 719-token agent turn (`e2e_req2.json`, `max_tokens=64`) on spare ports only, so `:8090` stays up. It runs 3 interleaved pairs of two binaries or flag sets, alternating order per pair (`AB`, `BA`, `AB`), writes one TSV row per run with prefill total, recurrent attention, FFN, routed experts, Q4_K QKV, IQ1_S gate ms and GMAC/s, gate/down spin, first token, total turn, and battery/thermal temps, and reports medians per configuration. Cooling: screen off, no fan, room air, USB connected (charging/Full); before every run the script waits until `/sys/class/power_supply/battery/temp` is <=31.0 C and stable for 10 s (max 600 s). The earlier b2 and c1 runs used a stricter <=30.0 C / 30 s target before each pair; after c1 the script was tightened to cool before each run so both runs of a pair start from the same state. The old pair-level cooling left the second run of a pair hotter, which biased within-pair order; this bias is visible in c1 (pair2 base ran at 31 C vs new at 30 C).
+
+### Heat proof for IQ1_S (job 1)
+
+b2 ran the same fixed binary `qwen4_stack_ab_16k` (SHA256 `45aeb0c8...`) with `Q4_PREFILL_MOE_BATCH=1` vs `0`, 3 pairs, starts 29/30/31 C before pair cooling was tightened. Prefill medians: batch on 38,428.6 ms vs off 40,038.5 ms (on faster by 1.61 s). IQ1_S gate medians: on 50.37 GMAC/s (5,747.9 ms) vs off 51.56 GMAC/s (5,614.9 ms), only ~2% lower rate with batch on, not the earlier ~12% drop. Gate/down spin was ~1-20 ms on vs 366-407 / 575-615 ms off. The earlier 53.46 -> 46.77 read was therefore mostly heat, with a small remaining ~2% batched-row rate effect; batch on still wins overall. Also fixed an uninitialized `dc.tmp` in the old non-batched MoE loop that segfaulted with `Q4_PREFILL_MOE_BATCH=0` (`dc.tmp = NULL;`).
+
+### QKV Q4_K GEMM: where the time goes and repack results
+
+Profile line from `qwen4_stack_qkvquad_16k`: `kind=qkv path=batched type=Q4_K rows=12288 cols=2048 calls=30 tokens=21570 bytes_read=2548039680 macs=542826823680 total_ms=7653.905 quant_ms=33.763 pool_ms=7616.879 spin_ms=2.477 compute_ms=7620.142 gmac_s=70.922`. So 99.5% is compute at ~71 GMAC/s (142 GFLOP/s); quantize is 34 ms and pool barrier/spin is 2.5 ms. Each row is 8 Q4_K blocks of 256 weights; `fast_row` pre-decodes the row to int8 nibbles plus scale/min arrays, then processes 3 tokens per tile: per group k it issues 6 `vdotq_s32` and 6 `vmlaq_n_s32` (`L = vdot * sck`) for 96 MACs, with 8 float block accumulators per token. At 719 tokens, 717 go in 239 full 3-token tiles and 2 go through the single-token tail (0.28%); 12288 rows split dynamically across 4 threads (3072 rows/thread, 8-row chunks), each streaming the 2.55 GB weight set once, so row blocking does not waste work at 719 tokens. The existing `Q4_PREFILL_QKV_REPACK` (default on) already flattens nibbles and separates scale/min; folding `sck` into int8 weights is impossible because `q*sck` reaches 945 (>127). Tested repacks: (a) 2-row x 2-token pair kernel (`Q4_PREFILL_QKV_PAIR`, default off) halves weight loads per token and shares activation loads, but was slower: c1 median QKV 7,617.8 ms vs 7,555.6 ms baseline (+62 ms) due register pressure; (b) 4-token single-row quad kernel (`Q4_PREFILL_QKV_QUAD`, default off) shares weight loads across 4 tokens; d1 median QKV 7,660.8 ms vs 7,681.4 ms baseline (-20.6 ms, -0.27%, within noise; prefill -129 ms within noise). Neither is a clear bit-exact win, so both stay default off; the 3-token `fast_row` is the picked QKV kernel.
+
+### IQ1_S gate kernel decode (`Q4_PREFILL_MOE_IQ1S_DEC`, now default on)
+
+New `q4_moe_fast_gu_iq1s_4_dec` pre-decodes one row's 8 blocks x 8 groups for gate and up into scaled int8 weights (`grid*ls` fits int8), keeps the code signs, and processes 4-token tiles with `vdotq_s32` plus the vectorized correction `cw*bsg/cw*bsu`; the per-row pre-decode is amortized across all 719 tokens instead of repeated per 4-token tile. In c1 (A = fixed baseline, B = this kernel + QKV_PAIR=1; pair-level cooling, 3 pairs), B IQ1_S gate ms [5136.1, 5136.1, 5287.9] median 5136.1 vs A [5583.1, 5835.2, 6273.2] median 5835.2; rate median 49.61 -> 56.37 GMAC/s (+13.6%); prefill median 39,248.5 -> 37,767.5 ms. QKV_PAIR on B was slower (median 7,617.8 vs 7,555.6), so it is rejected. The kernel is bit-exact; flag default is now `1`, `Q4_PREFILL_MOE_IQ1S_DEC=0` turns it off.
+
+### Final before/after harness (f1, default binaries, cool before every run)
+
+A = previous production `qwen4_stack_16k_cache_rollback_274a6d4` (SHA256 `06a368dd...`), B = final `qwen4_stack_final_16k` (defaults: IQ1S decode on, QKV fast_row, pair/quad off). 3 pairs (`AB`, `BA`, `AB`), battery starts 30/31/31 C (pair1 A 30 C vs B 31 C; pairs 2-3 both 31 C). Medians:
+
+| Metric (719-token turn) | Before (ms) | After (ms) | Delta |
+|---|---:|---:|---:|
+| prefill total | 38,609.6 | 38,077.0 | -532.5 (-1.4%) |
+| recurrent attention | 12,274 | 12,328 | +54 (noise) |
+| QKV Q4_K (inside recr) | 7,685.7 | 7,711.0 | +25 (noise) |
+| routed experts | 15,308.9 | 14,705.7 | -603.2 (-3.9%) |
+| IQ1_S gate | 5,779.8 (50.09 GMAC/s) | 5,172.0 (55.98 GMAC/s) | -607.8 (-10.5%, rate +11.8%) |
+| first token | 38,982.8 | 38,421.3 | -561.5 |
+| total turn | 51,336.2 | 51,568.5 | +232 (decode/thermal noise) |
+
+Raw rows are in `/data/local/tmp/qwen4chat/ab_f1.tsv` and `ab_f1_run.log`; d1 in `ab_d1.tsv`, c1 in `ab_c1.tsv`, b2 in `ab_b2.tsv`.
+
+### Gates and install
+
+- Final default binary trace SHA256 `815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad`, identical.
+- Final default PPL `count=31 sum_nll=148.5033031716549`, identical.
+- Final default short turn `What is 2 + 2?` reply `4`; quad kernel with `Q4_PREFILL_QKV_QUAD=1` also passed trace/PPL (`sum_nll=148.5033031716549`).
+- Final binary: `qwen4_stack_final_16k`, SHA256 `854b4f5ae5106659992376ba494c7cbba7ec150bae9775427b07c51a4c061ee7`, installed as `/data/local/tmp/qwen4_stack_16k_cache`; previous fixed binary kept as `/data/local/tmp/qwen4_stack_16k_cache_rollback_45aeb0c8` (SHA256 `45aeb0c835cc2cdadc995531831d27e865f2505a95fee379658ab384587d10ca`); older rollback `/data/local/tmp/qwen4_stack_16k_cache_rollback_274a6d4` (SHA256 `06a368dd...`) stays. Production restarted with `Q4_ACCEL=off`, all NPU hooks `0`, `Q4_KV=q8_0`, `Q4_THREADS=4`, `Q4_PREFILL_BATCH=1024`, `LLAMA_CTX=16384`; `/healthz=ok`, short turn reply `4`.
+
