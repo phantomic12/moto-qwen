@@ -2420,3 +2420,38 @@ Rejected experiment: splitting IQ1_S gate and up into two passes that pre-decode
 
 Phone logs: `/data/local/tmp/qwen4chat/prof_split_off.log`, `prof_scratch.log`, `prof_final.log`, `qwen4-chat.log`; build `/tmp/qwen4_stack_scratchfix_16k` (remote `bin/qwen4_stack_scratchfix_16k`).
 
+## Prefill pass 2: recurrent attention and MoE across experts (2026-12-30)
+
+Target 1 (recurrent attention): kernel profiling at 4 threads showed QKV Q4_K 12288x2048 at 73.40 GMAC/s with pool spin only 2.4 ms, and attn output Q4_K 2048x4096 at 67.76 GMAC/s with spin 6.0 ms, so both GEMMs already spread work over all 4 threads (the earlier 333/551 ms spin was in the MoE per-expert pools, not here). The real recurrent-attention cost was serial activation quantize before the output projection: `quant_ms=188.7` for Q4_K and `63.0` for Q5_K. `q4_gpu_gemm_attn_f32` now uses `gpu_batched_gemm_f32_ex(..., hc_fast=4)` behind `Q4_PREFILL_ATTN_QUANT_PAR`, default **on** (bit-exact; parallel quantize with the normal kernel dispatch). Quantize times dropped to ~65 ms (Q4_K) and ~22 ms (Q5_K), about 160 ms saved per prefill. CPU pinning to big cores (`Q4_PIN_CPUS=78`) was tested and rejected (prefill 42.3 s vs 38.6 s, all kernels slower). A two-row/four-token Q4_K pair-row batch kernel (`q4_qkv_batch_q4k_pair_row`, flag `Q4_PREFILL_QKV_PAIR`) is kept default **off**: it was bit-exact but slower (QKV Q4_K 7678.9 ms vs 7575.0 ms; register spills outweighed weight-load reuse).
+
+Target 2 (MoE across experts): (a) IQ1_M gate was 35.14 GMAC/s because the 4-token lane path did four scalar multiplies per token per group for gate and four for up in the correction sum. The NEON correction is now vectorized (`vld1_s16` of the four subgroup sums, `vmull_s16` with packed `int16x4_t` coefficients, `vaddvq_s32`), default on and bit-exact; IQ1_M gate improved to **41.98 GMAC/s** (35.14 -> 41.98, +19%). (b) Per-expert pools caused 333 + 551 ms barrier/spin and left the down matmul slower. `q4_prefill_moe_layer` now has a batched path (`Q4_PREFILL_MOE_BATCH`, default **on** when no NPU/GPU and no expert reader): one pool over all experts' gate rows (`ng*512`), one pool over all hidden-quantize occurrences, and one pool over all down tiles. The down matmul writes into a persistent per-occurrence temp buffer, then experts are scatter-added in the original ascending expert/token order with NEON `vfmaq_f32` (`fmaf` order preserved, matching the old `out += wl*s` contraction). Buffers are reused across layers (~80 MB). Spin dropped from 332.9/551.4 ms to ~1.5/2.2 ms (gate/down barrier count 7127 -> 40 calls per layer group), and IQ2_XXS down improved to ~62.5 GMAC/s (from ~51.5), IQ2_XS down to ~50.9 (from ~41.6).
+
+Final default profile on the same 719-token agent prompt (4 threads, q8_0, Q4_THREADS=4):
+
+| Item | Baseline (ms) | Final (ms) |
+|---|---:|---:|
+| prefill total | 40,102.2 | 39,205.9 |
+| recurrent attention | 12,780 | 12,191 |
+| full attention | 4,136 | 3,909 |
+| HC | 4,162 | 4,300 |
+| PLE | 1,005 | 1,040 |
+| FFN (shared + MoE) | 17,827 | 17,613 |
+| routed experts | 15,984.3 | 15,758.2 |
+| MoE hidden quant | 297.8 | 192.9 |
+| MoE gate spin / down spin | 332.9 / 551.4 | 1.5 / 2.2 |
+| IQ1_S gate | 5,415.1 (53.46 GMAC/s) | 6,189.4 (46.77; thermal) |
+| IQ1_M gate | 2,746.0 (35.14 GMAC/s) | 2,298.9 (41.98 GMAC/s) |
+| IQ2_XXS gate | 1,805.5 (53.45) | 2,049.4 (47.09; thermal) |
+| IQ2_XXS down | 3,747.1 (51.51) | 3,088.5 (62.49) |
+| IQ2_XS down | 1,160.0 (41.60) | 947.5 (50.93) |
+
+The same 719-token turn: final default binary reported first token 39,563.3 ms and total 50,833.9 ms (53-token reply), baseline earlier 38,977.8 / 51,415.1 ms; the end-to-end turn difference is inside the +-1 s heat noise, while the kernel-level wins above are deterministic in the profile.
+
+### Gates
+
+- 4-step greedy trace SHA256 `815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad` (default final binary and `Q4_PREFILL_QKV_PAIR=1`), identical.
+- 31-token PPL `count=31 sum_nll=148.5033031716549`, identical.
+- Short turn: reply `4` for `What is 2 + 2?`, healthy on `:8090`.
+
+Phone install: production `/data/local/tmp/qwen4_stack_16k_cache` (SHA256 `06a368dd40a0f3d8615d0aeead062f4c40106656b5617b6692d74ef5f375e2c2`, also at `/data/local/tmp/q4android/qwen4_stack_iq1mvec_16k`), rollback `/data/local/tmp/qwen4_stack_16k_cache_rollback_prebatch` (SHA256 `661468420a95b2001ba27876aab3fb6d61dd36a296dd5b7122b6c36935df4d35`). Logs: `/data/local/tmp/qwen4chat/prof_t1_base.log`, `prof_t1_qpar.log`, `prof_t1_pair.log`, `prof_t1_mb.log`, `prof_t1_mb2.log`, `prof_t1_iv.log`.
+

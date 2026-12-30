@@ -1629,6 +1629,15 @@ void q4_gpu_gemm_ffn_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
     g_pref_kind = old_kind;
 }
 
+static int q4_prefill_attn_quant_par_enabled(void) {
+    static int mode = -1;
+    if (mode < 0) {
+        const char *e = getenv("Q4_PREFILL_ATTN_QUANT_PAR");
+        mode = (e && e[0] == '0') ? 0 : 1;
+    }
+    return mode;
+}
+
 void q4_gpu_gemm_attn_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
                           uint64_t rows, uint64_t cols, uint32_t type,
                           const float *x, size_t xlen, uint64_t B,
@@ -1640,7 +1649,10 @@ void q4_gpu_gemm_attn_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
         g_pref_kind = old_kind;
         return;
     }
-    gpu_batched_gemm_f32(w, wlen, abs_off, rows, cols, type, x, xlen, B, y, ylen);
+    if (q4_prefill_attn_quant_par_enabled())
+        gpu_batched_gemm_f32_ex(w, wlen, abs_off, rows, cols, type, x, xlen, B, y, ylen, 4);
+    else
+        gpu_batched_gemm_f32(w, wlen, abs_off, rows, cols, type, x, xlen, B, y, ylen);
     g_pref_kind = old_kind;
 }
 
