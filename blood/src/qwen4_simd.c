@@ -511,6 +511,10 @@ static uint64_t q4_op_rb(int op, uint64_t cols) {
  *                              thread; down spans load while gate/up computes
  *   Q4_EXPERT_READ_PROFILE=1   explicit synchronous single-span reads used to
  *                              measure load wait vs compute (no coalesce).
+ *   Q4_EXPERT_ADVISE=1         helper thread issues posix_fadvise(WILLNEED)
+ *                              for the layer spans; compute reads mmap directly.
+ *   Q4_EXPERT_READERS=N        reader/helper thread count (1..4).
+ *   Q4_EXPERT_READER_BIG=1     pin helper threads to CPU3-7 instead of CPU0-2.
  * The GGUF layout keeps each selected expert block contiguous; gate/up tensors
  * are adjacent, down is a separate tensor region.  Adjacent selected IDs can
  * be merged into one larger pread; non-adjacent IDs cannot without reading
@@ -527,11 +531,17 @@ typedef struct {
     uint64_t off, len, buf_off;
     int kind;
 } Q4EioReq;
+typedef struct Q4EioState Q4EioState;
 typedef struct {
+    Q4EioState *s;
+    int idx;
+} Q4EioWorkerArg;
+struct Q4EioState {
     int inited, fd;
-    int coalesce, prefetch, profile;
+    int coalesce, prefetch, profile, advise;
     int enabled;
     int pool_started;
+    int nworkers, reader_little;
     uint8_t *buf;
     size_t buf_cap;
     Q4EioItem items[Q4_EIO_MAX_ITEMS];
@@ -543,11 +553,12 @@ typedef struct {
     int have_map; /* 0 none, 1 gate/up ready, 2 down consumed */
     int async_mode;
     pthread_t workers[Q4_EIO_READERS];
+    Q4EioWorkerArg wargs[Q4_EIO_READERS];
     pthread_mutex_t mu;
     pthread_cond_t cv;
     uint64_t bytes_total, reqs_total, layers_total;
     uint64_t sync_read_ns, async_read_ns, block_ns, compute_ns;
-} Q4EioState;
+};
 static Q4EioState g_eio;
 
 static int q4_eio_pread_full(int fd, uint8_t *dst, size_t len, uint64_t off) {
@@ -573,11 +584,13 @@ static int q4_eio_pread_full(int fd, uint8_t *dst, size_t len, uint64_t off) {
  * order.  Gate/up spans are first, so the compute thread starts as soon as
  * those complete while down spans are still in flight. */
 static void *q4_eio_worker_main(void *arg) {
-    Q4EioState *s = (Q4EioState *)arg;
+    Q4EioWorkerArg *wa = (Q4EioWorkerArg *)arg;
+    Q4EioState *s = wa->s;
 #if defined(__linux__)
     cpu_set_t set;
     CPU_ZERO(&set);
-    for (int c = 3; c < 8; ++c) CPU_SET(c, &set);
+    if (s->reader_little) CPU_SET(wa->idx % 3, &set);
+    else for (int c = 3; c < 8; ++c) CPU_SET(c, &set);
     syscall(SYS_sched_setaffinity, 0, sizeof(set), &set);
 #endif
     for (;;) {
@@ -594,7 +607,12 @@ static void *q4_eio_worker_main(void *arg) {
             Q4EioReq r = s->reqs[i];
             pthread_mutex_unlock(&s->mu);
             uint64_t t0 = q4_now_ns();
-            int rc = q4_eio_pread_full(s->fd, s->buf + r.buf_off, (size_t)r.len, r.off);
+            int rc;
+            if (s->advise) {
+                rc = posix_fadvise(s->fd, (off_t)r.off, (off_t)r.len, POSIX_FADV_WILLNEED);
+            } else {
+                rc = q4_eio_pread_full(s->fd, s->buf + r.buf_off, (size_t)r.len, r.off);
+            }
             uint64_t t1 = q4_now_ns();
             pthread_mutex_lock(&s->mu);
             s->async_read_ns += t1 - t0;
@@ -621,7 +639,20 @@ static void q4_eio_init(void) {
     g_eio.prefetch = (e && e[0] == '1') ? 1 : 0;
     e = getenv("Q4_EXPERT_READ_PROFILE");
     g_eio.profile = (e && e[0] == '1') ? 1 : 0;
-    g_eio.enabled = g_eio.coalesce || g_eio.prefetch || g_eio.profile;
+    e = getenv("Q4_EXPERT_ADVISE");
+    g_eio.advise = (e && e[0] == '1') ? 1 : 0;
+    g_eio.enabled = g_eio.coalesce || g_eio.prefetch || g_eio.profile || g_eio.advise;
+    g_eio.nworkers = g_eio.advise ? 1 : Q4_EIO_READERS;
+    g_eio.reader_little = g_eio.advise ? 1 : 0;
+    e = getenv("Q4_EXPERT_READERS");
+    if (e && *e) {
+        int nw = atoi(e);
+        if (nw < 1) nw = 1;
+        if (nw > Q4_EIO_READERS) nw = Q4_EIO_READERS;
+        g_eio.nworkers = nw;
+    }
+    e = getenv("Q4_EXPERT_READER_BIG");
+    if (e && e[0] == '1') g_eio.reader_little = 0;
     pthread_mutex_init(&g_eio.mu, NULL);
     pthread_cond_init(&g_eio.cv, NULL);
 }
@@ -639,15 +670,17 @@ void q4_expert_io_open(const uint8_t *path, size_t pathlen) {
 #else
     (void)path; (void)pathlen;
 #endif
-    if (g_eio.fd >= 0 && (g_eio.prefetch || g_eio.coalesce)) {
+    if (g_eio.fd >= 0 && (g_eio.prefetch || g_eio.coalesce || g_eio.advise)) {
         int made = 0;
-        for (int i = 0; i < Q4_EIO_READERS; ++i) {
-            if (pthread_create(&g_eio.workers[i], NULL, q4_eio_worker_main, &g_eio) == 0) {
+        for (int i = 0; i < g_eio.nworkers; ++i) {
+            g_eio.wargs[i].s = &g_eio;
+            g_eio.wargs[i].idx = i;
+            if (pthread_create(&g_eio.workers[i], NULL, q4_eio_worker_main, &g_eio.wargs[i]) == 0) {
                 pthread_detach(g_eio.workers[i]);
                 made++;
             } else break;
         }
-        g_eio.pool_started = (made == Q4_EIO_READERS) ? 1 : 0;
+        g_eio.pool_started = (made == g_eio.nworkers) ? 1 : 0;
     }
 }
 
@@ -760,17 +793,17 @@ void q4_expert_io_read_layer(const uint8_t *w, size_t wlen,
     }
     g_eio.have_map = 1;
     g_eio.layers_total += 1u;
-    if (g_eio.pool_started && (g_eio.prefetch || g_eio.coalesce)) {
+    if (g_eio.pool_started && (g_eio.prefetch || g_eio.coalesce || g_eio.advise)) {
         g_eio.async_mode = g_eio.prefetch ? 1 : 0;
         pthread_mutex_lock(&g_eio.mu);
         g_eio.done_non_down = 0;
         g_eio.done_down = 0;
         g_eio.next_req = 0;
-        g_eio.workers_active = Q4_EIO_READERS;
+        g_eio.workers_active = g_eio.nworkers;
         g_eio.job_active = 1;
         pthread_cond_broadcast(&g_eio.cv);
         pthread_mutex_unlock(&g_eio.mu);
-        if (!g_eio.prefetch) {
+        if (!g_eio.prefetch && !g_eio.advise) {
             q4_eio_wait_all();
         }
     } else {
@@ -791,6 +824,7 @@ void q4_expert_io_read_layer(const uint8_t *w, size_t wlen,
 
 static int q4_eio_remap_gateup(const uint64_t *gate_offs, const uint64_t *up_offs,
                                uint64_t *g2, uint64_t *u2) {
+    if (g_eio.advise) return 0;
     if (!g_eio.enabled || g_eio.have_map != 1 || !g_eio.buf || g_eio.fd < 0) return 0;
     for (int k = 0; k < 8; ++k) {
         if (gate_offs[k] != g_eio.orig_gate[k] || up_offs[k] != g_eio.orig_up[k]) return 0;
@@ -805,6 +839,7 @@ static int q4_eio_remap_gateup(const uint64_t *gate_offs, const uint64_t *up_off
 }
 
 static int q4_eio_remap_down(const uint64_t *down_offs, uint64_t *d2) {
+    if (g_eio.advise) return 0;
     if (!g_eio.enabled || g_eio.have_map != 2 || !g_eio.buf || g_eio.fd < 0) return 0;
     for (int k = 0; k < 8; ++k) {
         if (down_offs[k] != g_eio.orig_down[k]) return 0;
@@ -830,11 +865,11 @@ void q4_eio_stats_print(uint64_t tokens) {
     double wait_ms = ((double)g_eio.sync_read_ns + (double)g_eio.block_ns) / 1e6 / tk;
     double compute_ms = (double)g_eio.compute_ns / 1e6 / tk;
     double io_ms = ((double)g_eio.sync_read_ns + (double)g_eio.async_read_ns) / 1e6 / tk;
-    fprintf(stderr, "decode_expert_io tokens=%llu layers_per_token=%.1f bytes_per_token=%.0f reads_per_token=%.2f io_ms_per_token=%.3f wait_ms_per_token=%.3f compute_ms_per_token=%.3f wall_ms_per_token=%.3f flags=coalesce:%d,prefetch:%d,profile:%d\n",
+    fprintf(stderr, "decode_expert_io tokens=%llu layers_per_token=%.1f bytes_per_token=%.0f reads_per_token=%.2f io_ms_per_token=%.3f wait_ms_per_token=%.3f compute_ms_per_token=%.3f wall_ms_per_token=%.3f flags=coalesce:%d,prefetch:%d,profile:%d,advise:%d\n",
             (unsigned long long)tokens, (double)g_eio.layers_total / tk,
             (double)g_eio.bytes_total / tk, (double)g_eio.reqs_total / tk,
             io_ms, wait_ms, compute_ms, wait_ms + compute_ms,
-            g_eio.coalesce, g_eio.prefetch, g_eio.profile);
+            g_eio.coalesce, g_eio.prefetch, g_eio.profile, g_eio.advise);
     fflush(stderr);
 }
 

@@ -2316,3 +2316,53 @@ Server `tokens_per_s` was 1.052 because it divides all tokens by total time incl
 
 Phone logs: `/tmp/hcstate_1.log`, `/tmp/gen_hcstate2.log`, `/tmp/ppl_hcstate2.log`, `/tmp/paired_old_*.log`, `/tmp/paired_new_*.log`, `/tmp/eio_new.log`, `/tmp/e2e_server.log`, `/tmp/e2e_resp2.json`, `/tmp/trace_hcstate16k.txt`; host builds `/tmp/qwen4_stack_hcstate`, `/tmp/qwen4_stack_hcstate_16k`.
 
+## Production install, expert read-ahead tests, long-turn rerun (2026-12-30)
+
+### Production install and short turn
+
+- Old production binary `/data/local/tmp/qwen4_stack_16k_cache` (SHA256 `4e1780698620a310f84429a9872f7935b34b9f2dd368557b9ce6ad38c6683bd0`) was copied to rollback path `/data/local/tmp/qwen4_stack_16k_cache_rollback_17a34bb` before replacement.
+- Installed binary `/data/local/tmp/qwen4_stack_16k_cache` now has SHA256 `392bd64d858faf362c035f9cecefdaaf8a854572cdfef816660a891f47fb4f62` (the 16k build of commit `17a34bb`).
+- `:8090` was stopped and restarted with the same production settings (`LLAMA_CTX=16384`, `Q4_ACCEL=off`, `Q4_KV=q8_0`, `Q4_KV_DIR=/data/local/tmp/qwen4chat/kv_final_s54`, `Q4_THREADS=4`, `Q4_PREFILL_BATCH=1024`, all NPU hooks 0). New PIDs are `4598` (`qwen4-chat-server`) and `4605` (`qwen4_stack_16k_cache ... SERVE`). `/healthz` returned `ok` and the log showed `qwen4_stack SERVE ready maxseq=16384`.
+- Short turn through `:8090` (`What is 2+2?`, `max_tokens=16`): reply `2 + 2 = 4`, 31 prompt tokens, 7 reply tokens, first token 4747.46 ms, total 5989.13 ms, wall 7 s. Cache was a miss; the save added `0f02d82bc9f35023.kv` and auto-evicted `8f3b98ebbce9a851.kv` from the shared cache directory. No rollback was needed.
+
+### Routed-expert read path
+
+Exact next-layer read-ahead is not possible: layer k+1 routing depends on layer k FFN output and layer k+1 attention/HC, and the recorded consecutive-layer expert overlap is only 3.04%. The read-ahead path therefore overlaps the known spans inside the current layer: gate/up spans are read first, shared-expert work runs, and down spans are read while gate/up math computes. An exact stage buffer is used by the existing `Q4_EXPERT_PREFETCH=1` path; a no-copy mode (`Q4_EXPERT_ADVISE=1`) uses a helper thread calling `posix_fadvise(POSIX_FADV_WILLNEED)` while compute reads the mmap directly.
+
+Added `Q4_EXPERT_READERS=N` (1..4) and `Q4_EXPERT_READER_BIG=1` to test reader count and core placement. Rotated forced-read runs at 4T, 15 decode tokens, `Q4_EXPERT_READ_PROFILE=1`, same `231,211,008` bytes/token and 960 reads:
+
+| Read path | wait/io ms/token | compute ms/token | wall ms/token |
+|---|---:|---:|---:|
+| Synchronous forced read (baseline) | 35.9-37.4 | 39.3-41.6 | 75.3-79.0 |
+| Prefetch, 1 reader on little core | 165.6-172.0 | 106.6-125.1 | 278.6-290.7 |
+| Prefetch, 1 big-core reader | 31.7-36.9 | 40.9-44.9 | 76.5-77.8 |
+| Prefetch, 2 big-core readers | 19.9-20.2 | 49.4-51.0 | 69.3-71.2 |
+| Prefetch, 4 big-core readers | 15.4-16.0 | 47.0-48.3 | 63.0-63.8 |
+
+The 4-big-reader prefetch cuts forced-read wait by about 21 ms/token and forced-read wall by about 13 ms/token, but adds about 7 ms of compute contention. Bit-exact trace with prefetch: SHA256 `815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad`, identical.
+
+No-copy `Q4_EXPERT_ADVISE=1` (one little-core helper, default for advise): short warm same-turn runs were neutral (base 144.5 ms/token vs advise 144.7-145.0 ms/token); long-turn decode improved slightly (see below). The advise path also keeps the exact trace hash `815fa45f...`. The prefetch and advise flags stay opt-in because short normal decode with staging prefetch was mixed/slower (base 138.2 vs prefetch 157.9 in one pair; prefetch 154.0 vs base 169.4 in another), and advise is neutral on short warm input. New read-fix 16k binary: `/data/local/tmp/q4android/qwen4_stack_readfix_16k`, SHA256 `c0cd84eda126e339e80b4526700a0f7bf66fa32091c4691a8c14498afe81799d`. It is not installed as production yet.
+
+### Long 719-token agent turn after read fix
+
+Spare port `127.0.0.1:18095`, `qwen4_stack_readfix_16k` with `Q4_EXPERT_ADVISE=1`, same `kv_final_s54` cache dir and production CPU-only 4T q8_0 settings, same 719-token agent prompt and `max_tokens=64`: cache miss, 53-token complete tool-call reply.
+
+| Metric | Baseline (no read-ahead) | Advise read-ahead final run |
+|---|---:|---:|
+| Prompt tokens | 719 | 719 |
+| Encode time | 350.6 ms | 361.8 ms |
+| Prefill time | 38,597.7 ms | 41,186.5 ms |
+| First-token time | 38,948.2 ms | 41,548.3 ms |
+| Reply tokens | 53 | 53 |
+| Total time | 50,401.2 ms | 52,705.8 ms |
+| Decode time / steps | 11,452.9 ms / 52 | 11,157.6 ms / 52 |
+| Decode speed | 4.54 tok/s (220.2 ms/token) | **4.66 tok/s (214.6 ms/token)** |
+
+An earlier advise run measured first token 40,664.4 ms and 4.61 tok/s; a staging-prefetch run measured 4.42 tok/s (first token 39,646.3 ms, decode 226.1 ms/token). Run-to-run thermal drift is several seconds in prefill, so the decode difference (4.42-4.66) is small; production `:8090` stayed healthy throughout and the spare server was stopped.
+
+### Why long decode is slower than short warm 5.7 tok/s
+
+Baseline long-turn profile (`Q4_PROFILE=1`, same 719-token prompt) measured `decode_profile tokens 53 total_ms_per_token 222.999`. `routed_experts` was **112.372 ms/token (50.4%)**, versus about 40-45 ms/token in short warm runs. The long 719-token prefill streams about 5.86 GB of expert bytes, which exceeds the phone's roughly 5 GB page cache, and heats the phone for about 40 s; expert rows are then evicted and decode pays UFS/mmap fault time inside `routed_experts`. Other long-turn items: `dense_qkvz` 23.091, `hc_mix` 17.784, `sampling_head` 15.734, `attn_linear_state` 12.238, `ple_ffn_elem_emb` 9.787, `dense_ssm_out` 8.378, `dense_attn_q` 5.420, `shared_expert` 5.220, `dense_attn_output` 3.087, `attn_value` 2.802, `ple_mv` 2.461, `attn_scores` 1.996, `attn_softmax` 0.628, `full_attn_kv` 0.761 ms/token. The longer attention context adds about 5 ms/token in attention scores/softmax/value versus the short prompt; the rest of the gap is mostly routed-expert page-cache misses and thermal state.
+
+Phone logs: `/tmp/readpair_*.log`, `/tmp/eio2_*.log`, `/tmp/adv_*.log`, `/tmp/normal_*.log`, `/tmp/longprof_server.log`, `/tmp/adve2e_server.log`, `/tmp/fine2e_server.log`, `/tmp/eioe2e_server.log`, `/tmp/trace_advise.txt`, `/tmp/trace_eio_prefetch.txt`; host builds `/tmp/qwen4_stack_eio16k`, `/tmp/qwen4_stack_adv16k`, `/tmp/qwen4_stack_readfix_16k`.
+
