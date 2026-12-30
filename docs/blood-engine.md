@@ -2880,3 +2880,69 @@ No change won, so production was not replaced. `/data/local/tmp/qwen4_stack_16k_
 - Long 719-token turn: 53 tokens, total 45,276.975 ms, prefill 34,142.437 ms, first token 34,513.003 ms, decode **207.0 ms/token**.
 
 Decode still has only limited room and did not reach the 150 ms/token target. The Q4_K loop already retires 30 instructions in 7.28 cycles (~4.1 instructions/cycle, close to the machine issue limit); Q5_K is lower at ~3.3 instructions/cycle with heavy unpack/shift/AND work. Exact i8mm is a dead end because the lane-exact sign-split doubles SMMLA work. Removing 80 barriers reduced measured sync by 20.6 ms/token but made wall time worse, so the remaining gap is not primarily barrier count; it is consistent with issue/latency limits under 5-big-core contention plus dispatch tail imbalance. Further progress would need smaller/balanced dispatch work (not a bigger merged batch) or Q5_K instruction-scheduling reductions, not another barrier fold.
+
+## Turn 7: prefill profile, expert attempts, long-context scaling (2026-12-30)
+
+### Part A: production 719-token prefill split
+
+Measured `/data/local/tmp/qwen4_stack_16k_cache` (sha256 `655f0df0...`) on fresh KV, 8 prefill threads mask `0xFF`, `Q4_PROFILE=1 Q4_CHUNK_PROFILE=1`; 719 prompt tokens, 53 output tokens, wall 47 s, battery start/end 31 C (`Charging`). Prefill **33,818 ms** (47.035 ms/new token); chunk profile `total_ms=33817.574`, timed 33,785.4.
+
+| Chunk section | ms | share |
+|---|---:|---:|
+| attention QKV projection | 8,086.1 | 23.9% |
+| attention scores + softmax | 1,918.3 | 5.7% |
+| attention output projection | 3,172.1 | 9.4% |
+| attention KV write | 20.1 | 0.1% |
+| dense shared FFN | 1,756.3 | 5.2% |
+| routed expert MoE | 12,879.1 | 38.1% |
+| MoE router/quant/group | 690.5 | 2.0% |
+| norm/elementwise (HC inside) | 5,164.6 | 15.3% |
+| LM head/sampling | 98.3 | 0.3% |
+| remainder | 32.2 | 0.1% |
+
+`prefill_phase`: emb 30, ple 731, hc 4,228, attn_recr 10,015, attn_full 3,357, ffn 15,337, head 102 ms. Routed expert types: IQ1S gate 4,884 ms (59.3 GMAC/s), IQ1M gate 2,190 (44.1), IQ2XXS gate 1,740 (55.5), IQ2XXS down 2,766 (69.8), IQ2XS down 947 (51.0); total 12,527 ms, 57.8 GMAC/s, new=719, experts=7,127.
+
+**Change vs last split:** Q4_K QKV kernel itself 6,132 ms vs 6,068 (+64 ms); current QKV section is 8,086 ms because it also includes Q5_K 1,772 ms and Q8_0 182 ms. Experts 12,879 vs 12,997 (-118); recurrent 10,015 vs 9,797 (+218); HC mix 4,079 vs 3,850 (+229; lowrank 3,574 vs 3,370); full attention 3,357 vs 3,370 (-13). QKV and experts dominate; expert gate/up is the largest single compute sink.
+
+### Part B: two exactness-gated attempts (both rejected)
+
+One change at a time, production binary, fresh KV, 3 interleaved pairs, each round cooled to 31.0 C at start (battery `Charging`/`Full`; see paired table notes). Both candidates passed exactness gates before timing: trace sha256 `815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad` (rc 0) and PPL `count=31 sum_nll=148.5033031716549` (rc 0).
+
+| Attempt | Candidate | Paired metric | Base median | Candidate median | Delta |
+|---|---|---|---:|---:|---:|
+| 1 | `Q4_PREFILL_MOE_FAST_ALL=1` (use IQ1M gate / IQ2XS down fast kernels) | prefill ms | 33,101.3 | 34,602.8 | +1,501.5 (+4.5%) |
+| | | routed MoE ms | 12,668.8 | 13,541.9 | +873.1 (+6.9%) |
+| | | gate/up ms | 8,499.6 | 9,319.4 | +819.8 (+9.6%) |
+| | | total ms | 44,814.2 | 46,307.0 | +1,492.8 |
+| 2 | `Q4_PREFILL_MOE_GUT=8` (8-token gate/up tiles, more rows per weight block) | prefill ms | 32,984.1 | 34,453.5 | +1,469.4 (+4.5%) |
+| | | routed MoE ms | 12,544.8 | 13,931.2 | +1,386.4 (+11.1%) |
+| | | gate/up ms | 8,516.6 | 9,684.7 | +1,168.1 (+13.7%) |
+| | | total ms | 44,995.4 | 46,214.6 | +1,219.2 |
+
+Attempt 1 loses because the IQ1M fast gate drops from ~44 to ~34 GMAC/s; attempt 2 loses because 8-row gate/up tiles spill scalar state (IQ1S gate drops to ~52-54 GMAC/s). Both flags/kernels already existed as default-off opt-ins before this turn; no new loss was added, no source/default changed. The measurements agree with the saved decoding ratio (1.0) and prior 4-row-tile result: more rows per weight block does not pay in prefill.
+
+### Part C: long-context scaling (production, fresh KV, q8_0, LLAMA_CTX=16384)
+
+One real growing-agent transcript built from repository docs/tool reads; 8 output tokens; fresh KV each run; 8 prefill/`0xFF`, 5 decode/`0xF8` defaults. Starts cooled to 31.0 C; battery status `Charging` in all rounds.
+
+| Prompt tokens | Prefill ms | Prefill ms/new | Decode ms/token | Peak VmHWM | Min MemAvailable | Start/end temp |
+|---:|---:|---:|---:|---:|---:|---|
+| 1,989 (~2k) | 92,065.8 | 46.29 | 286.66 | 5,127 MiB | 4,720 MiB | 31 / 32 C |
+| 3,932 (~4k) | 193,242.1 | 49.15 | 436.58 | 5,162 MiB | 4,710 MiB | 31 / 34 C |
+| 7,865 (~8k) | 426,554.8 | 54.24 | 541.81 | 5,118 MiB | 4,635 MiB | 31 / 37 C |
+
+**Phase split movement** (`prefill_phase` ms/new):
+
+| Context | FFN/experts | Recr attn | Full attn | HC | Full-attn share |
+|---|---:|---:|---:|---:|---:|
+| ~2k | 18.98 | 14.40 | 5.94 | 5.52 | 12.8% |
+| ~4k | 19.39 | 14.81 | 7.82 | 5.60 | 15.9% |
+| ~8k | 20.05 | 15.15 | 11.68 | 5.76 | 21.5% |
+
+Chunk sections tell the same story: attention total (QKV + scores/softmax + output + KV) 43.4% -> 45.5% -> 48.9%, with scores/softmax alone 8.3% -> 11.5% -> 17.5%; routed experts 34.2% -> 32.8% -> 30.7%; norm/HC 15.3% -> 14.8% -> 13.9%. Experts dominate in absolute ms at 8k, but full attention is the fastest-growing term (5.94 -> 11.68 ms/new, nearly 2x) and decode also rises with context (287 -> 437 -> 542 ms/token). **16k was stopped at 8k:** 8k already took 434 s wall and 37 C end; 16k is ~15.4k prompt tokens at >60 ms/new plus cooling from 37 C, too tight for this window.
+
+### Conclusion and state
+
+No change won, so production was not replaced. `/data/local/tmp/qwen4_stack_16k_cache` remains sha256 `655f0df08a421a1cd6aac4c7fbcd59cbf6acaeff94f90adcaf3ae1dba95f00b9`; server restarted on `:8090` (`/healthz=ok`); `bench/prefix_crash_regression.sh` passed (`PASS prefix regression: 4 then 6, healthz ok`). Long 719 turn is **not under 36 s** (production paired base ~44.8-45.0 s total; ~33.0 s prefill + ~11 s decode).
+
+Next wall: at 719 tokens it is routed-expert IQ1S gate/up instruction throughput (57-65 GMAC/s, 4-row tiles already best; larger tiles spill). As context grows, full-attention score/softmax takes over: 43.4% -> 48.9% of prefill from 2k to 8k and decode climbs from ~287 to ~542 ms/token, so long agent turns need attention score/softmax work reduced before expert kernels can move the 16k number.
