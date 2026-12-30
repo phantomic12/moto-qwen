@@ -103,6 +103,7 @@ typedef struct {
     int capacity;
     int nthreads;
     unsigned long gen;
+    unsigned long wake_gen;
     int done;
     int sleepers;
     q4_row_fn fn;
@@ -153,6 +154,7 @@ static void *q4_worker_main(void *arg) {
 #else
             usleep(1000);
 #endif
+            seen = __atomic_load_n(&g_q4_pool.wake_gen, __ATOMIC_ACQUIRE);
             continue;
         }
         int spins = 0;
@@ -229,6 +231,7 @@ static void q4_apply_phase_config(int phase) {
         __atomic_store_n(&g_q4_pool.gen, 0, __ATOMIC_RELAXED);
         __atomic_store_n(&g_q4_pool.done, 0, __ATOMIC_RELAXED);
         __atomic_store_n(&g_q4_pool.sleepers, 0, __ATOMIC_RELAXED);
+        __atomic_store_n(&g_q4_pool.wake_gen, 0, __ATOMIC_RELAXED);
         __atomic_store_n(&g_q4_pool.initialized, 1, __ATOMIC_RELEASE);
     }
     while (g_q4_pool.capacity < nt) {
@@ -237,6 +240,7 @@ static void q4_apply_phase_config(int phase) {
         g_q4_pool.capacity = i + 1;
     }
     __atomic_store_n(&g_q4_pool.nthreads, nt, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_q4_pool.wake_gen, __atomic_load_n(&g_q4_pool.gen, __ATOMIC_ACQUIRE), __ATOMIC_RELEASE);
     __atomic_store_n(&g_q4_phase_mask, mask, __ATOMIC_RELAXED);
     __atomic_add_fetch(&g_q4_pin_seq, 1, __ATOMIC_ACQ_REL);
     __atomic_add_fetch(&g_q4_phase_gen, 1, __ATOMIC_ACQ_REL);

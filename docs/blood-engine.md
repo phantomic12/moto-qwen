@@ -2624,3 +2624,32 @@ A = previous production `qwen4_stack_16k_cache_rollback_6bf95d08` with `Q4_THREA
 
 Raw rows: `/data/local/tmp/qwen4chat/ab_finalph.tsv`, `ab_p1.tsv` to `ab_p4.tsv`, `ab_d1ph.tsv` to `ab_d3ph.tsv`, `ab_j2p.tsv`, `ab_j2q3.tsv`, `ab_j2b.tsv`.
 
+
+## KV prefix crash fix (2026-12-30)
+
+### Crash
+
+Production (`qwen4_stack_phase_16k`, SHA256 `a098ae61...`, commit `ba9863c`) segfaulted on a second turn when KV prefix load returned `reuse=false` with nonzero `lcp` (`serve_prefix: cached=772 lcp=11 reuse=false start=0` and `cached=39 lcp=11 reuse=false start=0`). The KV files were moved to `/data/local/tmp/qwen4chat/kv_final_s54.bak_20261230`.
+
+### Root cause
+
+Not the prefix load/copy code. The crash was in a worker thread of the phase-dependent thread pool in `blood/src/qwen4_simd.c` (`q4_worker_main`).
+
+Decode uses 5 threads and prefill uses 8. Workers with `id >= nthreads` park on the `g_q4_phase_gen` futex. A parked worker does not observe task-generation (`g_q4_pool.gen`) changes that happen during decode. On the next prefill phase switch it woke with an old `seen` value, saw `gen != seen`, and executed the stale decode task (`fn`/`ctx`/`rows`) whose `ctx` was a dead stack frame. That caused SIGSEGV in worker threads. `reuse=false` on a second turn exposed the timing/stack state, but any second prefill after decode could hit it.
+
+### Fix
+
+In `blood/src/qwen4_simd.c`, add `wake_gen` to the pool. `q4_apply_phase_config` snapshots the current task generation into `wake_gen` before waking parked workers. When a parked worker wakes, it sets `seen = wake_gen` instead of keeping a stale generation. It then waits for a task posted after the phase change, so it neither runs the stale task nor skips the new one. Defaults stay prefill 8/`0xFF` and decode 5/`0xF8`; `Q4_EXPERT_PREFETCH` stays on.
+
+### Regression check
+
+`bench/prefix_crash_regression.sh` sends two turns that save a prefix and then share only a short prefix; it asserts replies `4` and `6` and `/healthz=ok`. Set `CHAT_URL` to the server under test (default `http://127.0.0.1:8090`).
+
+### Gates and install
+
+- Fixed binary `qwen4_stack_fix2_16k`, SHA256 `0e851e666f94f580fd3443ae9fde7880f9635882dc28a31ac18a946c29b483b5`.
+- 4-step greedy trace SHA256 `815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad`, exact.
+- PPL `count=31 sum_nll=148.5033031716549`, exact.
+- Production short turn `What is 2 + 2?` reply `4`, `/healthz=ok`.
+- Production installed as `/data/local/tmp/qwen4_stack_16k_cache` (SHA256 `0e851e66...`); previous production `a098ae61...` kept as `/data/local/tmp/qwen4_stack_16k_cache_rollback_a098ae61`; new binary copy kept as `/data/local/tmp/qwen4_stack_16k_cache_rollback_0e851e66`; older rollbacks `_rollback_6bf95d08` and `_rollback_c09b3af` stay.
+- Production long 719-token turn after fix: `serve_prefix: cached=39 lcp=11 reuse=false start=0 np=719`, total 44,425.8 ms, first token 33,874.6 ms, 53 tokens, decode 202.9 ms/token over 52 decode steps; `q4_phase: phase=prefill threads=8 mask=0xff`, `q4_phase: phase=decode threads=5 mask=0xf8`; `/healthz=ok` after the turn.
