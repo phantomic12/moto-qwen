@@ -2724,3 +2724,12 @@ Shared expert was the most sync-dominated item (80% of its time in barrier wait,
 - `bench/prefix_crash_regression.sh` on production `:8090`: `PASS prefix regression: 4 then 6, healthz ok` before the long turn and again after it.
 - Rollback copies: `/data/local/tmp/qwen4_stack_16k_cache_rollback_655f0df0` (new binary, same SHA) and `_rollback_b8f6992d` (previous production, `b8f6992d...`).
 - Production long 719-token turn after install: total 45,234.8 ms, prefill 33,745.2 ms, first token 34,116.5 ms, 53 tokens, decode 213.81 ms/token over 52 steps; `q4_phase: phase=prefill threads=8 mask=0xff`, `q4_phase: phase=decode threads=5 mask=0xf8`; `/healthz=ok` after the turn. Previous production long turn was 208.3 ms/token (difference is within thermal noise; no speed change claimed).
+
+## Turn 3: token-level handoff and shared-expert fusion attempts (2026-12-30)
+
+Tried dispatch-model changes behind flags, then removed them because none won:
+- `Q4_DECODE_TOKEN_SPIN=1` (workers stay awake for the whole token): profile total 323.322 ms/token vs 221.831 baseline, no win. Removed.
+- `Q4_SHARED_PAIR=1` (fused shared gate/up into one pool call): dispatches 373 -> 333 per token, shared dispatches 120 -> 80, but shared time 28.994 vs 28.791 ms/token and sync total 57.116 vs 49.321 ms/token under the same hot-phone run. No win. Removed.
+- Coarse dynamic row stealing `Q4_DECODE_STEAL=1`: profile sync 27.614 vs 49.321 ms/token, but long-turn A/B (ABBA, battery <=31 C) gave A 215.08, 221.04 (median 218.06) vs B 230.44, 219.34 (median 224.89) ms/token. No win. Removed.
+- `Q4_BARRIER_YIELD=1`: profile total 244.085 ms/token, sync 59.241 ms/token. No win. Removed.
+A full token-level worker layer loop was not implemented: the Blood layer loop owns sequential layer dependencies and moving all 40 layers to C was too large for this window. No code or default changed. Production stayed `/data/local/tmp/qwen4_stack_16k_cache` SHA256 `655f0df0...`, rollback `_rollback_655f0df0`; gates re-ran exact, long turn 47,279.9 ms total / 35,135.3 ms prefill / first token 35,520.9 ms / 226.13 ms/token (phone hot after PPL), prefix regression passed.
