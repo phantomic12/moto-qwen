@@ -2038,3 +2038,53 @@ Conclusion: same answers in kind, no token-id gate; quality parity is the accept
 ### KV turbo4 ARM note
 
 The turbo4 rotation, sign tables, dequant and NEON attention path were checked in Step 39: the fixed-block test matches host scalar bit-for-bit and the phone NEON-vs-scalar attention difference is only FMA rounding (`~2e-7`). Phone turbo4 still sits below `f32c` in the 256/1,024-token gate even with NEON attention disabled; the remaining difference is upstream of `q4_kv.c`. See `docs/phone-boot-ai.md` section 10.
+
+
+## Qwen4 x86 per-thread kernel audit and AVX2 Q4_K batch (2026-12-30)
+
+Host: Intel i5-10210U (4 cores / 8 threads, ~2.8 GHz), Fedora x86_64, Qwen4-35B-A3B UD-IQ1_S. CPU only, no phone/adb and no arm64 port work in this pass. Command (short chat prompt `What is 2+2?`, 31 prompt tokens, 16 max new tokens, 7 emitted before stop):
+
+```
+printf "16 12 0 0
+What is 2+2?" | Q4_THREADS=<1|4> Q4_ACCEL=off Q4_KV=q8_0   Q4_PREFILL_BATCH=1024 Q4_PROFILE=1 Q4_CHUNK_PROFILE=1 Q4_KV_LOAD=0 Q4_KV_SAVE=0   ./bin/qwen4_stack_host_cpu SHARD1 SHARD2 SERVE /tmp/ref /tmp/out 16
+```
+
+Host build fixes needed before profiling: guard NEON-only tiled/batched Q8_0/Q4K1/BF16 and routed-MoE fast blocks with `Q4_USE_NEON`, add x86 stubs so the fast MoE hooks are disabled, make `q4_matvec_batch_q4k_q8_qkv_fast` delegate to `q4_matvec_batch_q4k_q8` on x86, and move `q4_norm_ple_on` out of the NEON-only region in `q4_kv.c`. `_GNU_SOURCE` is defined in `qwen4_accel.c` for `O_DIRECT`.
+
+### Profile finding (baseline before the change)
+
+Host perf (`perf record -e cycles:u -F 3000`) on the short-prompt host build at 1 and 4 threads:
+1-thread top symbols: `q4_qkv_batch_row` 32.7%, `q4_run_row` 17.1%, `q4_dec_dot4` 8.3%, `q4_row_decode` 8.1%, `q4_dec_dot1` 6.3%, `q4_prefill_recr_head_batch` 6.2%, `q4_dot_iq1s_q8_row` 3.6%, `q4_dot_iq2xxs_q8_row` 3.5%, `q4_dot_iq1m_q8_row_sum` 3.2%, `q4_moe_gate_row` 2.4%. 4-thread adds `q4_worker_main` 12.8% and keeps the same relative order.
+
+The biggest per-thread kernel gap was Q4_K in the token-batched prefill path. On x86 the NEON-only fast rows were compiled out and `q4_qkv_batch_q4k_row` used the scalar per-lane fallback: ~3.2-3.4 GMAC/s per thread (1T qkv 3.347, attn oproj 3.388, hc low-rank 3.238; 4T aggregate 11.3-12.4, i.e. 2.8-3.1/thread). Q5_K batch was ~6.0-6.3 GMAC/s 1T (5.5/thread at 4T), BF16 batch 9.6 GMAC/s 1T (8.6/thread), prefill MoE 7.7 GMAC/s 1T (6.6/thread). Decode used the existing AVX2 single-row kernels and was unchanged by this work; routed experts measured ~2.4 GMAC/s effective (see below).
+
+### Change
+
+Added an AVX2 lane path to `q4_qkv_batch_q4k_row` using `vpmaddubsw`/`vpmaddwd` (`_mm256_maddubs_epi16` + `_mm256_madd_epi16` + 32-bit scale multiply-accumulate). The 8 integer lanes have the same 4-value lane mapping as the scalar and NEON paths, and the scalar double-precision `q4_fma_f32` update and final reduction are kept, so results are bit-exact. This single kernel serves QKV, attention output projection, and the Q4_K hyper-connection low-rank projection.
+
+### Measured results (same commands, baseline = pre-change binary on the same host)
+
+| Metric | 1-thread baseline | 1-thread after | 4-thread baseline | 4-thread after |
+|---|---:|---:|---:|---:|
+| Short-prompt prefill total | 19,048.8 ms | **11,024.5 ms (1.73x)** | 5,451.5 ms | **3,274.4 ms (1.67x)** |
+| Prefill us/new token | 614,479 | **355,629** | 175,855 | **105,626** |
+| Q4_K qkv batched | 6,993.5 ms, 3.347 GMAC/s | **1,620.8 ms, 14.440 GMAC/s** | 1,880.7 ms, 12.444 GMAC/s | **443.0 ms, 52.828 GMAC/s** |
+| Q4_K attn oproj | 2,302.4 ms, 3.388 GMAC/s | **573.0 ms, 13.616 GMAC/s** | 633.2 ms, 12.320 GMAC/s | **162.8 ms, 47.932 GMAC/s** |
+| Q4_K hc low-rank | 1,606.1 ms, 3.238 GMAC/s | **416.9 ms, 12.475 GMAC/s** | 460.2 ms, 11.300 GMAC/s | **159.2 ms, 32.668 GMAC/s** |
+| Decode total | 731.3 ms/token | 729.2 ms/token | 238.7 ms/token | 241.3 ms/token |
+| Routed experts decode | 275.7 ms/token | 274.2 ms/token | 69.5 ms/token | 70.2 ms/token |
+
+Per-thread Q4_K rate after the change: qkv 14.44 GMAC/s at 1T and 13.21/thread at 4T (91% scaling); attn oproj 13.62 and 11.98/thread; hc low-rank 12.48 and 8.17/thread. Decode did not change because it already used the AVX2 single-row path; total 4T speedup over 1T is 3.02x (241 vs 729 ms/token). The short answer is unchanged (`2 + 2 = 4`, same 7 ids), and the 31-token PPL gate on `bench/step29_ppl_text_4k.txt` is bit-exact: both binaries give `sum_nll=148.21992870088565` (`nll_per_token=4.781288022609214`, `ppl=119.25785798015052`).
+
+### Baseline comparison against llama.cpp
+
+`bin/llama_run` on the same model with raw prompt `What is 2+2?` (7 prompt tokens, 15 decode tokens): 1T prompt 1,689.4 ms (4.14 t/s), decode 4,728.9 ms (3.172 t/s, 315 ms/token); 4T prompt 445.2 ms (15.72 t/s), decode 1,616.2 ms (9.281 t/s, 108 ms/token). Blood's SERVE run uses the 31-token chat-template prompt, so compare per-token rates with that caveat: Blood prefill after the change is 355.6 ms/new token at 1T and 105.6 ms/new at 4T (before: 614.5 / 175.9), versus llama's 241 ms/token and 63.6 ms/token; Blood decode remains 729 ms/token at 1T and 241 ms/token at 4T versus llama's 315 and 108 ms/token (about 2.2-2.3x). The remaining Blood decode gap is mostly routed-expert row decoding (`q4_row_decode` expands IQ rows to int8 once per row even for a one-token decode, then runs `q4_dec_dot1`; 274 ms/token at 1T, 70 ms/token at 4T), not the batched Q4_K kernels fixed here. Other remaining x86 gaps: Q5_K batch ~6.0-6.3 GMAC/s 1T, BF16 batch ~9.6 GMAC/s 1T (both still scalar on x86), and decode `attn_linear_state` does not scale (45.1 ms 1T -> 43.6 ms 4T), `other_dense` scales only 2.4x (103.7 -> 43.8 ms) and `norm_elementwise` prefill scales 2.4x.
+
+### What the arm64 port needs from this
+
+1. Reuse the same short-prompt profile commands and gates at 1 and 4 threads, plus the 31-token PPL bit-exact check (`sum_nll=148.21992870088565`), as the port's regression baseline.
+2. On arm64 the NEON dotprod batch Q4_K path already exists; verify it covers QKV, attention output projection and HC low-rank, and measure per-thread GMAC/s at 1 vs 4 threads instead of assuming the x86 scalar fallback gap applies. Keep the `Q4_USE_NEON`/`Q4_USE_AVX2` guard + scalar fallback structure so the two SIMD backends share the same arithmetic order.
+3. Fix the architecture-independent decode MoE row-expansion issue before or during the port: `q4_row_decode` is tuned to reuse a decoded row over 4+ tokens, but a one-token decode pays the expansion for every row. This is the main reason Blood decode is still ~2.2-2.3x slower than llama.cpp and will otherwise be inherited by arm64.
+4. Carry forward the remaining x86 scalar batch targets (Q5_K, BF16) and the 4T scaling holes (`attn_linear_state`, `other_dense`, prefill `norm_elementwise`) as separate measured items; none of them is a reason to block the arm64 port on the Q4_K work, which is now closed.
+
+No phone binaries, no adb, no arm64 builds and no KV semantics changes were made in this pass.

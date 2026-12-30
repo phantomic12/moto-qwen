@@ -2489,6 +2489,7 @@ Q4_DOT4_TARGET static void q4_qkv_batch_q4k_row(void *vc, uint64_t r) {
         const uint8_t *blk = c->w + off + bi * 144u;
         int32_t sc[8], mn[8];
         for (uint32_t j = 0; j < 8u; ++j) q4_scale_min(blk, j, &sc[j], &mn[j]);
+#if !defined(Q4_USE_AVX2)
         int8_t wlo[4][32], whi[4][32];
         for (uint32_t j = 0; j < 4u; ++j) {
             const uint8_t *qs = blk + 16u + 32u * j;
@@ -2497,6 +2498,7 @@ Q4_DOT4_TARGET static void q4_qkv_batch_q4k_row(void *vc, uint64_t r) {
                 whi[j][p] = (int8_t)(qs[p] >> 4);
             }
         }
+#endif
         float ws = q4_f16_to_f32(q4_ld16(blk));
         float wmin = q4_f16_to_f32(q4_ld16(blk + 2u));
 #if defined(Q4_USE_NEON)
@@ -2537,6 +2539,27 @@ Q4_DOT4_TARGET static void q4_qkv_batch_q4k_row(void *vc, uint64_t r) {
             }
             vst1q_s32(lanes, l0);
             vst1q_s32(lanes + 4, l1);
+#elif defined(Q4_USE_AVX2)
+            __m256i vl = _mm256_setzero_si256();
+            const __m256i ones = _mm256_set1_epi16(1);
+            const __m256i m0f = _mm256_set1_epi8(15);
+            for (uint32_t j = 0; j < 4u; ++j) {
+                const uint8_t *qs = blk + 16u + 32u * j;
+                const int8_t *a0 = aq + 64u * j;
+                const int8_t *a1 = a0 + 32u;
+                __m256i qb = _mm256_loadu_si256((const __m256i *)qs);
+                __m256i lo = _mm256_and_si256(qb, m0f);
+                __m256i hi = _mm256_and_si256(_mm256_srli_epi16(qb, 4), m0f);
+                __m256i va0 = _mm256_loadu_si256((const __m256i *)a0);
+                __m256i va1 = _mm256_loadu_si256((const __m256i *)a1);
+                __m256i slo = _mm256_madd_epi16(_mm256_maddubs_epi16(lo, va0), ones);
+                __m256i shi = _mm256_madd_epi16(_mm256_maddubs_epi16(hi, va1), ones);
+                __m256i prod = _mm256_add_epi32(
+                    _mm256_mullo_epi32(slo, _mm256_set1_epi32(sc[2u * j])),
+                    _mm256_mullo_epi32(shi, _mm256_set1_epi32(sc[2u * j + 1u])));
+                vl = _mm256_add_epi32(vl, prod);
+            }
+            _mm256_storeu_si256((__m256i *)lanes, vl);
 #else
             for (uint32_t k = 0; k < 8u; ++k) lanes[k] = 0;
             for (uint32_t j = 0; j < 4u; ++j) {
@@ -2982,6 +3005,12 @@ Q4_DOT4_TARGET void q4_matvec_batch_q4k_q8_qkv_fast(const uint8_t *w, size_t wle
         q4_parallel_rows_batch(q4_qkv_batch_row, &c, rows, 8u);
     }
 }
+#else
+Q4_DOT4_TARGET void q4_matvec_batch_q4k_q8_qkv_fast(const uint8_t *w, size_t wlen, uint64_t abs_off,
+                         uint64_t rows, uint64_t cols, const int8_t *q8_all,
+                         const float *qd_all, const int16_t *bs_all, uint64_t nt, float *y) {
+    q4_matvec_batch_q4k_q8(w, wlen, abs_off, rows, cols, q8_all, qd_all, bs_all, nt, y);
+}
 #endif
 
 
@@ -3307,6 +3336,7 @@ Q4_DOT4_TARGET static void q4_qkv_batch_q4k1_fast_row(void *vc, uint64_t r) {
 }
 #endif
 
+#if defined(Q4_USE_NEON)
 #define Q4_HC_Q80_TILE 8u
 __attribute__((noinline))
 Q4_DOT4_TARGET static void q4_qkv_batch_q8_0_tile_row(void *vc, uint64_t tile) {
@@ -3617,6 +3647,8 @@ Q4_DOT4_TARGET static void q4_qkv_batch_q4k1_tile_reg_row(void *vc, uint64_t r) 
 #undef Q4K1_DOT4_TOKEN
 }
 
+#endif
+
 Q4_DOT4_TARGET void q4_matvec_batch_q8_0_q8_fast(const uint8_t *w, size_t wlen, uint64_t abs_off,
                          uint64_t rows, uint64_t cols, const int8_t *q8_all,
                          const float *qd_all, uint64_t nt, float *y) {
@@ -3718,6 +3750,7 @@ Q4_TARGET static void q4_bf16_batch_row(void *vc, uint64_t r) {
 }
 
 
+#if defined(Q4_USE_NEON)
 #define Q4_BF16_REG_MAX_COLS 2048u
 #define Q4_BF16_REG_TILE 4u
 __attribute__((noinline))
@@ -3789,6 +3822,8 @@ Q4_DOT4_TARGET static void q4_bf16_tile_reg_row(void *vc, uint64_t r) {
         c->y[t * c->rows + r] = (float)(tmp[0] + tmp[1]);
     }
 }
+
+#endif
 
 Q4_TARGET void q4_matvec_batch_bf16(const uint8_t *w, size_t wlen, uint64_t abs_off,
                          uint64_t rows, uint64_t cols, const uint16_t *x_all, uint64_t nt, float *y) {
@@ -5941,6 +5976,7 @@ Q4_DOT4_TARGET static void q4_dec_dot1_iq1m_gu(const Q4DecodedRow *gd, const Q4D
 // q4_dec_dot4_iq1m_gu (the default Q4_ROW_DECODE_ONCE path) exactly.
 // ---------------------------------------------------------------------------
 
+#if defined(Q4_USE_NEON)
 Q4_DOT4_TARGET static void q4_moe_fast_iq1s_4(
     const uint8_t *w, uint64_t row_off, uint64_t cols,
     const int8_t * const *q8p, const float * const *qdp,
@@ -17497,6 +17533,30 @@ static void q4_moe_fast_tile(int op, int tile, const uint8_t *w, uint64_t row_of
         else q4_moe_fast_iq2xs_8(w, row_off, cols, q8p, qdp, bsp, ssp, base, cnt, out, out_stride);
     }
 }
+#else
+static int q4_moe_fast_gu_tile(void) { return 4; }
+static int q4_prefill_moe_fast_enabled(void) { return 0; }
+static int q4_prefill_moe_tile(void) { return 8; }
+static int q4_moe_fast_all_enabled(void) { return 0; }
+static int q4_moe_fast_gate_ok(int op, const int16_t * const *ssp) { (void)op; (void)ssp; return 0; }
+static int q4_moe_fast_down_ok(int op) { (void)op; return 0; }
+static void q4_moe_fast_gu(int op, int tile, const uint8_t *w, uint64_t goff, uint64_t uoff, uint64_t cols,
+                           const int8_t * const *q8p, const float * const *qdp,
+                           const int16_t * const *bsp, const int16_t * const *ssp,
+                           uint64_t base, uint64_t cnt, float *gout, float *uout, uint64_t out_stride) {
+    (void)op; (void)tile; (void)w; (void)goff; (void)uoff; (void)cols;
+    (void)q8p; (void)qdp; (void)bsp; (void)ssp;
+    (void)base; (void)cnt; (void)gout; (void)uout; (void)out_stride;
+}
+static void q4_moe_fast_tile(int op, int tile, const uint8_t *w, uint64_t row_off, uint64_t cols,
+                             const int8_t * const *q8p, const float * const *qdp,
+                             const int16_t * const *bsp, const int16_t * const *ssp,
+                             uint64_t base, uint64_t cnt, float *out, uint64_t out_stride) {
+    (void)op; (void)tile; (void)w; (void)row_off; (void)cols;
+    (void)q8p; (void)qdp; (void)bsp; (void)ssp;
+    (void)base; (void)cnt; (void)out; (void)out_stride;
+}
+#endif
 
 typedef struct {
     int op;
