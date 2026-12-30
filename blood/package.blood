@@ -34,6 +34,7 @@ Package {
             "q4_prof_add",
             "q4_prof_report",
             "q4_decode_prof_step",
+            "q4_decode_prof_cat",
             "q4_accel_head",
             "q4_accel_warmup",
             "q4_qkv_npu_start",

@@ -36,6 +36,7 @@ shareable extern service Q4Simd {
     fn q4_prof_add(slot: u64, ns: u64) = "q4_prof_add";
     fn q4_prof_report(tokens: u64) = "q4_prof_report";
     fn q4_decode_prof_step(ns: u64) = "q4_decode_prof_step";
+    fn q4_decode_prof_cat(slot: u64) = "q4_decode_prof_cat";
     fn q4_accel_head(x: [f32], mut y: [f32], w: [u8], abs_off: u64, rows: u64, cols: u64, q8: [i8], qd: [f32], bs: [i16]) = "q4_accel_head";
     fn q4_accel_warmup() = "q4_accel_warmup";
     fn q4_qkv_npu_start(il: u64, x: [f32], B: u64, cols: u64) -> u64 = "q4_qkv_npu_start";
@@ -251,6 +252,7 @@ fn mv_q80(m: bl.model.Model, all: [u8], name: str, rows: u64, cols: u64, q8: [i8
 fn hc_mix(m: bl.model.Model, all: [u8], il: u64, is_ffn: bool, is_head: bool, hc: Vec<f32>, mut mixed: Vec<f32>, mut inject: Vec<f32>, sdir: str)  needs { std.sys.Fs, Q4Simd } {
     let do_dump: bool = sdir.len > 0u64 && !is_head && (il == 1u64 || il == 2u64)
     let stag: str = if is_ffn { "ffn" } else { "attn" }
+    Q4Simd.q4_decode_prof_cat(1u64)
     let t_norm: u64 = std.perf.now_ns()
     let norm_x: [f32; 8192] = [0.0f32; 8192]
     let hv: [f32] = hc.view_of()
@@ -307,6 +309,7 @@ fn hc_mix(m: bl.model.Model, all: [u8], il: u64, is_ffn: bool, is_head: bool, hc
         let mv: [f32] = mixed.view_of()
         dump_f32("$sdir/l${il}_${stag}_hc_mixed.bin", mv, 2048u64)
     }
+    Q4Simd.q4_decode_prof_cat(99u64)
 }
 
 fn hc_combine(mut hc: Vec<f32>, lin: Vec<f32>, inject: Vec<f32>) {
@@ -470,6 +473,7 @@ fn run_recr_attn(m: bl.model.Model, all: [u8], il: u64, slot: u64, x: Vec<f32>, 
     let xv: [f32] = x.view_of()
     let w_qkvz: str = "blk.$il.attn_qkv_gate.weight"
     let w_ba: str = "blk.$il.ssm_beta_alpha.weight"
+    Q4Simd.q4_decode_prof_cat(0u64)
     let t_r0: u64 = std.perf.now_ns()
     let qd2: [f32; 8] = [0.0f32; 8]
     let q8k2: [i8; 2048] = [0i8; 2048]
@@ -490,6 +494,7 @@ fn run_recr_attn(m: bl.model.Model, all: [u8], il: u64, slot: u64, x: Vec<f32>, 
     Q4Simd.q4_gpu_decode_sync()
     let t_r1: u64 = std.perf.now_ns()
     Q4Simd.q4_prof_add(0u64, (t_r1 - t_r0) - t_rba_ns)
+    Q4Simd.q4_decode_prof_cat(4u64)
     if do_dump { dump_f32("$sdir/l${il}_beta_alpha.bin", ba, 64u64) }
     let t_ra0: u64 = std.perf.now_ns()
     let beta_raw: [f32; 32] = [0.0f32; 32]
@@ -613,6 +618,7 @@ fn run_recr_attn(m: bl.model.Model, all: [u8], il: u64, slot: u64, x: Vec<f32>, 
     Q4Simd.q4_prof_add(27u64, std.perf.now_ns() - t_rp0)
     let t_r2: u64 = std.perf.now_ns()
     Q4Simd.q4_prof_add(5u64, t_r2 - t_r1)
+    Q4Simd.q4_decode_prof_cat(99u64)
     let qd4: [f32; 16] = [0.0f32; 16]
     let q8k4: [i8; 4096] = [0i8; 4096]
     let bs4: [i16; 256] = [0i16; 256]
@@ -656,6 +662,7 @@ fn kv_k_idx(slot: u64, kvh: u64, d: u64, pos: u64) -> u64 {
 /// Full attention for one token. For sequences up to 2048 tokens every QSA pool block
 /// is selected by the top-k indexer, so the QSA selection equals full causal attention.
 fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut lin_out: Vec<f32>, dump: bool, dumpdir: str, tokstep: u64, mut ad: [f32; 40]) needs { std.sys.Fs, std.sys.Env, Q4Simd } {
+    Q4Simd.q4_decode_prof_cat(0u64)
     let t_f0: u64 = std.perf.now_ns()
     let xv: [f32] = x.view_of()
     let qd0: [f32; 8] = [0.0f32; 8]
@@ -675,6 +682,7 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
     Q4Simd.q4_gpu_decode_sync()
     let t_f1: u64 = std.perf.now_ns()
     Q4Simd.q4_prof_add(2u64, (t_f1 - t_f0) - t_fkv_ns)
+    Q4Simd.q4_decode_prof_cat(99u64)
     let wqn: u64 = tensor_mt(m, all, "blk.$il.attn_q_norm.weight").0
     let wkn: u64 = tensor_mt(m, all, "blk.$il.attn_k_norm.weight").0
     let qn: [f32; 4096] = [0.0f32; 4096]
@@ -936,6 +944,7 @@ fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<
         }
     }
     Q4Simd.q4_expert_io_read_layer(all, gate_offs, up_offs, down_offs, gstride, dstride)
+    Q4Simd.q4_decode_prof_cat(2u64)
     let t_sh0: u64 = std.perf.now_ns()
     let sg: [f32; 512] = [0.0f32; 512]
     let su: [f32; 512] = [0.0f32; 512]
@@ -957,6 +966,7 @@ fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<
     let t_sh1: u64 = std.perf.now_ns()
     ffn_mv_ns = t_sh1 - t_sh0
     Q4Simd.q4_prof_add(15u64, ffn_mv_ns)
+    Q4Simd.q4_decode_prof_cat(99u64)
     let w_sginp: u64 = tensor_mt(m, all, "blk.$il.ffn_gate_inp_shexp.weight").0
     let sgate: f32 = bl.qwen4kern.dot_row_f32(all, w_sginp, 2048u64, xv, 0u64)
     let ssig: f32 = bl.qwen4kern.sigmoid(sgate)
@@ -1866,6 +1876,7 @@ fn process_layer(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, il: u6
 
 fn run_token(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, row_bytes: u64, tok: u64, pos: u64, ctx1: u64, ctx2: u64, mut res: Vec<f32>, mut states: Vec<f32>, mut conv_hist: Vec<f32>, mut ple_hist: Vec<f32>, mut kv_k: Vec<f32>, mut kv_v: Vec<f32>, mut logits: Vec<f32>, dump: bool, dumpdir: str, sdir: str, tokstep: u64, mut layer_diffs: [f32; 80], mut ad: [f32; 40]) needs { std.sys.Fs, std.sys.Env, Q4Simd } {
     Q4Simd.q4_phase_set(0u64)
+    Q4Simd.q4_decode_prof_cat(99u64)
     let t_emb0: u64 = std.perf.now_ns()
     let emb: [f32; 2048] = [0.0f32; 2048]
     dequant_row_iq4nl(all, m.tabs[ti] + tok * row_bytes, 64u64, mut emb)
@@ -1880,6 +1891,7 @@ fn run_token(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, r
     let result_norm: Vec<f32> = Vec.filled<f32>(2048u64, 0.0f32)
     let dummy_inj: Vec<f32> = Vec.filled<f32>(4u64, 0.0f32)
     hc_mix(m, all, 0u64, false, true, res, mut result_norm, mut dummy_inj, "")
+    Q4Simd.q4_decode_prof_cat(3u64)
     let t_head0: u64 = std.perf.now_ns()
     let rv: [f32] = result_norm.view_of()
     let qd: [f32; 8] = [0.0f32; 8]
@@ -1893,6 +1905,7 @@ fn run_token(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, r
         mv_q8k(m, all, "output.weight", 248320u64, 2048u64, q8, qd, bs, mut logits)
     }
     Q4Simd.q4_prof_add(8u64, std.perf.now_ns() - t_head0)
+    Q4Simd.q4_decode_prof_cat(99u64)
 }
 
 fn read_bytes(path: str) -> Vec<u8> needs { std.sys.Fs } {

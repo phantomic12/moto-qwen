@@ -78,6 +78,13 @@ static uint64_t g_q4_futex_sleeps = 0;
 static uint64_t g_q4_futex_wakes = 0;
 static inline uint64_t q4_now_ns(void);
 void q4_prof_add(uint64_t slot, uint64_t ns);
+static int g_decode_prof_on;
+static int g_decode_prof_limit;
+static int g_decode_prof_steps;
+static int g_decode_prof_cat;
+static uint64_t g_dprof_calls[40];
+static uint64_t g_dprof_serial[40];
+static uint64_t g_dprof_sync_ns[40];
 typedef void (*q4_row_fn)(void *ctx, uint64_t r);
 #define Q4_SPIN_ITERS 200000
 static inline void q4_cpu_relax(void) {
@@ -296,16 +303,28 @@ static void q4_parallel_rows_min_mode(q4_row_fn fn, void *ctx, uint64_t rows, ui
             }
             uint64_t t_spin0 = q4_now_ns();
             while (__atomic_load_n(&g_q4_pool.done, __ATOMIC_ACQUIRE) < nt - 1) q4_cpu_relax();
-            g_q4_barrier_spin_ns += q4_now_ns() - t_spin0;
+            uint64_t sp_ns = q4_now_ns() - t_spin0;
+            g_q4_barrier_spin_ns += sp_ns;
             g_q4_barriers++;
             g_q4_matvec_ns += q4_now_ns() - t_start;
             g_q4_matvec_calls++;
+            if (g_decode_prof_on && g_decode_prof_steps < g_decode_prof_limit) {
+                int pc = g_decode_prof_cat;
+                if (pc >= 0 && pc < 40) {
+                    g_dprof_calls[pc] += 1u;
+                    g_dprof_sync_ns[pc] += sp_ns;
+                }
+            }
             return;
         }
     }
     for (uint64_t r = 0; r < rows; ++r) fn(ctx, r);
     g_q4_matvec_ns += q4_now_ns() - t_start;
     g_q4_matvec_calls++;
+    if (g_decode_prof_on && g_decode_prof_steps < g_decode_prof_limit) {
+        int pc = g_decode_prof_cat;
+        if (pc >= 0 && pc < 40) g_dprof_serial[pc] += 1u;
+    }
 }
 
 static void q4_parallel_rows_min(q4_row_fn fn, void *ctx, uint64_t rows, uint64_t minrows) {
@@ -2554,6 +2573,13 @@ static int g_decode_prof_on = 0;
 static int g_decode_prof_limit = 20;
 static int g_decode_prof_steps = 0;
 static uint64_t g_decode_prof_total_ns = 0;
+static int g_decode_prof_cat = 99;
+static uint64_t g_dprof_calls[40];
+static uint64_t g_dprof_serial[40];
+static uint64_t g_dprof_sync_ns[40];
+void q4_decode_prof_cat(uint64_t slot) {
+    g_decode_prof_cat = (slot < 40u) ? (int)slot : 99;
+}
 void q4_eio_stats_reset(void);
 void q4_eio_stats_print(uint64_t tokens);
 void q4_expert_ram_stats_reset(void);
@@ -2564,6 +2590,10 @@ void q4_prof_reset(void) {
     g_decode_prof_limit = 20;
     g_decode_prof_steps = 0;
     g_decode_prof_total_ns = 0;
+    g_decode_prof_cat = 99;
+    memset(g_dprof_calls, 0, sizeof g_dprof_calls);
+    memset(g_dprof_serial, 0, sizeof g_dprof_serial);
+    memset(g_dprof_sync_ns, 0, sizeof g_dprof_sync_ns);
     const char *dp = getenv("Q4_DECODE_PROFILE");
     if (dp && dp[0] == '1' && dp[1] == 0) {
         g_decode_prof_on = 1;
@@ -2701,6 +2731,32 @@ void q4_prof_report(uint64_t tokens) {
             fprintf(stderr, "decode_profile_table item=%-18s ms_per_token=%.3f share_pct=%.2f\n",
                     rows[i].name, (double)rows[i].ns / 1e6 / tk,
                     g_decode_prof_total_ns ? (double)rows[i].ns * 100.0 / (double)g_decode_prof_total_ns : 0.0);
+        }
+        uint64_t tot_calls = 0u, tot_serial = 0u, tot_sync = 0u;
+        for (int ci = 0; ci < 40; ++ci) {
+            tot_calls += g_dprof_calls[ci];
+            tot_serial += g_dprof_serial[ci];
+            tot_sync += g_dprof_sync_ns[ci];
+        }
+        fprintf(stderr, "decode_profile_sync dispatches_per_token=%.1f sync_ms_per_token=%.3f sync_ms_per_dispatch=%.4f serial_calls_per_token=%.1f\n",
+                (double)tot_calls / tk, (double)tot_sync / 1e6 / tk,
+                tot_calls ? (double)tot_sync / 1e6 / (double)tot_calls : 0.0,
+                (double)tot_serial / tk);
+        const char *item_names[5] = {"attention_qkv", "hc_mix", "shared_expert", "sampling_logits", "attn_linear_state"};
+        double item_ms[5] = {
+            (double)attn_qkv / 1e6 / tk, (double)hc / 1e6 / tk,
+            (double)g_q4_prof_ns[15] / 1e6 / tk, (double)sample / 1e6 / tk,
+            (double)g_q4_prof_ns[5] / 1e6 / tk
+        };
+        const double item_macs[5] = {947650560.0, 342392832.0, 125829120.0, 508559360.0, 47185920.0};
+        for (int ii = 0; ii < 5; ++ii) {
+            double dc = (double)g_dprof_calls[ii] / tk;
+            double ds = (double)g_dprof_sync_ns[ii] / 1e6 / tk;
+            double dpd = g_dprof_calls[ii] ? (double)g_dprof_sync_ns[ii] / 1e6 / (double)g_dprof_calls[ii] : 0.0;
+            double gmac = item_ms[ii] > 0.0 ? item_macs[ii] / 1e9 / (item_ms[ii] / 1000.0) : 0.0;
+            fprintf(stderr, "decode_profile_sync_item item=%-18s ms_per_token=%.3f dispatches_per_token=%.1f sync_ms_per_token=%.3f sync_ms_per_dispatch=%.4f serial_per_token=%.1f macs_per_token=%.0f gmac_s=%.2f\n",
+                    item_names[ii], item_ms[ii], dc, ds, dpd,
+                    (double)g_dprof_serial[ii] / tk, item_macs[ii], gmac);
         }
         uint64_t d_ssm = g_q4_prof_ns[1], d_ao = g_q4_prof_ns[3], d_lin = g_q4_prof_ns[5];
         uint64_t d_sh = g_q4_prof_ns[15], d_ffnov = g_q4_prof_ns[33], d_emb = g_q4_prof_ns[6];

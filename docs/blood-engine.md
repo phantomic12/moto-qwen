@@ -2695,3 +2695,32 @@ Profile run on a fresh KV dir with production CPU-only env and `Q4_DECODE_PROFIL
 - `bench/prefix_crash_regression.sh` on production `:8090` after install: `PASS prefix regression: 4 then 6, healthz ok`.
 - Production `/data/local/tmp/qwen4_stack_16k_cache` SHA256 `b8f6992d...`; rollback copies `_rollback_b8f6992d` (new binary) and `_rollback_0e851e66` (previous production `0e851e66...`); older `_rollback_a098ae61`, `_rollback_6bf95d08`, `_rollback_c09b3af` stay.
 - Production long 719-token turn after install: `serve_prefix: cached=39 lcp=11 reuse=false start=0 np=719`, total 45,198.3 ms, prefill 34,017.6 ms, first token 34,367.0 ms, 53 tokens, decode 208.3 ms/token over 52 steps; `q4_phase: phase=prefill threads=8 mask=0xff`, `q4_phase: phase=decode threads=5 mask=0xf8`; `/healthz=ok` after the turn.
+
+## Decode dispatch/sync profiling and overhead experiments (2026-12-30, turn 2)
+
+### Q4_DECODE_PROFILE=1 dispatch/sync and MAC counts
+
+Added `q4_decode_prof_cat(slot)` and category counters inside `q4_parallel_rows_min_mode`: `g_dprof_calls`, `g_dprof_serial`, `g_dprof_sync_ns` (main-thread barrier spin per category), reset by `q4_prof_reset`. Blood sets categories around attention QKV (0), HC mix (1), shared expert (2), sampling/logits (3), and attn_linear_state (4). `q4_prof_report` now prints `decode_profile_sync` and `decode_profile_sync_item` beside the existing decode table, with MAC counts estimated from the fixed shapes.
+
+Profile on the 719-token request (first 20 steps, fresh KV, production CPU-only env): total 221.831 ms/token, expert IO block 29.509 ms/token.
+
+| Item | ms/token | dispatches/token | sync ms/token | sync ms/dispatch | serial calls/token | MACs/token | GMAC/s |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| attention_qkv | 31.031 | 60 | 10.656 | 0.1776 | 30 | 947,650,560 | 30.54 |
+| hc_mix | 22.554 | 162 | 7.559 | 0.0467 | 0 | 342,392,832 | 15.18 |
+| shared_expert | 28.791 | 120 | 22.946 | 0.1912 | 0 | 125,829,120 | 4.37 |
+| sampling_logits | 13.069 | 1 | 4.488 | 4.4882 | 0 | 508,559,360 | 38.91 |
+| attn_linear_state | 13.515 | 30 | 3.673 | 0.1224 | 0 | 47,185,920 | 3.49 |
+
+`decode_profile_sync dispatches_per_token=373.0 sync_ms_per_token=49.321 sync_ms_per_dispatch=0.1322 serial_calls_per_token=30.0`.
+
+Shared expert was the most sync-dominated item (80% of its time in barrier wait, mostly 120 wake/dispatch events). QKV, HC mix, sampling and attn_linear_state were 27-35% sync, with substantial math/bandwidth left. All experiment flags were tested behind env switches with alternating long-turn A/B and cooling to battery <=31 C, then removed as losers: `Q4_DECODE_SHARED_INLINE=1` (single-turn samples A 217.11, 209.02, 217.90 vs B 241.03, 212.97; no reliable win), `Q4_DECODE_DYN=1` (A 224.61 vs B 269.70, 270.78; slower), `Q4_DECODE_SPIN_ITERS=2000000` (A median 217.90 vs B 244.55/297.46; slower), `Q4_DECODE_PIN_UNIQUE=1` (profile sync dropped 49.321 to 33.402 ms/token but total rose 221.831 to 229.061 ms/token). No decode-speed default changed; the 150 ms/token target was not reached.
+
+### Gates and install (turn 2)
+
+- Final binary `qwen4_stack_next_16k`, installed as `/data/local/tmp/qwen4_stack_16k_cache`, SHA256 `655f0df08a421a1cd6aac4c7fbcd59cbf6acaeff94f90adcaf3ae1dba95f00b9`.
+- 4-step greedy trace SHA256 `815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad`, exact.
+- PPL `count=31 sum_nll=148.5033031716549`, exact.
+- `bench/prefix_crash_regression.sh` on production `:8090`: `PASS prefix regression: 4 then 6, healthz ok` before the long turn and again after it.
+- Rollback copies: `/data/local/tmp/qwen4_stack_16k_cache_rollback_655f0df0` (new binary, same SHA) and `_rollback_b8f6992d` (previous production, `b8f6992d...`).
+- Production long 719-token turn after install: total 45,234.8 ms, prefill 33,745.2 ms, first token 34,116.5 ms, 53 tokens, decode 213.81 ms/token over 52 steps; `q4_phase: phase=prefill threads=8 mask=0xff`, `q4_phase: phase=decode threads=5 mask=0xf8`; `/healthz=ok` after the turn. Previous production long turn was 208.3 ms/token (difference is within thermal noise; no speed change claimed).
