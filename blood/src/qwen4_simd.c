@@ -153,7 +153,7 @@ static int q4_thread_count(void) {
     const char *e = getenv("Q4_THREADS");
     if (!e || !*e) {
 #if defined(__aarch64__)
-        return 4;
+        return 5;
 #else
         return 1;
 #endif
@@ -172,14 +172,16 @@ static void q4_apply_pin_mask(void) {
     if (done) return;
     done = 1;
     const char *e = getenv("Q4_PIN_CPUS");
-    if (!e || !*e) return;
+    if (e && strcmp(e, "off") == 0) return;
+    /* Default: pin the row pool to CPUs 3-7 (4 medium + prime, no little). */
+    if (!e || !*e) e = "F8";
     char *end = NULL;
     unsigned long mask = strtoul(e, &end, 16);
     if (end == e || mask == 0) return;
     cpu_set_t set;
     CPU_ZERO(&set);
     int n = 0;
-    for (int c = 0; c < CPU_SETSIZE; ++c) {
+    for (int c = 0; c < CPU_SETSIZE && c < 64; ++c) {
         if (mask & (1UL << c)) { CPU_SET(c, &set); n++; }
     }
     if (n == 0) return;

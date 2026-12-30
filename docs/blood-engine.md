@@ -2496,3 +2496,59 @@ Raw rows are in `/data/local/tmp/qwen4chat/ab_f1.tsv` and `ab_f1_run.log`; d1 in
 - Final default short turn `What is 2 + 2?` reply `4`; quad kernel with `Q4_PREFILL_QKV_QUAD=1` also passed trace/PPL (`sum_nll=148.5033031716549`).
 - Final binary: `qwen4_stack_final_16k`, SHA256 `854b4f5ae5106659992376ba494c7cbba7ec150bae9775427b07c51a4c061ee7`, installed as `/data/local/tmp/qwen4_stack_16k_cache`; previous fixed binary kept as `/data/local/tmp/qwen4_stack_16k_cache_rollback_45aeb0c8` (SHA256 `45aeb0c835cc2cdadc995531831d27e865f2505a95fee379658ab384587d10ca`); older rollback `/data/local/tmp/qwen4_stack_16k_cache_rollback_274a6d4` (SHA256 `06a368dd...`) stays. Production restarted with `Q4_ACCEL=off`, all NPU hooks `0`, `Q4_KV=q8_0`, `Q4_THREADS=4`, `Q4_PREFILL_BATCH=1024`, `LLAMA_CTX=16384`; `/healthz=ok`, short turn reply `4`.
 
+## Thread count, affinity, topology, and default affinity change (2026-12-30)
+
+### Real topology and clocks on rtwo
+
+`/sys/devices/system/cpu` and cpufreq policies on the phone:
+
+| CPUs | Cluster | Max clock | Policy |
+|---|---|---:|---|
+| 0-2 | 3x Cortex-A510 little | 2,016 MHz | policy0 |
+| 3-6 | 4x Cortex-A715/A710 medium (big) | 2,803.2 MHz | policy3 |
+| 7 | 1x Cortex-X3 prime | 3,187.2 MHz | policy7 |
+
+All 8 CPUs online, governor `walt`. Adreno 740 GPU present.
+
+### Job 1 harness results
+
+All rows use `bench/prefill_ab.sh`, 3 interleaved pairs, cooled to battery <=31.0 C before every run, medians. QKV GMAC/s is 542.8268 GMAC / median QKV ms. Each row is its own A/B run against default T4 in the same session.
+
+| Config | QKV median ms | QKV GMAC/s | Prefill median ms | Total turn median ms | Tag |
+|---|---:|---:|---:|---:|---|
+| T4 default (unpinned) | 7,705.3 | 70.45 | 37,554.7 | 50,120.7 | j1b |
+| Q4_THREADS=6 | 6,498.4 | 83.53 | 34,134.9 | 52,901.5 | j1a |
+| Q4_THREADS=8 | 6,061.8 | 89.55 | 33,280.0 | 50,470.2 | j1b |
+| Pin big cluster only: T4, mask 0x78 (CPUs 3-6) | 7,976.4 | 68.05 | 39,022.4 | 51,550.8 | j1c |
+| Asymmetric: T5, mask 0xF8 (CPUs 3-7, dynamic 2-row stealing lets prime take more rows) | 6,695.0 | 81.08 | 34,025.7 | 46,137.7 | j1d |
+
+T4 baselines in the other tags: j1a prefill 37,669.0 / total 49,713.4; j1c prefill 37,814.8 / total 50,334.7; j1d prefill 37,829.8 / total 51,042.1.
+
+The 4-thread limit is not real: more threads cut the QKV GEMM and prefill total by 10-21%. Pinning to only the 4 medium cores (0x78) is slower, so the little cores and/or prime help. Q4_THREADS=8 has the fastest prefill (33,280 ms, 89.55 GMAC/s) but its decode is slower, so the whole-turn median is 50,470 ms (0.35 s worse than T4). Q4_THREADS=6 has slower decode too (52,900 ms total). The asymmetric 5-thread fast-core pin (CPUs 3-7, dynamic row stealing) has 34,026 ms prefill (81.08 GMAC/s) and the fastest whole turn at 46,138 ms (4.9 s faster than T4). It was picked as the new default: Q4_THREADS default 5 and default pin mask 0xF8 on arm64 (`Q4_PIN_CPUS=off` disables). Fixed the pin mask loop to stop at CPU 63 so it sets 5 CPUs, not 80 bogus high bits; log now shows `q4_pin: cpus mask=0xf8 n=5`.
+
+### Job 2: GPU prototype not needed
+
+Job 2 was conditional on job 1 staying below about 75 GMAC/s for QKV. Job 1 reached 81.08 GMAC/s (asymmetric default) and 89.55 GMAC/s (T8), so the CPU path already passed 75 GMAC/s. No GPU QKV path was built or shipped; all math stays bit-exact on CPU.
+
+### Final harness comparison (f2, defaults)
+
+A = previous production `qwen4_stack_16k_cache` (commit c09b3af, T4 unpinned), B = new `qwen4_stack_t5pin_16k` defaults (T5, pin 0xF8). 3 pairs, cool before every run, battery 31 C at every start.
+
+| Metric (719-token turn) | Before (ms) | After (ms) | Delta |
+|---|---:|---:|---:|
+| prefill total | 37,864.2 | 33,781.7 | -4,082.5 (-10.8%) |
+| recurrent attention | 12,297 | 10,642 | -1,655 (-13.5%) |
+| QKV Q4_K | 7,679.4 (70.69 GMAC/s) | 6,636.0 (81.80 GMAC/s) | -1,043.4 (-13.6%) |
+| routed experts | 14,579.9 | 13,323.0 | -1,256.9 (-8.6%) |
+| first token | 38,231.1 | 34,143.3 | -4,087.9 |
+| total turn | 51,198.0 | 45,366.7 | -5,831.3 (-11.4%) |
+
+IQ1_S gate median: before 5,138.5 ms (56.34 GMAC/s), after 4,548.1 ms (63.65 GMAC/s). Raw rows: `/data/local/tmp/qwen4chat/ab_f2.tsv`, `ab_j1a.tsv`, `ab_j1b.tsv`, `ab_j1c.tsv`, `ab_j1d.tsv`.
+
+### Gates and install
+
+- Final default binary trace SHA256 `815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad`, exact.
+- Final default PPL `count=31 sum_nll=148.5033031716549`, exact.
+- Production short turn `What is 2 + 2?` reply `4`, `/healthz=ok`.
+- Final binary `qwen4_stack_t5pin_16k`, SHA256 `6bf95d08a043400e02fd1ec7910004b3a236377d529a744b1682646fd2618c74`, installed as `/data/local/tmp/qwen4_stack_16k_cache`. Previous production kept as `/data/local/tmp/qwen4_stack_16k_cache_rollback_c09b3af` (SHA256 `854b4f5ae5106659992376ba494c7cbba7ec150bae9775427b07c51a4c061ee7`); older rollbacks `_rollback_45aeb0c8` (SHA256 `45aeb0c8...`) and `_rollback_274a6d4` (SHA256 `06a368dd...`) stay. Production restarted with `Q4_ACCEL=off`, all NPU hooks `0`, `Q4_KV=q8_0`, `Q4_THREADS=5`, `Q4_PIN_CPUS=F8`, `Q4_PREFILL_BATCH=1024`, `LLAMA_CTX=16384`.
+
