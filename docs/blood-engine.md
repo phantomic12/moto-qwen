@@ -2946,3 +2946,71 @@ Chunk sections tell the same story: attention total (QKV + scores/softmax + outp
 No change won, so production was not replaced. `/data/local/tmp/qwen4_stack_16k_cache` remains sha256 `655f0df08a421a1cd6aac4c7fbcd59cbf6acaeff94f90adcaf3ae1dba95f00b9`; server restarted on `:8090` (`/healthz=ok`); `bench/prefix_crash_regression.sh` passed (`PASS prefix regression: 4 then 6, healthz ok`). Long 719 turn is **not under 36 s** (production paired base ~44.8-45.0 s total; ~33.0 s prefill + ~11 s decode).
 
 Next wall: at 719 tokens it is routed-expert IQ1S gate/up instruction throughput (57-65 GMAC/s, 4-row tiles already best; larger tiles spill). As context grows, full-attention score/softmax takes over: 43.4% -> 48.9% of prefill from 2k to 8k and decode climbs from ~287 to ~542 ms/token, so long agent turns need attention score/softmax work reduced before expert kernels can move the 16k number.
+
+
+## Turn 8: IQ1S gate/up instruction audit and exact pair-sum hoist (shipped)
+
+### Part A: instruction-level audit of prefill routed-expert IQ1S gate/up
+
+Audited `q4_moe_fast_gu_iq1s_4_dec` (default IQ1S gate/up path, `Q4_PREFILL_MOE_IQ1S_DEC` default on) from `base_sym_16k` (same source as production `655f0df0...`; symbol at `0xd8938`, size `0x1074`).
+
+- Loop shape: outer loop is per weight block `bi` (8 blocks of 256 columns). Inside is a 4-token tile `t0`; inside is group `g = 0..7` fully unrolled. Gate and up rows are paired in the same loop. Expert token rows are batched 4 at a time per block (`t0, t0+1, t0+2, t0+3` share each decoded weight load).
+- Weight predecode runs once per row pair before the token loop into stack arrays `wg/wu/cwg/cwu`. The decoded block is reloaded from the stack for each 4-token tile.
+- Static hot-loop counts (4 tokens x 1 block x gate+up 8 groups): **523 instructions** (`base_sym_16k`; 522 in the rebuilt test binary, branch boundary), **128 `sdot`**. Categories: 128 `sdot`, 192 loads (`ldr` 60, `ldp` 50, `ldrsh` 64, `ldur` 2, `str` 4, `stp` 4), `add` 67, `madd/mul` 64, float 53, vector misc 16, control 1.
+- Per weights: **65.4 instructions per 32-weight gate+up group per 4 tokens**; **8.17 instructions per single 32-weight row group per token**; **16.34 per gate+up 64-weight group per token**; **130.8 per token per block**; **1,046 per token for a full 2048-column gate+up row pair**. Predecode loop: 74 instructions per group. Single-token remainder: 93 instructions per block per token.
+- Simpleperf on the phone with real 719 prefill configuration (8 threads, mask `0xFF`, fresh 719 prompt, battery 30 C `Full`): prefill **32,296 ms**; IQ1S gate **4,219.4 ms**, 289.5 GMAC, **68.61 GMAC/s**; routed MoE section 12,206.5 ms. `q4_moe_fast_gu_iq1s_4_dec` `cycles:u` = **32,080,175,940** (61,218 samples, 6.65% of 482,340,272,019 total run cycles; 0 samples lost).
+- Derived: 18.094e9 sdot operations -> **1.773 cycles/sdot**; **3.55 cycles per 32-weight row group per token** (2 sdot); **7.09 cycles per gate+up 64-weight group per token** (4 sdot); **454 cycles per token per gate+up 2048-column row pair**. Static 4.09 instructions/sdot gives about **2.31 IPC**; 192 loads/128 sdot = **1.5 loads/sdot**.
+- Verdict: **not at the issue limit**. At ~2.3 IPC with 24% of loop instructions in q8 correction (`ldrsh` + `add` + `madd`), stack reloads and address work, the kernel has clear room. Part C was skipped because Part A did not show an issue limit.
+
+### Part B: two exactness-gated attempts
+
+**Attempt 1 - 8-token tile (`q4_moe_fast_gu_iq1s_8_dec`, rejected and removed).** Predecoded 8-token main tile with 4-token tail and 1-token remainder; same per-token and per-block accumulation order. Gated by `Q4_PREFILL_MOE_IQ1S_TILE8=1`. Exactness gates passed on the test binary: trace `815fa45f...`, PPL `148.5033031716549`. Hot loop: 1,330 instructions for 256 `sdot` = 5.20 instructions/sdot, with 149 `str` + 246 `ldr` spills (baseline 4.09). Three interleaved pairs, fresh KV, base = same test binary without flag, candidate = flag on; all starts 31 C (`Full`, later pair starts 31 C except pair 1 base 28 C; battery status `Full`). Medians:
+
+| Metric | Base median ms | 8-token median ms | Delta |
+|---|---:|---:|---:|
+| Prefill | 33,822.8 | 34,053.6 | +230.8 (+0.68%) |
+| Routed MoE section | 13,164.2 | 13,306.2 | +142.1 (+1.08%) |
+| IQ1S gate | 4,868.9 | 4,979.6 | +110.7 (+2.27%) |
+| Long-turn total | 45,426.2 | 45,550.5 | +124.3 (+0.27%) |
+
+Lost on prefill, routed MoE and IQ1S gate because of spills. Removed the kernel, flag and dispatcher branch from source.
+
+**Attempt 2 - hoist exact q8 pair sums per token (winner, shipped).** For each token and each IQ1S 32-weight group, the correction term uses `bs[bi*16 + 2*g] + bs[bi*16 + 2*g + 1]`. This integer pair sum is independent of the output row and was recomputed inside every one of the 512 gate/up row pairs. Precomputed it once per layer after route quantization into `int16_t bsumall[B*64]` (range is at most 32 x 127 = 4,064, so int16 is exact), passed pointer array `Q4MoeGateCtx.bmp`, and added `q4_moe_fast_gu_iq1s_4_dec_bsum`. The new kernel keeps the same per-token and per-block integer/float order and reads one `int16` instead of two `int16` plus one add. Flag `Q4_PREFILL_MOE_IQ1S_BSUM=1` for the A/B; then made default on (`=0` disables).
+
+Exactness gates on the candidate test binary with flag on: trace SHA256 `815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad`, PPL `count=31 sum_nll=148.5033031716549`. Static hot loop dropped from 522 to **456 instructions** (-66, -12.6%): `ldrsh` 64 -> 32, `add` 67 -> 35, `ldr` 60 -> 67, `ldp` 50 -> 43, `sdot` 128 unchanged. Per token per gate+up 64-weight group: 16.31 -> **14.25 instructions**; per full row pair per token: ~1,044 -> **912 instructions**.
+
+Three interleaved pairs on the 719-token turn, fresh KV, 8/0xFF, base = same test binary without flag, candidate = `Q4_PREFILL_MOE_IQ1S_BSUM=1`; all six runs started at 31 C `Charging`:
+
+| Metric | Base median ms | Pair-sum median ms | Delta |
+|---|---:|---:|---:|
+| Prefill | 33,350.3 | 33,049.1 | **-301.2 (-0.90%)** |
+| Routed MoE section | 12,917.3 | 12,661.0 | **-256.3 (-1.98%)** |
+| Routed gate/up (`gu_ms`) | 8,699.8 | 8,459.2 | -240.6 (-2.77%) |
+| IQ1S gate | 4,664.2 | 4,400.6 | **-263.6 (-5.65%)** |
+| IQ1S gate throughput GMAC/s | 62.07 | 65.79 | +3.72 (+6.0%) |
+| Long-turn total | 45,294.8 | 44,717.6 | **-577.2 (-1.27%)** |
+
+Won every pair on IQ1S gate and median prefill/routed MoE/total. Routed MoE **12,917.3 -> 12,661.0 ms**. This change shipped.
+
+### Shipped production state and 719-token table
+
+Default-on source change included in `blood/src/qwen4_simd.c` (`Q4MoeGateCtx.bmp`, `bsumall` build in `q4_prefill_moe_layer`, `q4_moe_fast_gu_iq1s_4_dec_bsum`, `Q4_PREFILL_MOE_IQ1S_BSUM` default on). Built non-symbol 16k cache binary on the build host and installed to `/data/local/tmp/qwen4_stack_16k_cache`:
+
+- New production SHA256: **`900b12536735b4a4c55bb128f92c674fce751e13cc88184a91f470dc062e364a`**
+- Previous production saved as `/data/local/tmp/qwen4_stack_16k_cache_rollback_655f0df0`, SHA256 `655f0df08a421a1cd6aac4c7fbcd59cbf6acaeff94f90adcaf3ae1dba95f00b9`.
+- Gates on installed new binary (default env, no flag): trace SHA256 `815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad` exact (rc 0); PPL `count=31 sum_nll=148.5033031716549` exact (rc 0). Prefix regression: `PASS prefix regression: 4 then 6, healthz ok` (rc 0). Server on `:8090` healthy (`healthz=ok`).
+
+Updated 719-token prefill table (paired medians from the winning A/B; old base is production `655f0df0...` code, same binary with flag off; new is default-on pair-sum kernel):
+
+| 719-token prefill section | Old base median ms | New pair-sum median ms | Delta ms | What changed |
+|---|---:|---:|---:|---|
+| Prefill total | 33,350.3 | 33,049.1 | -301.2 | IQ1S pair-sum hoist |
+| Routed expert MoE section | 12,917.3 | 12,661.0 | -256.3 | IQ1S gate/up correction loads |
+| Routed gate/up | 8,699.8 | 8,459.2 | -240.6 | IQ1S gate/up correction loads |
+| IQ1S gate only | 4,664.2 | 4,400.6 | -263.6 | 456 vs 522 instr hot loop |
+| QKV projection | 8,116.1 | 8,152.8 | +36.7 | unchanged (run noise) |
+| Norm / HC section (`norm_ms`) | 5,158.4 | 4,998.4 | -160.0 | unchanged (run noise) |
+| Dense shared FFN | 1,586.5 | 1,590.6 | +4.1 | unchanged |
+| Long-turn total (53 tokens) | 45,294.8 | **44,717.6** | **-577.2** | gate + total win |
+
+Best paired long-turn total measured this turn: **44,717.640 ms** (prefill 33,049.056 ms, first token 33,379.676 ms, 53 tokens, 11.338 s decode). The under-36 s target is **closer by 0.58 s but not reached**; about 8.7 s of total time remains above 36 s. Production SHA256 is now `900b12536735b4a4c55bb128f92c674fce751e13cc88184a91f470dc062e364a`, with both exactness gates and the prefix regression passing.
