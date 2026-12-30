@@ -2190,3 +2190,64 @@ The fix cuts routed-expert decode by about 21% and total decode by about 4.6%; p
 
 Remaining gaps: `q4_dot_iq1m_q8_row_sum` is still slower than the old decoded-row reference; IQ1_S row time is mostly 64 KB grid-table cache pressure; and the arm64 vs x86 PPL difference (`148.5033031716549` vs `148.21992870088565`) is not explained by this fix. x86 dense tuning was left untouched.
 
+## Arm64 4T decode profile and dotprod single-row kernels (2026-12-30)
+
+### Install and safety
+
+- New arm64 binary installed beside the rollback as `/data/local/tmp/qwen4_stack_16k_cache_arm64_neon`. The initial build from `faf9b32` was SHA256 `99d41fec820df90ce0844622091cd40c8279e5c3f9c3ee39af8a7a73d8e0e0b1`; after this pass the path holds the fixed binary SHA256 `9e39f53ae195afc59d6966e06424cf94f2e232121f68715621f7027eae5e7c9b` (1,174,464 bytes).
+- Rollback/current stack `/data/local/tmp/qwen4_stack_16k_cache` is untouched at SHA256 `4e1780698620a310f84429a9872f7935b34b9f2dd368557b9ce6ad38c6683bd0`.
+- `:8090` was not repointed. Production PIDs `17877` (`qwen4-chat-server`) and `17884` (`qwen4_stack_16k_cache ... SERVE`) were still running after the runs.
+- Profiling was made permanent: slots 14-18 (`hc_mix`, `shared_expert`, `ple_mv`, `recr_beta_alpha`, `full_attn_kv`) replace the old aggregate `other_dense` slot 9; `dense_layers_ms` in the SUMMARY includes slots 14-18. No compute order changed.
+
+### Pre-fix warm 4T decode profile (short prompt, 31 prompt tokens, 7 emitted)
+
+The split profile total was 220.6-221.9 ms/token in that session; the routed-expert time varied from 38.6 ms in the earlier clean run to 55.9-58.8 ms under thermal/cache variation. Non-expert items were stable. Shares below use the clean ~200 ms/token total; the remainder is the routed-expert variation.
+
+| Item | ms/token | Share |
+|---|---:|---:|
+| `dense_qkvz` (30 recr layers, Q4_K 12288x2048) | 37.7 | 18.8% |
+| `hc_mix` (80+1 HC mixes: Q8_0 260x8192 + Q4_K 8192x256 + quant/elementwise) | 30.1 | 15.0% |
+| `sampling_head` (lm_head Q4_K 248320x2048 + quant) | 25.8 | 12.9% |
+| `routed_experts` (IQ1_S/IQ1_M/IQ2_XXS/IQ2_XS) | 38.6-58.8 | 19.3% clean / 25-27% throttled |
+| `attn_linear_state` (Blood scalar conv/norm/state/gating loops) | 23.0 | 11.5% |
+| `dense_ssm_out` (30 recr layers, Q4_K 2048x4096) | 13.5 | 6.8% |
+| `dense_attn_q` (10 full-attn layers, Q5_K 8192x2048) | 10.7 | 5.4% |
+| `shared_expert` (Q5_K gate/up 512x2048, down 2048x512) | 8.8 | 4.4% |
+| `dense_attn_output` (10 full-attn layers, Q5_K 2048x4096) | 5.6 | 2.8% |
+| `ple_ffn_elem_emb` (embedding row dequant + PLE/FFN elementwise) | 3.9 | 1.9% |
+| `ple_mv` (BF16 8192x2048 + 2048x2048) | 2.0 | 1.0% |
+| `full_attn_kv` (k/v Q5_K) | 1.35 | 0.7% |
+| `norms_hc` (HC RMS norm only) | 0.54 | 0.3% |
+| `recr_beta_alpha` (Q8_0 64x2048) | 0.39 | 0.2% |
+| `attn_scores`/`softmax`/`value` | 0.38-0.87 | 0.2-0.4% |
+| `kv_read_q4` | 0.00 | 0.0% |
+
+Dequant and memory stalls: Q4_K/Q5_K/Q8_0 decode is a fused unpack+dot with no separate dequant pass; the only explicitly named dequant is embedding row dequant inside `ple_ffn_elem_emb` (3.9 ms). Weight bytes read per token are about 1.39 GB for dense, HC, shared expert and lm_head, plus 42 MB BF16 PLE. Before the fix dense projections plus lm_head ran at about 10-11 GB/s effective. After the fix the same bytes run at 20-26 GB/s (`dense_qkvz` 424.7 MB / 19.0 ms = 22.3 GB/s; lm_head 286.1 MB / 12.3 ms = 23.3 GB/s; `dense_ssm_out` 141.6 MB / 7.0 ms = 20.2 GB/s; `dense_attn_q` 115.3 MB / 4.5 ms = 25.9 GB/s; `dense_attn_output` 57.7 MB / 2.4 ms = 23.7 GB/s; `shared_expert` 86.5 MB / 4.0 ms = 21.6 GB/s), so the main Q4_K/Q5_K GEMMs are now at the phone's ~22 GB/s read floor; the remaining weight-read floor is about 50 ms/token for their ~1.03 GB. `hc_mix` is lower (279 MB / 24.6 ms = 11.3 GB/s) because its Q8_0 dot/quant + sigmoid/elementwise work is mixed in.
+
+### Bit-exact change
+
+Single-row NEON kernels in `blood/src/qwen4_simd.c` now use `vdotq_s32`:
+
+- `q4_dot_q4k_q8_row`: keeps the same eight int32 lanes (four contiguous values per lane), the same `sc0`/`sc1` accumulation order per sub-block, and the same scalar float `acc[8]` plus `am[4]` reduction. `lanes0/lanes1` are now built with two 16-byte `vdotq_s32` pairs per 32-byte nibble group instead of `vld4` + `vmull_s8`; the formerly unused `vld4` path is gone only on NEON.
+- `q4_dot_q5k_q8_row`: keeps the exact integer `sumi` and double `sumf` order; high-bit masks are applied with 16-byte `vceqq_u8` + `vdotq_s32` and added into the same integer accumulator.
+- `q4_dot_q8_0_q8_row` / `q4_dot32_i8`: same integer 32-value sum, computed with two `vdotq_s32` instead of `vmull_s8` + `vpadalq_s16`.
+- Prototypes, definitions and `q4_run_row` are marked `Q4_TARGET Q4_DOT4_TARGET`, so the NEON functions build with `+dotprod` without enabling it globally; AVX2 and scalar branches are unchanged.
+
+### Results and gates
+
+Warm isolated 4T short-prompt runs of the fixed binary: decode profile 142.885 / 147.672 / 150.440 ms/token (median 147.672), wall from `OK` line 144.1 / 148.9 / 151.6 ms/token, prefill 53.679 / 55.874 / 59.874 ms per new token.
+
+Back-to-back warm paired old/new 4T runs under thermal soak (3 pairs): profile total old 283.589 / 320.156 / 270.521 vs new 235.810 / 217.412 / 227.667 ms/token; medians **283.589 -> 227.667 ms/token (-55.9 ms, 1.25x)**. Pair medians for the changed items: `dense_qkvz` 38.3 -> 21.3 ms, `dense_ssm_out` 13.7 -> 7.8 ms, `dense_attn_q` 10.8 -> 5.1 ms, `dense_attn_output` 5.7 -> 2.7 ms, `sampling_head` 25.2 -> 12.8 ms. Routed experts were 93-117 ms/token in both old and new during the thermal-soaked pairs (vs 38-41 ms in the clean isolated runs), so that pair total is throttled; the dense/lm_head ratios are the direct fix effect.
+
+After the fix the clean warm 4T decode items are: routed experts 38.3-41.0 ms (26.8-27.3%), `hc_mix` 24.6-25.8 ms (17.2%), `attn_linear_state` 22.8-23.3 ms (15.5-16.0%), `dense_qkvz` 19.0-20.1 ms (13.3%), `sampling_head` 12.3-13.8 ms (8.6-9.2%), `dense_ssm_out` 7.0-7.3 ms (4.8%), `dense_attn_q` 4.5-4.7 ms (3.1%), `shared_expert` 4.0-4.1 ms (2.8-2.9%), `ple_ffn_elem_emb` 3.9 ms (2.6%), `dense_attn_output` 2.4-2.6 ms (1.7%), `ple_mv` 2.0 ms (1.4%), `full_attn_kv` 0.6 ms (0.4%), norms/HC/beta-alpha/attention-scores each <=0.54 ms.
+
+- Short answer unchanged: `2 + 2 = 4` (both old and new).
+- 31-token PPL gate on the fixed binary (`Q4_PREFILL_BATCH=1024`, 1T): `ppl_result: count=31 sum_nll=148.5033031716549 nll_per_token=4.7904291345695125 ppl=120.35300521799144`.
+- Decode bit-exactness: a 4-step greedy `GEN` trace (top-5 ids and values at every decode step) is byte-identical between pre-fix and fixed binaries, SHA256 `815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad`; a 24-token reply is identical; first-token logits dump is identical (`efb29e3496cbf45fdac6df6844e704c4638fd00ac9c5e626e6c5dedf505cc629`).
+
+### Gap to llama's arm64 decode
+
+Same phone, same model (`Qwen4-35B-A3B-UD-IQ1_S`), documented in `docs/qwen4-35b-phone.md` section 11.6: llama.cpp arm64 `llama-cli-pager` with a 2.5 GB expert cache, 4 compute threads and 8 I/O workers measured median **6.00-6.10 token/s (164-167 ms/token)** on 16/64-token runs (pinned 16-token median 6.00; LRU 64-token median 6.10), and its `LLAMA_EXPERT_PAGER_NOREAD=1` CPU ceiling was **10.70 token/s (93.5 ms/token)**. The fixed Blood binary's isolated warm 4T decode is about **6.72 token/s (148.9 ms/token)**, i.e. about 10-12% faster than that documented llama pager run, so no gap to the llama pager number remains on this warm short-prompt comparison. Against llama's NOREAD compute ceiling, Blood is still 148.9 / 93.5 = **1.59x slower, about 55.4 ms/token left**. The comparison is not identical in setup: llama pager uses a 2.5 GB anonymous expert cache and 8 reader threads, while Blood relies on warm OS page cache with 4 threads and no pager; llama was not rerun in this pass to avoid loading ~4 GB next to the serving production stack. The next Blood targets are routed experts (38-41 ms), `attn_linear_state` (23 ms) and `hc_mix` (25 ms).
+
+Phone logs: `/tmp/split_1.log`, `/tmp/split_2.log`, `/tmp/vdot_1.log`, `/tmp/vdot2_1.log`..`3.log`, `/tmp/pair_old_*.log`, `/tmp/pair_new_*.log`, `/tmp/count_*.log`, `/tmp/gen_*.log`, `/tmp/trace_*.txt`, `/tmp/out_vdot2`; host build `/tmp/qwen4_stack_vdot2`.
+

@@ -429,9 +429,9 @@ typedef struct {
 
 Q4_TARGET static float q4_dot_f32_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const float *x);
 Q4_TARGET static float q4_dot_bf16_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const uint16_t *x);
-Q4_TARGET static float q4_dot_q8_0_q8_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const int8_t *q8, const float *qd);
-Q4_TARGET static float q4_dot_q4k_q8_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const int8_t *q8, const float *qd, const int16_t *bsum16);
-Q4_TARGET static float q4_dot_q5k_q8_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const int8_t *q8, const float *qd, const int16_t *bsum16);
+Q4_TARGET Q4_DOT4_TARGET static float q4_dot_q8_0_q8_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const int8_t *q8, const float *qd);
+Q4_TARGET Q4_DOT4_TARGET static float q4_dot_q4k_q8_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const int8_t *q8, const float *qd, const int16_t *bsum16);
+Q4_TARGET Q4_DOT4_TARGET static float q4_dot_q5k_q8_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const int8_t *q8, const float *qd, const int16_t *bsum16);
 Q4_DOT4_TARGET static float q4_dot_iq1s_q8_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const int8_t *q8, const float *qd, const int16_t *bsum16);
 Q4_TARGET static float q4_dot_iq1m_q8_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const int8_t *q8, const float *qd, const int16_t *bsum16);
 Q4_DOT4_TARGET static float q4_dot_iq1m_q8_row_sum(const uint8_t *w, uint64_t row_off, uint64_t cols, const int8_t *q8, const float *qd, const int16_t *q8sum);
@@ -439,7 +439,7 @@ static void q4_iq1m_sum8_fill(const int8_t *q8, uint64_t cols, int16_t *out);
 Q4_DOT4_TARGET static float q4_dot_iq2xxs_q8_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const int8_t *q8, const float *qd, const int16_t *bsum16);
 Q4_DOT4_TARGET static float q4_dot_iq2xs_q8_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const int8_t *q8, const float *qd, const int16_t *bsum16);
 
-Q4_TARGET static void q4_run_row(void *vc, uint64_t r) {
+Q4_TARGET Q4_DOT4_TARGET static void q4_run_row(void *vc, uint64_t r) {
     Q4Ctx *c = (Q4Ctx *)vc;
     if (r == 0u) __atomic_fetch_add(&g_q4_matvec_bytes, c->rows * c->rb, __ATOMIC_RELAXED);
     uint64_t off = c->abs_off + r * c->rb;
@@ -1571,7 +1571,7 @@ Q4_TARGET void q4_matvec_bf16(const uint8_t *w, size_t wlen, uint64_t abs_off, u
     q4_parallel_rows(q4_run_row, &c, rows);
 }
 
-Q4_TARGET static inline int32_t q4_dot32_i8(const uint8_t *wq, const int8_t *aq) {
+Q4_TARGET Q4_DOT4_TARGET static inline int32_t q4_dot32_i8(const uint8_t *wq, const int8_t *aq) {
 #if defined(Q4_USE_AVX2)
     __m128i wl = _mm_loadu_si128((const __m128i *)wq);
     __m128i wh = _mm_loadu_si128((const __m128i *)(wq + 16u));
@@ -1593,16 +1593,8 @@ Q4_TARGET static inline int32_t q4_dot32_i8(const uint8_t *wq, const int8_t *aq)
     int8x16_t wh = vld1q_s8((const int8_t *)(wq + 16u));
     int8x16_t al = vld1q_s8(aq);
     int8x16_t ah = vld1q_s8(aq + 16u);
-    // Widen each int16 product pair into int32 before adding, so extreme
-    // int8 pairs (-128 * -128) cannot overflow int16.
-    int16x8_t m0 = vmull_s8(vget_low_s8(wl), vget_low_s8(al));
-    int16x8_t m1 = vmull_s8(vget_high_s8(wl), vget_high_s8(al));
-    int16x8_t m2 = vmull_s8(vget_low_s8(wh), vget_low_s8(ah));
-    int16x8_t m3 = vmull_s8(vget_high_s8(wh), vget_high_s8(ah));
-    int32x4_t s = vpadalq_s16(vdupq_n_s32(0), m0);
-    s = vpadalq_s16(s, m1);
-    s = vpadalq_s16(s, m2);
-    s = vpadalq_s16(s, m3);
+    int32x4_t s = vdotq_s32(vdupq_n_s32(0), wl, al);
+    s = vdotq_s32(s, wh, ah);
     return vaddvq_s32(s);
 #else
     int32_t s = 0;
@@ -1611,7 +1603,7 @@ Q4_TARGET static inline int32_t q4_dot32_i8(const uint8_t *wq, const int8_t *aq)
 #endif
 }
 
-Q4_TARGET static float q4_dot_q8_0_q8_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const int8_t *q8, const float *qd) {
+Q4_TARGET Q4_DOT4_TARGET static float q4_dot_q8_0_q8_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const int8_t *q8, const float *qd) {
     uint64_t blocks = cols / 32u;
     double sumf = 0.0;
     for (uint64_t bi = 0; bi < blocks; ++bi) {
@@ -1636,7 +1628,7 @@ Q4_TARGET void q4_matvec_q8_0_q8(const uint8_t *w, size_t wlen, uint64_t abs_off
 // ---------------------------------------------------------------------------
 // Q4_K x q8_K
 // ---------------------------------------------------------------------------
-Q4_TARGET static float q4_dot_q4k_q8_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const int8_t *q8,
+Q4_TARGET Q4_DOT4_TARGET static float q4_dot_q4k_q8_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const int8_t *q8,
                                const float *qd, const int16_t *bsum16) {
     uint64_t blocks = cols / 256u;
     float acc[8] = {0};
@@ -1684,21 +1676,22 @@ Q4_TARGET static float q4_dot_q4k_q8_row(const uint8_t *w, uint64_t row_off, uin
             _mm256_storeu_si256((__m256i *)shi, _mm256_madd_epi16(p1, ones));
             for (uint32_t k = 0; k < 8u; ++k) lanes[k] += sc0 * slo[k] + sc1 * shi[k];
 #elif defined(Q4_USE_NEON)
-            uint8x8x4_t q = vld4_u8(qs);
-            int8x8x4_t va0 = vld4_s8(a0);
-            int8x8x4_t va1 = vld4_s8(a1);
-            const uint8x8_t m0f = vdup_n_u8(0x0f);
-            int16x8_t slo = vdupq_n_s16(0), shi = vdupq_n_s16(0);
-            for (int m = 0; m < 4; ++m) {
-                int8x8_t lo = vreinterpret_s8_u8(vand_u8(q.val[m], m0f));
-                int8x8_t hi = vreinterpret_s8_u8(vshr_n_u8(q.val[m], 4));
-                slo = vaddq_s16(slo, vmull_s8(lo, va0.val[m]));
-                shi = vaddq_s16(shi, vmull_s8(hi, va1.val[m]));
-            }
-            lanes0 = vmlaq_n_s32(lanes0, vmovl_s16(vget_low_s16(slo)), sc0);
-            lanes0 = vmlaq_n_s32(lanes0, vmovl_s16(vget_low_s16(shi)), sc1);
-            lanes1 = vmlaq_n_s32(lanes1, vmovl_s16(vget_high_s16(slo)), sc0);
-            lanes1 = vmlaq_n_s32(lanes1, vmovl_s16(vget_high_s16(shi)), sc1);
+            const uint8x16_t m0f = vdupq_n_u8(0x0f);
+            uint8x16_t q0u = vld1q_u8(qs);
+            uint8x16_t q1u = vld1q_u8(qs + 16u);
+            int8x16_t lo0 = vreinterpretq_s8_u8(vandq_u8(q0u, m0f));
+            int8x16_t lo1 = vreinterpretq_s8_u8(vandq_u8(q1u, m0f));
+            int8x16_t hi0 = vreinterpretq_s8_u8(vshrq_n_u8(q0u, 4));
+            int8x16_t hi1 = vreinterpretq_s8_u8(vshrq_n_u8(q1u, 4));
+            int8x16_t a00 = vld1q_s8(a0);
+            int8x16_t a01 = vld1q_s8(a0 + 16u);
+            int8x16_t a10 = vld1q_s8(a1);
+            int8x16_t a11 = vld1q_s8(a1 + 16u);
+            int32x4_t z = vdupq_n_s32(0);
+            lanes0 = vmlaq_n_s32(lanes0, vdotq_s32(z, lo0, a00), sc0);
+            lanes0 = vmlaq_n_s32(lanes0, vdotq_s32(z, hi0, a10), sc1);
+            lanes1 = vmlaq_n_s32(lanes1, vdotq_s32(z, lo1, a01), sc0);
+            lanes1 = vmlaq_n_s32(lanes1, vdotq_s32(z, hi1, a11), sc1);
 #else
             for (uint32_t k = 0; k < 8u; ++k) {
                 int32_t slo = 0, shi = 0;
@@ -1738,7 +1731,7 @@ Q4_TARGET void q4_matvec_q4k_q8(const uint8_t *w, size_t wlen, uint64_t abs_off,
 // ---------------------------------------------------------------------------
 // Q5_K x q8_K
 // ---------------------------------------------------------------------------
-Q4_TARGET static float q4_dot_q5k_q8_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const int8_t *q8,
+Q4_TARGET Q4_DOT4_TARGET static float q4_dot_q5k_q8_row(const uint8_t *w, uint64_t row_off, uint64_t cols, const int8_t *q8,
                                const float *qd, const int16_t *bsum16) {
     uint64_t blocks = cols / 256u;
     double sumf = 0.0;
@@ -1781,33 +1774,28 @@ Q4_TARGET static float q4_dot_q5k_q8_row(const uint8_t *w, uint64_t row_off, uin
             for (uint32_t k = 0; k < 8u; ++k) { tlo += slo[k]; thi += shi[k]; }
             sumi += sc0 * tlo + sc1 * thi;
 #elif defined(Q4_USE_NEON)
-            uint8_t hb0 = (uint8_t)(1u << (2u * j));
-            uint8_t hb1 = (uint8_t)(1u << (2u * j + 1u));
-            uint8x8x4_t q = vld4_u8(qs);
-            uint8x8x4_t hv = vld4_u8(qh);
-            int8x8x4_t va0 = vld4_s8(a0);
-            int8x8x4_t va1 = vld4_s8(a1);
-            const uint8x8_t m0f = vdup_n_u8(0x0f);
-            const uint8x8_t b16 = vdup_n_u8(16);
-            uint8x8_t hb0v = vdup_n_u8(hb0);
-            uint8x8_t hb1v = vdup_n_u8(hb1);
-            int16x8_t slo = vdupq_n_s16(0), shi = vdupq_n_s16(0);
-            for (int m = 0; m < 4; ++m) {
-                uint8x8_t lo = vand_u8(q.val[m], m0f);
-                uint8x8_t hi = vshr_n_u8(q.val[m], 4);
-                uint8x8_t has0 = vceq_u8(vand_u8(hv.val[m], hb0v), hb0v);
-                uint8x8_t has1 = vceq_u8(vand_u8(hv.val[m], hb1v), hb1v);
-                lo = vadd_u8(lo, vand_u8(has0, b16));
-                hi = vadd_u8(hi, vand_u8(has1, b16));
-                slo = vaddq_s16(slo, vmull_s8(vreinterpret_s8_u8(lo), va0.val[m]));
-                shi = vaddq_s16(shi, vmull_s8(vreinterpret_s8_u8(hi), va1.val[m]));
-            }
-            int32x4_t acc = vdupq_n_s32(0);
-            acc = vmlaq_n_s32(acc, vmovl_s16(vget_low_s16(slo)), sc0);
-            acc = vmlaq_n_s32(acc, vmovl_s16(vget_high_s16(slo)), sc0);
-            acc = vmlaq_n_s32(acc, vmovl_s16(vget_low_s16(shi)), sc1);
-            acc = vmlaq_n_s32(acc, vmovl_s16(vget_high_s16(shi)), sc1);
-            sumi += vaddvq_s32(acc);
+            uint8x16_t hb0v = vdupq_n_u8((uint8_t)(1u << (2u * j)));
+            uint8x16_t hb1v = vdupq_n_u8((uint8_t)(1u << (2u * j + 1u)));
+            const uint8x16_t m0f = vdupq_n_u8(0x0f);
+            const uint8x16_t b16 = vdupq_n_u8(16);
+            uint8x16_t q0u = vld1q_u8(qs);
+            uint8x16_t q1u = vld1q_u8(qs + 16u);
+            uint8x16_t h0u = vld1q_u8(qh);
+            uint8x16_t h1u = vld1q_u8(qh + 16u);
+            uint8x16_t lo0 = vaddq_u8(vandq_u8(q0u, m0f), vandq_u8(vceqq_u8(vandq_u8(h0u, hb0v), hb0v), b16));
+            uint8x16_t lo1 = vaddq_u8(vandq_u8(q1u, m0f), vandq_u8(vceqq_u8(vandq_u8(h1u, hb0v), hb0v), b16));
+            uint8x16_t hi0 = vaddq_u8(vshrq_n_u8(q0u, 4), vandq_u8(vceqq_u8(vandq_u8(h0u, hb1v), hb1v), b16));
+            uint8x16_t hi1 = vaddq_u8(vshrq_n_u8(q1u, 4), vandq_u8(vceqq_u8(vandq_u8(h1u, hb1v), hb1v), b16));
+            int8x16_t a00 = vld1q_s8(a0);
+            int8x16_t a01 = vld1q_s8(a0 + 16u);
+            int8x16_t a10 = vld1q_s8(a1);
+            int8x16_t a11 = vld1q_s8(a1 + 16u);
+            int32x4_t z = vdupq_n_s32(0);
+            int32_t tlo = vaddvq_s32(vdotq_s32(z, vreinterpretq_s8_u8(lo0), a00))
+                        + vaddvq_s32(vdotq_s32(z, vreinterpretq_s8_u8(lo1), a01));
+            int32_t thi = vaddvq_s32(vdotq_s32(z, vreinterpretq_s8_u8(hi0), a10))
+                        + vaddvq_s32(vdotq_s32(z, vreinterpretq_s8_u8(hi1), a11));
+            sumi += sc0 * tlo + sc1 * thi;
 #else
             int32_t slo = 0, shi = 0;
             uint8_t hb0 = (uint8_t)(1u << (2u * j));
@@ -2558,9 +2546,9 @@ void q4_prof_report(uint64_t tokens) {
     static const char *names[Q4_PROF_SLOTS] = {
         "dense_qkvz", "dense_ssm_out", "dense_attn_q", "dense_attn_output",
         "routed_experts", "attn_linear_state", "ple_ffn_elem_emb", "norms_hc",
-        "sampling_head", "other_dense",
+        "sampling_head", "",
         "attn_scores", "attn_softmax", "attn_value", "kv_read_q4",
-        "", "", "", "", "", ""
+        "hc_mix", "shared_expert", "ple_mv", "recr_beta_alpha", "full_attn_kv", ""
     };
     uint64_t tot = 0;
     for (int i = 0; i < Q4_PROF_SLOTS; ++i) tot += g_q4_prof_ns[i];
@@ -2574,7 +2562,8 @@ void q4_prof_report(uint64_t tokens) {
                 tot ? (double)g_q4_prof_ns[i] * 100.0 / (double)tot : 0.0);
     }
     uint64_t dense = g_q4_prof_ns[0] + g_q4_prof_ns[1] + g_q4_prof_ns[2]
-                   + g_q4_prof_ns[3] + g_q4_prof_ns[9];
+                   + g_q4_prof_ns[3] + g_q4_prof_ns[14] + g_q4_prof_ns[15]
+                   + g_q4_prof_ns[16] + g_q4_prof_ns[17] + g_q4_prof_ns[18];
     uint64_t attn = g_q4_prof_ns[5] + g_q4_prof_ns[10] + g_q4_prof_ns[11] + g_q4_prof_ns[12];
     fprintf(stderr, "decode_profile SUMMARY moe_experts_ms %.3f dense_layers_ms %.3f attn_all_ms %.3f attn_scores_ms %.3f attn_softmax_ms %.3f attn_value_ms %.3f attn_linear_state_ms %.3f kv_read_q4_ms %.3f\n",
             (double)g_q4_prof_ns[4] / 1000000.0 / tk,

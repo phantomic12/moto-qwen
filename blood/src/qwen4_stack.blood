@@ -297,7 +297,7 @@ fn hc_mix(m: bl.model.Model, all: [u8], il: u64, is_ffn: bool, is_head: bool, hc
         }
         mixed[i] = acc * 0.25f32
     }
-    Q4Simd.q4_prof_add(9u64, std.perf.now_ns() - t_hc)
+    Q4Simd.q4_prof_add(14u64, std.perf.now_ns() - t_hc)
     if do_dump {
         let mv: [f32] = mixed.view_of()
         dump_f32("$sdir/l${il}_${stag}_hc_mixed.bin", mv, 2048u64)
@@ -386,7 +386,7 @@ fn apply_ple(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, curtok: u6
     Q4Simd.q4_matvec_bf16(all, w_ple_val, 2048u64, 2048u64, emb_bf16, mut ple_value)
     let t_pm1: u64 = std.perf.now_ns()
     ple_mv_ns = t_pm1 - t_pm0
-    Q4Simd.q4_prof_add(9u64, ple_mv_ns)
+    Q4Simd.q4_prof_add(16u64, ple_mv_ns)
     let w_nk: u64 = tensor_mt(m, all, "blk.1.ple_norm_key.weight").0
     let w_nq: u64 = tensor_mt(m, all, "blk.1.ple_norm_query.weight").0
     let w_nc: u64 = tensor_mt(m, all, "blk.1.ple_norm_conv.weight").0
@@ -481,7 +481,7 @@ fn run_recr_attn(m: bl.model.Model, all: [u8], il: u64, slot: u64, x: Vec<f32>, 
     let t_rba: u64 = std.perf.now_ns()
     mv_q80(m, all, w_ba, 64u64, 2048u64, q80_3, qd3, mut ba)
     let t_rba_ns: u64 = std.perf.now_ns() - t_rba
-    Q4Simd.q4_prof_add(9u64, t_rba_ns)
+    Q4Simd.q4_prof_add(17u64, t_rba_ns)
     Q4Simd.q4_gpu_decode_sync()
     let t_r1: u64 = std.perf.now_ns()
     Q4Simd.q4_prof_add(0u64, (t_r1 - t_r0) - t_rba_ns)
@@ -686,7 +686,7 @@ fn run_full_attn(m: bl.model.Model, all: [u8], il: u64, pos: u64, x: Vec<f32>, m
     mv_q8k(m, all, "blk.$il.attn_k.weight", 512u64, 2048u64, q8k0, qd0, bs0, mut kraw)
     mv_q8k(m, all, "blk.$il.attn_v.weight", 512u64, 2048u64, q8k0, qd0, bs0, mut vraw)
     let t_fkv_ns: u64 = std.perf.now_ns() - t_fkv
-    Q4Simd.q4_prof_add(9u64, t_fkv_ns)
+    Q4Simd.q4_prof_add(18u64, t_fkv_ns)
     Q4Simd.q4_gpu_decode_sync()
     let t_f1: u64 = std.perf.now_ns()
     Q4Simd.q4_prof_add(2u64, (t_f1 - t_f0) - t_fkv_ns)
@@ -971,7 +971,7 @@ fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<
     mv_q8k(m, all, "blk.$il.ffn_down_shexp.weight", 2048u64, 512u64, q8_sh, qd_sh, bshs, mut ffn_shexp)
     let t_sh1: u64 = std.perf.now_ns()
     ffn_mv_ns = t_sh1 - t_sh0
-    Q4Simd.q4_prof_add(9u64, ffn_mv_ns)
+    Q4Simd.q4_prof_add(15u64, ffn_mv_ns)
     let w_sginp: u64 = tensor_mt(m, all, "blk.$il.ffn_gate_inp_shexp.weight").0
     let sgate: f32 = bl.qwen4kern.dot_row_f32(all, w_sginp, 2048u64, xv, 0u64)
     let ssig: f32 = bl.qwen4kern.sigmoid(sgate)
