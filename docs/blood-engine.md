@@ -3014,3 +3014,55 @@ Updated 719-token prefill table (paired medians from the winning A/B; old base i
 | Long-turn total (53 tokens) | 45,294.8 | **44,717.6** | **-577.2** | gate + total win |
 
 Best paired long-turn total measured this turn: **44,717.640 ms** (prefill 33,049.056 ms, first token 33,379.676 ms, 53 tokens, 11.338 s decode). The under-36 s target is **closer by 0.58 s but not reached**; about 8.7 s of total time remains above 36 s. Production SHA256 is now `900b12536735b4a4c55bb128f92c674fce751e13cc88184a91f470dc062e364a`, with both exactness gates and the prefix regression passing.
+
+## Turn 9: prefill QKV stall audit and exact scale-load hoist (shipped)
+
+### Part A: cycle-level stall breakdown of `q4_qkv_batch_q4k_fast_row`
+
+Simpleperf profile on a fresh 719-token agent turn, 8 prefill threads pinned `0xFF`, production binary with symbols (`run 32,818.27 ms`, QKV section `8,024.065 ms`, Q4_K QKV kernel `6,046.055 ms` at `89.78 GMAC/s`). Five hardware events fit in the five big-core PMU counters without multiplexing: `cpu-cycles:u`, `instructions:u`, `raw-stall:u`, `raw-stall-backend:u`, `raw-stall-backend-mem:u`; 1,007,992 samples, 0 lost.
+
+- Function totals: cycles **113,752,518,852**; instructions **314,511,465,452**; IPC **2.76**; 33.926B `sdot` -> **3.353 cycles/sdot**.
+- Stall totals: `raw-stall` **28,656,105,832** (25.2% of cycles, 0.845/sdot); backend **28,129,460,574** (24.7%, 0.829/sdot); backend-mem **10,797,157,416** (9.5%, 0.318/sdot); frontend about **0.527B** (0.46%, 0.016/sdot).
+- Sampled cycle attribution by region: k-loop **65.8%** (2.205 cycles/sdot), block finish **22.1%** (0.741), block setup **2.7%** (0.091), tile setup **3.3%** (0.110), row predecode **2.1%** (0.072), tail/spill **4.0%** (0.134). By instruction: loads 23.5%, multiply-add/FMA 20.7%, address/loop 17.2%, `sdot` 16.5%, `movi`/`mov` 10.8%, int arithmetic 3.8%, branch 3.6%, `dup` 2.2%, stores 1.3%.
+- Of 3.35 cycles/sdot: about **0.36** is `movi` (10.8%), **0.06** is finish loads (1.8%), about **0.58** is address/loop (17.2%), and finish total is 0.74; the rest is real multiply-add/sdot/load work. Top stall PCs are end-of-iteration consumers: `mla` at `c6224` (7.0% of backend stalls), `sdot` at `c61fc` (5.5%), `mla` at `c622c` (4.9%), `dup` at `c6204` (4.1%), then the per-group `ldp`/`ldrb` loads. The chain is `ldrb scale -> dup -> mla`, plus `sdot -> mla` waiting on loaded weights/activations; `raw-stall-backend-mem` also lands on those `mla`s.
+- Registers/dependencies: per token the 3-token tile has **2 persistent int32 vector accumulators** (`L0`/`L1` for low/high 16 lanes) and 2 temporary `sdot` outputs; 6 persistent + 6 temporary vector registers for three tokens, plus 9 float block accumulators across blocks (about 31 NEON registers live in the hot region). The two `sdot` per token per 32-weight group are **independent** (separate destinations and separate weight/activation halves). Each persistent accumulator receives one `mla` per k step: an 8-long chain per block, separated by the 31-instruction k iteration (~11 cycles at IPC 2.76), so it is shorter than the available work and not the primary stall. The hot loop is not issue-limited at 2.76 IPC but spends 25% of cycles stalled, mostly load-use/backend and finish/address work; a 4- or 6-token tile would raise already-high register pressure and the measured 4-token quad was not a clear win.
+- Plausible recovery: scale/address hoisting and finish cleanup can plausibly recover about **200-400 ms of the 6,068 ms** Q4_K QKV time; the 10.8% `movi` and 22.1% finish shares are not all removable without spills. Part C was not triggered because the loop is not purely latency-bound; the later measured win came from the k-loop load-use stall.
+
+### Part B: exactness-gated attempt (winner, shipped)
+
+**Attempt 1 - hoist the 8 scale bytes per block (`q4_qkv_batch_q4k_fast_row_sc8`, shipped).** The measured top stall chain starts at the per-k `ldrb` scale load (`c61e4`) feeding `dup` (`c6204`) and the six `mla`s (`c6224..c622c`). The row already predecodes eight scale bytes per block contiguously in `rsc`; the inner loop read them one byte per k iteration. The candidate reads all 8 bytes once per block into a `uint64_t` with `__builtin_memcpy`, then extracts each scale with a shift/mask inside k. It keeps the same rows, weights, activation order and int32/f32 operation order. Flag `Q4_PREFILL_QKV_SC8=1` during A/B; made default on (`=0` disables).
+
+Exactness gates on the candidate test binary with flag on: trace SHA256 `815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad`, PPL `count=31 sum_nll=148.5033031716549`; the built non-symbol production binary with default on passed the same gates. The sc8 k-loop body is 32 instructions per k step (was 31): one `lsr`/`and` extraction replaces the `ldrb`; memory load latency on the scale chain is removed.
+
+Three interleaved pairs on the 719-token turn, fresh KV, 8/0xFF, base = same test binary without flag, candidate = `Q4_PREFILL_QKV_SC8=1`; starts 26-31 C (`<=31 C`), battery `Full`:
+
+| Metric | Base median ms | Scale-hoist median ms | Delta |
+|---|---:|---:|---:|
+| Prefill | 33,808.1 | 33,067.2 | **-754.8 (-2.23%)** |
+| QKV section | 8,393.1 | 8,175.9 | **-108.8 (-1.30%)** |
+| Routed MoE section | 12,737.3 | 12,488.4 | **-196.9 (-1.55%)** |
+| Routed MoE internal (`moe_ms`) | 13,342.1 | 13,044.5 | **-215.8 (-1.62%)** |
+| Norm/HC section | 5,157.9 | 5,058.7 | -99.2 (-1.92%) |
+| Shared FFN | 1,659.5 | 1,628.0 | -31.5 (-1.90%) |
+| Long-turn total | 45,852.6 | 44,821.2 | **-534.7 (-1.17%)** |
+
+Won all three pairs on long-turn total (deltas -534.7, -1,031.3, -527.8 ms), and won median prefill, QKV section and routed MoE. This change shipped. Part C was not triggered; no second code attempt was made.
+
+### Shipped production state and 719-token table
+
+- New production SHA256: **`f28798f218ce9d8a506921d3150b8b3def45a3b29c61fa6c7125cd2591955666`** (`/data/local/tmp/qwen4_stack_16k_cache`)
+- Previous production saved as `/data/local/tmp/qwen4_stack_16k_cache_rollback_900b1253`, SHA256 `900b12536735b4a4c55bb128f92c674fce751e13cc88184a91f470dc062e364a`.
+- Gates on installed default-on non-symbol binary: trace SHA256 exact, PPL `count=31 sum_nll=148.5033031716549` exact; `/healthz=ok`; prefix regression `PASS prefix regression: 4 then 6, healthz ok`.
+
+| 719-token prefill section | Base median ms | Scale-hoist median ms | Delta ms |
+|---|---:|---:|---:|
+| Prefill total | 33,808.1 | 33,067.2 | -754.8 |
+| QKV projection | 8,393.1 | 8,175.9 | -108.8 |
+| Routed expert MoE section | 12,737.3 | 12,488.4 | -196.9 |
+| Routed gate/up | 8,428.9 | 8,315.7 | -47.5 |
+| Routed down | 3,967.9 | 3,831.7 | -37.7 |
+| Norm / HC section | 5,157.9 | 5,058.7 | -99.2 |
+| Dense shared FFN | 1,659.5 | 1,628.0 | -31.5 |
+| Long-turn total (53 tokens) | 45,852.6 | **44,821.2** | **-534.7** |
+
+Best paired long-turn total measured this turn: **43,887.585 ms** (pair 1 candidate; median of the three candidate runs 44,821.2 ms). Remaining gap to 36 s: **8.82 s** on the paired median (7.89 s on the best single pair). Production SHA256 is now `f28798f218ce9d8a506921d3150b8b3def45a3b29c61fa6c7125cd2591955666`, with both exactness gates and the prefix regression passing.
