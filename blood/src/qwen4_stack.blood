@@ -2598,6 +2598,16 @@ fn serve_loop(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, 
             send_stdout(out.view_of())
             continue
         }
+        let dump_ids_path: str = match std.sys.Env.var("Q4_DUMP_IDS") { .Some(v) => v, .None => "" }
+        if dump_ids_path.len > 0u64 { dump_ids(dump_ids_path, ids.view_of(), np) }
+        let tokenize_only: bool = match std.sys.Env.var("Q4_TOKENIZE_ONLY") { .Some(v) => v == "1", .None => false }
+        if tokenize_only {
+            let enc_us_t: u64 = (std.perf.now_ns() - t0) / 1000u64
+            let tout: Vec<u8> = Vec.with_capacity<u8>(64u64)
+            push_str_bytes(mut tout, "OK $np 0 $enc_us_t 0 0 $enc_us_t 0\n")
+            if !send_stdout(tout.view_of()) { return 0u8 }
+            continue
+        }
         let lim0: u64 = if ids.len() < cached_ids.len() { ids.len() } else { cached_ids.len() }
         let lcp0: u64 = 0u64
         while lcp0 < lim0 && ids[lcp0] == cached_ids[lcp0] { lcp0 += 1u64 }

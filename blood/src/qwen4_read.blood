@@ -16,6 +16,7 @@ pub struct Tok {
     mll: Vec<u32>,
     mro: Vec<u64>,
     mrl: Vec<u32>,
+    sp_ids: Vec<u64>,
 }
 
 fn hash_bytes(a: [u8], off: u64, len: u64) -> u64 {
@@ -72,7 +73,11 @@ pub fn build_tok(b: [u8], m: bl.model.Model) -> Tok {
         while mht[h] != 0u64 { h = (h + 1u64) & (MERGE_HT - 1u64) }
         mht[h] = i + 1u64
     }
-    Tok { tht: tht, mht: mht, mlo: mlo, mll: mll, mro: mro, mrl: mrl }
+    let sp_ids: Vec<u64> = Vec.with_capacity<u64>(64u64)
+    for id in 0..nt {
+        if m.tok_type[id] == 3u8 { sp_ids.push(id) }
+    }
+    Tok { tht: tht, mht: mht, mlo: mlo, mll: mll, mro: mro, mrl: mrl, sp_ids: sp_ids }
 }
 
 fn lookup_token(w: [u8], wo: u64, wl: u64, b: [u8], m: bl.model.Model, t: Tok) -> u64 {
@@ -420,18 +425,16 @@ fn encode_segment(seg: [u8], b: [u8], m: bl.model.Model, t: Tok) -> Vec<u64> {
     out
 }
 
-fn special_at(raw: [u8], pos: u64, b: [u8], m: bl.model.Model) -> (u64, u64) {
-    let nt: u64 = m.tok_type.len()
-    for id in 0..nt {
-        if m.tok_type[id] == 3u8 {
-            let tl: u64 = m.tok_len[id].to_u64()
-            if pos + tl <= raw.len {
-                let ok: bool = true
-                for k in 0..tl {
-                    if raw[pos + k] != b[m.tok_off[id] + k] { ok = false; break }
-                }
-                if ok { return (id, tl) }
+fn special_at(raw: [u8], pos: u64, b: [u8], m: bl.model.Model, t: Tok) -> (u64, u64) {
+    for z in 0..t.sp_ids.len() {
+        let id: u64 = t.sp_ids[z]
+        let tl: u64 = m.tok_len[id].to_u64()
+        if pos + tl <= raw.len {
+            let ok: bool = true
+            for k in 0..tl {
+                if raw[pos + k] != b[m.tok_off[id] + k] { ok = false; break }
             }
+            if ok { return (id, tl) }
         }
     }
     (NONE, 0u64)
@@ -443,7 +446,7 @@ pub fn encode_text(raw: [u8], b: [u8], m: bl.model.Model, t: Tok) -> Vec<u64> {
     let pos: u64 = 0u64
     let seg_start: u64 = 0u64
     while pos < n {
-        let sp = special_at(raw, pos, b, m)
+        let sp = special_at(raw, pos, b, m, t)
         let sid: u64 = sp.0
         let slen: u64 = sp.1
         if sid != NONE {

@@ -3106,3 +3106,52 @@ Disk saves changed from `tokens=np+generated_steps` to prompt-boundary `tokens=n
 - Installed binary gates: trace exact, PPL exact, prefix regression pass; `/healthz=ok`.
 
 **Under 5 s? No at 8k.** Appended 40-token turn wall time is **13.351 s**. Remaining cost at 8k: prompt encode/tokenize **6.521 s** (6,520.9 ms), new 40-token suffix prefill over 8k context **4.121 s** (4,120.9 ms), decode of the 8 generated tokens **2.432 s** (7 decode steps at 347.4 ms/token), HTTP/JSON overhead **0.277 s** (13.351 s wall minus 13.0737 s server ms). Prefix reuse removed 8,000 tokens of prefill; the remaining cost is mostly encode plus decode, not repeated prompt prefill.
+
+## Turn 11: cached-append path at long context (tokenizer, suffix prefill, decode split)
+
+### 1. Tokenize: special-token scan
+
+Root cause of the 6.521 s encode at 8k: `special_at()` in `blood/src/qwen4_read.blood` scanned all 248,320 token-type entries at every prompt byte. `build_tok` now stores the special token ids once in `Tok.sp_ids` (in ascending id order), and `special_at` scans only that list. Added `Q4_DUMP_IDS` and `Q4_TOKENIZE_ONLY` test hooks in `qwen4_stack.blood` (default off).
+
+Before: 8k production encode_ms **6,520.9 ms**. After: tokenize-only server **11.9 ms** for 8,000 ids and **10.0 ms** for 8,040 ids; production first request with disk cache load **113.3 ms** (8k), 58.3 ms (4k), 53.2 ms (2k). Token ids are identical: 8,000-id list SHA256 `f29c18c26a82d1f862fb0e2c429fcc540af4c680343eb46c46a539fb7f226f7a`, 8,040-id list `4b73141af4530c31c8c8364d29435d64c5f55a38afdc8be1dfba70f29a4f4ed6`; before (extracted from the saved KV cache) and after (dumped by the new binary) lists compare equal for both lengths. Prompt texts saved in `bench/prefix_prompt_8k.txt` and `bench/prefix_prompt_8k_append40.txt`.
+
+### 2. Suffix prefill: 40 tokens over 8k context
+
+Profile with `Q4_CHUNK_PROFILE=1` at 8k reused prefix, B=40, total prefill **2,446.8 ms**:
+
+| Suffix prefill section | ms | Share |
+|---|---:|---:|
+| Attention QKV projection | 423.6 | 17.3% |
+| Attention scores / softmax | 809.6 | 33.1% |
+| Attention output projection | 154.9 | 6.3% |
+| Attention KV write | 1.2 | 0.1% |
+| Shared dense FFN | 89.7 | 3.7% |
+| Routed expert MoE | 577.5 | 23.6% |
+| MoE router / quant / group | 36.2 | 1.5% |
+| Norm / elementwise / HC | 332.5 | 13.6% |
+| LM head / sampling | 16.8 | 0.7% |
+| Remainder | 4.9 | 0.2% |
+
+Change: `q4_kv_full_chunk_row_neon` now splits full-attention prefill rows by KV head (`Q4FullBatchCtx.split_kvh`, default on; `Q4_FA_SPLIT_KVH=0` disables). A 40-token suffix now has 10 query chunks x 2 KV-head rows instead of 10 rows that each process both KV heads; per-head arithmetic order is unchanged. Two paired test-server runs: prefill 2,462.9 -> 2,317.1 ms median (-145.8 ms, -5.9%); full attention scores 743.8 -> 591.5 ms median (-152.3 ms). Production final 8k appended prefill: **2,543.6 ms** (was 4,120.9 ms on the Turn 10 build).
+
+### 3. Decode split at 8k
+
+Profile at 8k vs 4k on the same binary (`Q4_PROFILE=1 Q4_DECODE_PROFILE=1`): total decode 157.4 ms/token at 4k and 278.1 ms/token at 8k (+120.7 ms). Of the 8k attention/q8_0 KV path (65.1 ms/token): scores (K read/dequant + dot) 24.1 ms, softmax 7.7 ms, value (V read/dequant + axpy) 33.3 ms; from 4k to 8k scores+value add +34.7 ms, softmax +4.5 ms, attention linear state +3.6 ms (+42.8 ms attention total). The remaining increase is in dense/expert categories (expert I/O wait 38.0 ms/token, routed experts 83.8 ms/token, shared expert 29.8 ms/token, HC 19.6 ms/token, sampling 14.7 ms/token). `q4_kv_attn_full_neon` already dequantises each K row and each V row once per KV head and reuses it across the 8 query heads that share that KV head; no further redundant per-query-head dequant remains to cut, and no arithmetic change was made to decode. Production final 8k appended decode measured **254.1 ms/token** (1,779.0 ms for 7 steps).
+
+### Part C final cached append timings (installed production binary)
+
+All rows reuse the saved prompt-boundary cache (`reuse=true`, `start=np-40`, `cached=np-40`):
+
+| Size | Encode ms | Appended prefill ms | Reused tokens | Decode ms/token | Appended wall s | Server log |
+|---:|---:|---:|---:|---:|---:|---|
+| 2k | 53.2 | 1,915.3 | 2,000 | 188.6 | 3.738 | `cached=2000 lcp=2000 reuse=true start=2000 np=2040` |
+| 4k | 58.3 | 2,033.9 | 4,000 | 172.0 | 3.769 | `cached=4000 lcp=4000 reuse=true start=4000 np=4040` |
+| 8k | 113.3 | 2,543.6 | 8,000 | 254.1 | **4.838** | `cached=8000 lcp=8000 reuse=true start=8000 np=8040` |
+
+At 8k, wall 4.838 s = encode 113.3 ms + suffix prefill 2,543.6 ms + decode 1,779.0 ms (server ms 4,435.9) + save/HTTP overhead about 402 ms. A separate same-process 2k cold-then-append run (94.5 s cold prefill immediately before the append) gave appended wall 5.655 s (prefill 4,224.9 ms, decode 187.4 ms/token), showing thermal/run variance; the cached 8k append gate is **under 5 s: 4.838 s**.
+
+### Shipped production state and gates
+
+- New production SHA256: **`906465c0f10faaebd269c54fac60e0f0ba0cef2e22ebf156f14273347929b189`** (`/data/local/tmp/qwen4_stack_16k_cache`).
+- Previous production saved as `/data/local/tmp/qwen4_stack_16k_cache_rollback_3aadae7a`, SHA256 `3aadae7a0eae4c963fd00a504f8629e5d99c4482c0760b4dceb49897a01b0715`.
+- Installed binary gates: 4-step greedy trace SHA256 `815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad`; PPL `count=31 sum_nll=148.5033031716549`; `PASS prefix regression: 4 then 6, healthz ok`; `/healthz=ok`.

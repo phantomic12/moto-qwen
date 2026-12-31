@@ -464,6 +464,7 @@ typedef struct {
     uint64_t slot, start, B, Q, chunks;
     const float *qn_all, *gate_all;
     float *gated_all;
+    int split_kvh;
 } Q4FullBatchCtx;
 
 static void q4_kv_attn_full_scalar(uint64_t slot, uint64_t npos, const float *qn, size_t qnlen,
@@ -756,7 +757,10 @@ static __thread float *g_fa_tls_acc = NULL;
 
 static void q4_kv_full_chunk_row_neon(void *vc, uint64_t row) {
     Q4FullBatchCtx *c = (Q4FullBatchCtx *)vc;
-    uint64_t t0 = row * c->Q;
+    uint64_t chunk = c->split_kvh ? (row >> 1) : row;
+    uint64_t kvh_first = c->split_kvh ? (row & 1ULL) : 0ULL;
+    uint64_t kvh_end = c->split_kvh ? (kvh_first + 1ULL) : 2ULL;
+    uint64_t t0 = chunk * c->Q;
     uint64_t qcnt = c->B - t0;
     if (qcnt > c->Q) qcnt = c->Q;
     uint64_t npos_max = c->start + t0 + qcnt;
@@ -784,7 +788,7 @@ static void q4_kv_full_chunk_row_neon(void *vc, uint64_t row) {
     float inv[4 * 8];
     int pf = q4kv_prof_on();
     uint64_t ph[4] = {0, 0, 0, 0};
-    for (uint64_t kvh = 0; kvh < 2ULL; kvh++) {
+    for (uint64_t kvh = kvh_first; kvh < kvh_end; kvh++) {
         uint64_t base_head = kvh * 8ULL;
         memset(acc, 0, (size_t)qcnt * 8ULL * 256ULL * sizeof(float));
         if (fast_soft)
@@ -1017,6 +1021,7 @@ static void q4_kv_prefill_attn_all_neon(uint64_t slot, uint64_t start, uint64_t 
     c.slot = slot; c.start = start; c.B = B; c.Q = Q;
     c.chunks = (B + Q - 1ULL) / Q;
     c.qn_all = qn_all; c.gate_all = gate_all; c.gated_all = gated_all;
+    c.split_kvh = q4_fa_flag("Q4_FA_SPLIT_KVH", 1);
     uint64_t bytes = 0ULL;
     for (uint64_t row = 0; row < c.chunks; ++row) {
         uint64_t qt0 = row * Q;
@@ -1025,7 +1030,8 @@ static void q4_kv_prefill_attn_all_neon(uint64_t slot, uint64_t start, uint64_t 
         uint64_t npos_max = start + qt0 + qcnt;
         bytes += npos_max * 8ULL * (uint64_t)(g_kbytes[slot] + g_vbytes[slot]);
     }
-    q4_parallel_rows_force_dyn(q4_kv_full_chunk_row_neon, &c, c.chunks);
+    uint64_t nrows = c.split_kvh ? (c.chunks * 2ULL) : c.chunks;
+    q4_parallel_rows_force_dyn(q4_kv_full_chunk_row_neon, &c, nrows);
     if (pf) {
         g_kv_read_bytes += bytes;
         q4_prof_add(10ULL, q4kv_now_ns() - t0pf);
