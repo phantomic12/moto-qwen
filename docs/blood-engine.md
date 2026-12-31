@@ -3225,3 +3225,69 @@ The fixed item is small next to prefill/decode. Its largest piece is `kv_save_tu
 `blood/src/q4_kv.c` `q4_kv_state_save_to()` now batches each KV head's tokens into one contiguous `fwrite` per slot/head (instead of one `fwrite` per token) and sets a 1 MiB stdio buffer; file byte order is unchanged. `q4_moe_fast_gu_tile()` was not edited.
 
 Gates on candidate: greedy trace SHA256 **815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad**, PPL **count=31 sum_nll=148.5033031716549**, and prefix regression **PASS 4 then 6, healthz ok**. Candidate SHA256 `e3969d0588c9b20c4571163a3f804887fc61182579f66b90fa17861a569b5380`; production old SHA256 `906465c0f10faaebd269c54fac60e0f0ba0cef2e22ebf156f14273347929b189` saved as `/data/local/tmp/qwen4_stack_16k_cache_rollback_906465c0` (older rollback `..._3aadae7a` retained). Installed with rollback; production `/healthz=ok`. Housekeeping: `qwen4_stack_splitkvh` on `:18091` was stopped; only production `:8090` listens.
+
+## Turn 14: depth phase profile and paired-key attention fix (2026-12-31)
+
+### 1. Suffix-prefill phase split at 2k, 4k and 8k
+
+`bench/prof_depth.py` ran a temporary profiled server on production `:8090` (`Q4_PROFILE=1 Q4_CHUNK_PROFILE=1`, `Q4_KV_SAVE=0`, `Q4_KV_DIR=/data/local/tmp/q4android/kv_prof`) using a base cache at 2k/4k/8k and the same suffix of 500 `" the"` tokens (prompt tokens 2500/4500/8500; 8 threads CPU, NPU off). Baseline was production binary `e3969d...`; outputs `bench/prof_depth_{2000,4000,8000}.json/.log` (8000 baseline values below; that JSON path was later overwritten by the after run; 2k/4k baseline saved as `bench/prof_depth_base_{2000,4000}.json`).
+
+| Section (ms) | 2k | 4k | 8k | 2k->8k |
+|---|---:|---:|---:|---:|
+| Attention QKV projection | 5153 | 5473 | 5757 | +12% |
+| Attention scores + softmax + value + gate (wall) | 2796 | 4642 | 8455 | **+202%** |
+| Attention output projection | 1905 | 2015 | 2154 | +13% |
+| Attention KV write | 15 | 16 | 16 | flat |
+| Dense shared FFN | 955 | 1039 | 1112 | +16% |
+| Routed expert MoE | 8056 | 7578 | 8696 | +8% |
+| MoE router / quant / group | 275 | 293 | 376 | +37% |
+| Norm / HC / elementwise | 3589 | 3664 | 3863 | +8% |
+| LM head / sampling | 91 | 52 | 94 | flat/noisy |
+| Remainder | 25 | 27 | 24 | flat |
+| **Total prefill (wall)** | **22861** | **24799** | **30546** | **+34%** |
+
+Inside the attention wall section, `q4_chunk_fa` counters are summed across worker threads (not wall): at 2k score 6271, softmax 1591, value 5998, gate 192; at 4k score 12568, softmax 3159, value 12024, gate 206; at 8k score 25979, softmax 6289, value 25127, gate 210. From 2k to 8k the attention section grows +5659 ms; of the worker-time growth, score is about 45% (19708 of 43699), value about 43% (19129), softmax about 11% (4698), gate flat. Flat phases grow ~8-13% from thermal/run variation, not depth.
+
+**Owning phase:** attention scores and value accumulation over the cached context, inside `attention_scores_softmax` (`q4_kv_full_chunk_row_neon` in `blood/src/q4_kv.c`). QKV and oproj are flat with depth as expected. The prior per-token suffix prefill rose from 48.4 ms/token at 588 prompt tokens to 78.0 ms/token at 7997 in Turn 13; this profile shows that growth is the attention score/value work over the increasing cached history.
+
+### 2. Attempts and shipped fix
+
+Rejected attempts (each compared on the 8k suffix profile; no speed change): k-outer loop scheduling in the score loop; pairing two key positions per Q load while still doing half-block dequant inside the pair (dequant duplication cancelled the Q-load saving); 4-way value grouping (neutral to slower, two variants); dynamic row fetch quantum 1 for attention rows (~1% normalized, within noise, not kept). Pre-dequantizing q8_0 K/V alone gave only ~1-3% attention improvement from fewer dequant operations, and a first version had the wrong block stride (g_kbytes instead of 34 B); gates caught it immediately (trace `fc890a...`, PPL sum_nll `140.841...`), then the stride was fixed before any install.
+
+Shipped change in `blood/src/q4_kv.c`:
+- In `q4_kv_prefill_attn_all_neon`, when K and V are q8_0, dequantize the active layer's K and V once per prefill attention call into two reusable float scratch buffers (`g_fa_kf`, `g_fa_vf`, 32 MiB each at maxseq 16k), then reuse those float rows in all query chunks of that layer.
+- Fast score path processes two adjacent key positions per query tile: each Q vector load feeds FMA against both key rows, so K is loaded once per query tile pair; score arithmetic order is unchanged (same dim order, same FMA order per output), so gates stay bit-exact.
+- Value path reads the float V rows; score candidate gates (final binary without the dynamic-quantum experiment): greedy trace **815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad**, PPL **count=31 sum_nll=148.5033031716549**, prefix regression **PASS prefix regression: 4 then 6, healthz ok**, `/healthz=ok`.
+
+Measured effect on the 8k suffix (500 new tokens):
+- Candidate vs baseline immediately around the build: attention wall section **8049 -> 7355 ms (-8.6%)**, CPU score time **24768 -> 19694 ms (-20.5%)**, with QKV normalizer 5360 -> 5433 ms (flat); prefill wall **26082 -> 24755 ms (-5.1%)** (run-to-run heat varies).
+- After-profile run (`bench/prof_depth_after_{2000,4000,8000}.json/.log`) was taken right after the 10-turn session on a hot phone, so all flat phases were 20-25% slower than the cool baseline (8k QKV 7147 vs 5757 ms, routed MoE 11876 vs 8696 ms, norm 5230 vs 3863 ms; total prefill 38400 vs 30546 ms). Normalized to QKV, the attention section fell from 1.469x (8455/5757) to **1.281x** (9153/7147), about **-13% relative**, growing with depth: attention/QKV 0.543 -> 0.501 at 2k, 0.848 -> 0.758 at 4k, 1.469 -> 1.281 at 8k. Score/QKV fell 4.51 -> 3.27 (-27.5%); value/QKV 4.36 -> 4.14 (-5%). The raw after profile is not comparable for flat phases because of thermal throttling; the session below is the direct before/after result.
+
+### 3. Production install and 10-turn session after fix
+
+Installed final candidate SHA256 **216e89d3bf0b7c56f9e4c38ecce5d3fd46cd852ab9e5ff3b276f33584f502116** (`/data/local/tmp/qwen4_stack_16k_cache`), with previous production saved as `/data/local/tmp/qwen4_stack_16k_cache_rollback_e3969d05` (SHA `e3969d...`; older rollbacks retained). Production restarted with the same env (`LLAMA_CTX=16384`, `Q4_ACCEL=off`, all NPU flags 0, `Q4_KV=q8_0`, `Q4_PREFILL_BATCH=1024`, `Q4_GPU_TB=4`, `Q4_GPU_LWS=64`), KV dir restored to the clean backup; `/healthz=ok`, only `:8090` listens.
+
+`bench/agent_http.py` same targets 500..8000, tag `s13a`, outputs `bench/agent_http_8k_after.csv/.json` (log `bench/agent_http_8k_after.log`). Prompt sizes, tool calls and reuse matched Turn 13 (588 -> 7997 tokens; turns 1 and 4 real `add` calls; reuse true from turn 2).
+
+| Turn | Prompt | Reused | New | Prefill ms | Gen | Decode ms/tok | Wall s |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 588 | 0 | 588 | 27265.897 | 36 | 218.176 | 35.542 |
+| 2 | 1403 | 588 | 815 | 39020.113 | 24 | 271.810 | 45.846 |
+| 3 | 2296 | 1403 | 893 | 43715.367 | 24 | 295.759 | 51.044 |
+| 4 | 3211 | 2296 | 915 | 46540.200 | 38 | 297.290 | 58.067 |
+| 5 | 4106 | 3211 | 895 | 48053.996 | 24 | 387.788 | 57.561 |
+| 6 | 4996 | 4106 | 890 | 50297.438 | 24 | 386.746 | 59.856 |
+| 7 | 5896 | 4996 | 900 | 52095.937 | 24 | 392.453 | 61.744 |
+| 8 | 6796 | 5896 | 900 | 55325.118 | 24 | 480.102 | 67.132 |
+| 9 | 7496 | 6796 | 700 | 48258.315 | 24 | 481.189 | 60.093 |
+| 10 | 7997 | 7496 | 501 | 38703.514 | 24 | 475.563 | 50.517 |
+
+| Session metric | Baseline (Turn 13) | After fix | Delta |
+|---|---:|---:|---:|
+| Median turn | 60.012 s | **57.814 s** | **-2.198 s (-3.66%)** |
+| Session total | 567.857 s | **547.402 s** | **-20.455 s (-3.60%)** |
+| Prefill sum | 465.748 s | 449.276 s | -16.472 s (-3.54%) |
+| Decode sum (266 tokens) | 98.768 s | 95.265 s | -3.503 s |
+| Fixed / other | 3.341 s | 2.861 s | -0.480 s |
+
+Decode is not changed by this patch (it is prefill-only); the lower decode numbers in this run are observed run/thermal variance, not a claimed decode improvement. Minimum MemAvailable was 4803-5024 MiB at 8k, still about 4.8-5.0 GiB, so the session stays at 8k and no 16k run was done.

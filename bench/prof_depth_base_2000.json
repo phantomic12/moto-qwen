@@ -1,0 +1,75 @@
+{
+  "depth": 2000,
+  "wall_s": 22.981,
+  "response": {
+    "reply": " the",
+    "tokens": 1,
+    "ms": 22941.186,
+    "first_token_ms": 22909.652,
+    "encode_ms": 48.772,
+    "prefill_ms": 22860.879,
+    "prompt_tokens": 2500,
+    "tokens_per_s": 0.044,
+    "prefill_tokens_per_s": 109.357
+  },
+  "chunk_profile": [
+    "q4_chunk_profile: B=500 total_ms=22860.120 timed_ms=22835.466 remainder_ms=24.654"
+  ],
+  "chunk_section": [
+    [
+      "attention_qkv_projection",
+      5153.115
+    ],
+    [
+      "attention_scores_softmax",
+      2795.729
+    ],
+    [
+      "attention_output_projection",
+      1905.08
+    ],
+    [
+      "attention_kv_write",
+      15.489
+    ],
+    [
+      "dense_shared_ffn",
+      955.264
+    ],
+    [
+      "routed_expert_moe",
+      8056.292
+    ],
+    [
+      "moe_router_quant_group",
+      274.656
+    ],
+    [
+      "norm_elementwise",
+      3588.998
+    ],
+    [
+      "lm_head_sampling",
+      90.844
+    ],
+    [
+      "remainder",
+      24.654
+    ]
+  ],
+  "chunk_fa": [
+    "q4_chunk_fa: score_ms=6271.077 softmax_ms=1591.505 value_ms=5997.819 gate_ms=192.429"
+  ],
+  "chunk_detail": [
+    "q4_chunk_detail: attn_recr_core_ms=981.856 attn_full_scores_ms=1813.873 hc_mix_ms=2739.128 hc_combine_ms=112.266 hc_norm_ms=235.299 hc_lowrank_proj_ms=2032.169 ple_ms=591.948 ple_proj_ms=564.176 full_attn_prep_ms=136.595 embed_ms=9.060 lm_head_final_ms=90.844 ppl_head_prep_ms=0.000 ppl_head_matmul_ms=0.000 ppl_softmax_ms=0.000 hc_spin_ms=0.000 ple_spin_ms=2.821"
+  ],
+  "chunk_recr": [
+    "q4_chunk_recr: conv_ms=211.765 head_ms=769.965"
+  ],
+  "chunk_norm": [
+    "q4_chunk_norm: hc_norm_ms=235.244 hc_gate_ms=428.512 hc_comb_ms=112.209 hc_lo_ms=40.776 hc_spin_ms=0.000 ple_post_ms=19.082 ple_emb_ms=6.333 ple_spin_ms=2.821"
+  ],
+  "prefill_profile": [
+    "prefill_profile: mode=batch start=2000 np=2500 new=500 pbat=1024 batches=1 ms=22860 us_per_new=45720 gemm_total=412 gemm_gpu=0 gemm_cpu=412 pipe_async=0 pipe_sync=0 blocking_readbacks=0 cache_entries=0 cache_mb=0 cache_hits=0 cache_misses=0 cache_evictions=0"
+  ]
+}
