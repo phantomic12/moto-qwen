@@ -2740,6 +2740,7 @@ static uint64_t q4_kv_state_save_to(const char *path, uint64_t n_tokens, uint64_
         fprintf(stderr, "kv_save: ERROR cannot open %s\n", tmp);
         return 0ULL;
     }
+    setvbuf(f, NULL, _IOFBF, 1u << 20);
     uint8_t hdr[Q4KV_CACHE_HDR];
     memset(hdr, 0, sizeof(hdr));
     memcpy(hdr, Q4KV_CACHE_MAGIC, 8);
@@ -2762,10 +2763,8 @@ static uint64_t q4_kv_state_save_to(const char *path, uint64_t n_tokens, uint64_
             uint8_t *base = is_v ? g_vq[slot] : g_kq[slot];
             size_t vb = is_v ? g_vbytes[slot] : g_kbytes[slot];
             for (uint64_t kvh = 0; ok && kvh < 2ULL; kvh++) {
-                for (uint64_t pos = 0; ok && pos < n_tokens; pos++) {
-                    const uint8_t *src = base + ((size_t)kvh * (size_t)g_maxseq + (size_t)pos) * vb;
-                    ok = (fwrite(src, 1, vb, f) == vb);
-                }
+                const uint8_t *src = base + (size_t)kvh * (size_t)g_maxseq * vb;
+                ok = (fwrite(src, vb, (size_t)n_tokens, f) == (size_t)n_tokens);
             }
         }
     }

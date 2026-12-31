@@ -3183,3 +3183,45 @@ Audit target: setup work in the prefill and decode hot paths that repeats per to
 No audited prefill/decode setup item exceeds about 200 ms on the 719-token prefill or on decode at 8k. The largest measured wall item is the 172.7 ms `prefill_attn_full` per-token prep loop over the 719-token prompt; the largest repeated lookup waste is the uncached per-row `q4_moe_fast_gu_tile()` environment lookup, worth about 60 ms wall on the 719 prefill (and about 50 ms wall on the 8k append run). Both are below the time-box, so no source change, gates rerun, binary install or production remeasurement was done this turn.
 
 Production remains SHA256 `906465c0f10faaebd269c54fac60e0f0ba0cef2e22ebf156f14273347929b189` with `/healthz=ok`; Turn 11 gates (trace exact, PPL exact, prefix regression pass) and the Turn 11 cached 8k append result (4.838 s) are unchanged.
+
+## Turn 13: 10-turn agent session and fixed per-request overhead (2026-12-30/31)
+
+### Session benchmark
+
+`bench/agent_http.py` ran a 10-turn HTTP agent session against production `:8090` (`bench/agent_http_8k.csv/.json/.log`). Context grew from 588 to 7,997 prompt tokens; turns 1 and 4 made real tool calls (`add(17,25)=42`, `add(123,456)=579`) and turns 2 and 5 were real tool results. Prefix reuse held from turn 2 onward (`reuse=true` every turn). Battery temperature rose 30 C to 38-39 C; minimum MemAvailable was 4,850-4,938 MiB.
+
+| Turn | Prompt | Reused | New | First token ms | Prefill ms | Gen tokens | Decode ms/tok | Wall s |
+|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| 1 | 588 | 0 | 588 | 28494.728 | 28455.079 | 36 | 255.689 | 38.069 |
+| 2 | 1403 | 588 | 815 | 39429.807 | 39406.812 | 24 | 287.062 | 46.483 |
+| 3 | 2296 | 1403 | 893 | 44784.447 | 44761.061 | 24 | 292.965 | 52.105 |
+| 4 | 3211 | 2296 | 915 | 48683.181 | 48668.124 | 38 | 334.558 | 61.701 |
+| 5 | 4106 | 3211 | 895 | 49732.908 | 49701.784 | 24 | 399.702 | 59.658 |
+| 6 | 4996 | 4106 | 890 | 51275.963 | 51253.723 | 24 | 369.388 | 60.366 |
+| 7 | 5896 | 4996 | 900 | 54032.965 | 54015.184 | 24 | 456.725 | 65.305 |
+| 8 | 6796 | 5896 | 900 | 60511.540 | 60474.846 | 24 | 456.726 | 71.823 |
+| 9 | 7496 | 6796 | 700 | 49978.338 | 49941.982 | 24 | 426.290 | 60.591 |
+| 10 | 7997 | 7496 | 501 | 39096.205 | 39069.189 | 24 | 513.215 | 51.756 |
+
+Session wall **567.857 s** (median turn **60.012 s**). Sum of prefill **465.748 s** (82%), decode **98.768 s** over 266 generated tokens (17%), and all remaining fixed per-request overhead plus HTTP/render/tool overhead **3.341 s** (0.6%). The dominant term is unavoidable suffix prefill arithmetic for 7,997 new tokens; decode is second. A 16k session was not run: 8k still had about 4.85-4.94 GiB MemAvailable and a 10-turn 16k run would take more than 20 minutes.
+
+### Fixed per-request overhead (full-prefix reuse, append 1 token)
+
+`bench/fixed_overhead.py` measured a 1-token append on a fully reused prefix at 2k, 4k and 8k (`bench/fixed_overhead_{2000,4000,8000}.json` before, `bench/fixed_overhead_after_{2000,4000,8000}.json` after). In-process row is the steady-state per-request cost inside a session; `fixed_wall_ms` is wall time minus reported prefill.
+
+| Size | Step | Before fixed wall ms | Before save ms | After fixed wall ms | After save ms |
+|---:|---|---:|---:|---:|---:|
+| 2k | disk load | 474.3 | 62 | 390.4 | 72 |
+| 2k | in process | 109.2 | 72 | 96.8 | 63 |
+| 4k | disk load | 567.0 | 200 | 547.6 | 174 |
+| 4k | in process | 234.5 | 185 | 205.6 | 164 |
+| 8k | disk load | 659.6 | 193 | 546.3 | 193 |
+| 8k | in process | 276.8 | 219 | 258.4 | 195 |
+
+The fixed item is small next to prefill/decode. Its largest piece is `kv_save_turn` writing the checkpoint (66 MiB state/conv/PLE plus about 10.9 KiB/token KV: 147-154 MiB at 4k-8k); restore, snapshot, HTTP and JSON add about 30-50 ms. `q4_moe_fast_gu_tile()` env lookup and `find_tensor()` linear scan were not changed: the env cleanup was left out to avoid mixing the existing local `qwen4_simd.c` diff, and the scan is not in the measured per-request path.
+
+### Shipped change and gates
+
+`blood/src/q4_kv.c` `q4_kv_state_save_to()` now batches each KV head's tokens into one contiguous `fwrite` per slot/head (instead of one `fwrite` per token) and sets a 1 MiB stdio buffer; file byte order is unchanged. `q4_moe_fast_gu_tile()` was not edited.
+
+Gates on candidate: greedy trace SHA256 **815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad**, PPL **count=31 sum_nll=148.5033031716549**, and prefix regression **PASS 4 then 6, healthz ok**. Candidate SHA256 `e3969d0588c9b20c4571163a3f804887fc61182579f66b90fa17861a569b5380`; production old SHA256 `906465c0f10faaebd269c54fac60e0f0ba0cef2e22ebf156f14273347929b189` saved as `/data/local/tmp/qwen4_stack_16k_cache_rollback_906465c0` (older rollback `..._3aadae7a` retained). Installed with rollback; production `/healthz=ok`. Housekeeping: `qwen4_stack_splitkvh` on `:18091` was stopped; only production `:8090` listens.

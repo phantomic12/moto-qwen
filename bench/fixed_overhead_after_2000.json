@@ -1,0 +1,62 @@
+[
+  {
+    "size": 2000,
+    "step": "disk_load",
+    "wall_s": 0.964,
+    "prompt_tokens": 2001,
+    "tokens": 1,
+    "encode_ms": 44.402,
+    "prefill_ms": 573.231,
+    "first_token_ms": 617.634,
+    "ms": 623.071,
+    "reply": " the",
+    "snapshot_argmax_ms": 5.437,
+    "post_response_ms": 340.587,
+    "fixed_wall_ms": 390.427,
+    "prefix": {
+      "cached": 2000,
+      "lcp": 2000,
+      "reuse": "true",
+      "start": 2000,
+      "np": 2001
+    },
+    "restore": {
+      "tokens": 2000,
+      "ms": 42
+    },
+    "save": {
+      "tokens": 2001,
+      "ms": 72
+    }
+  },
+  {
+    "size": 2000,
+    "step": "inproc",
+    "wall_s": 0.512,
+    "prompt_tokens": 2002,
+    "tokens": 1,
+    "encode_ms": 1.599,
+    "prefill_ms": 415.4,
+    "first_token_ms": 416.999,
+    "ms": 422.182,
+    "reply": " the",
+    "snapshot_argmax_ms": 5.183,
+    "post_response_ms": 89.995,
+    "fixed_wall_ms": 96.777,
+    "prefix": {
+      "cached": 2001,
+      "lcp": 2001,
+      "reuse": "true",
+      "start": 2001,
+      "np": 2002
+    },
+    "restore": {
+      "tokens": 2000,
+      "ms": 42
+    },
+    "save": {
+      "tokens": 2002,
+      "ms": 63
+    }
+  }
+]

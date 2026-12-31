@@ -1,0 +1,10 @@
+turn 1 user: prompt=588 reused=0 new=588 reuse=no lcp=11 first=28494.728ms prefill=28455.079ms dec_ms_tok=255.689 tok=36 wall=38.069s min_mem=4938MiB add(17,25)=42
+turn 2 tool: prompt=1403 reused=588 new=815 reuse=yes lcp=588 first=39429.807ms prefill=39406.812ms dec_ms_tok=287.062 tok=24 wall=46.483s min_mem=4909MiB 
+turn 3 user: prompt=2296 reused=1403 new=893 reuse=yes lcp=1403 first=44784.447ms prefill=44761.061ms dec_ms_tok=292.965 tok=24 wall=52.105s min_mem=4941MiB 
+turn 4 user: prompt=3211 reused=2296 new=915 reuse=yes lcp=2296 first=48683.181ms prefill=48668.124ms dec_ms_tok=334.558 tok=38 wall=61.701s min_mem=4925MiB add(123,456)=579
+turn 5 tool: prompt=4106 reused=3211 new=895 reuse=yes lcp=3211 first=49732.908ms prefill=49701.784ms dec_ms_tok=399.702 tok=24 wall=59.658s min_mem=4920MiB 
+turn 6 user: prompt=4996 reused=4106 new=890 reuse=yes lcp=4106 first=51275.963ms prefill=51253.723ms dec_ms_tok=369.388 tok=24 wall=60.366s min_mem=4908MiB 
+turn 7 user: prompt=5896 reused=4996 new=900 reuse=yes lcp=4996 first=54032.965ms prefill=54015.184ms dec_ms_tok=456.725 tok=24 wall=65.305s min_mem=4895MiB 
+turn 8 user: prompt=6796 reused=5896 new=900 reuse=yes lcp=5896 first=60511.54ms prefill=60474.846ms dec_ms_tok=456.726 tok=24 wall=71.823s min_mem=4885MiB 
+turn 9 user: prompt=7496 reused=6796 new=700 reuse=yes lcp=6796 first=49978.338ms prefill=49941.982ms dec_ms_tok=426.29 tok=24 wall=60.591s min_mem=4850MiB 
+turn 10 user: prompt=7997 reused=7496 new=501 reuse=yes lcp=7496 first=39096.205ms prefill=39069.189ms dec_ms_tok=513.215 tok=24 wall=51.756s min_mem=4869MiB 
