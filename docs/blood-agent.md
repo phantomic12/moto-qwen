@@ -1137,3 +1137,21 @@ Needs: physical unplug was impossible, and root charge-limit writes required app
 Attention query tile: default already uses **4 query rows per K block** (paired-key score tile 4q x 2h x 2keys; value loads each dequantized V float block once per 4-query tile outside q/h loops and reuses it across 4 queries x 8 heads). I tried Q=8 (`fa_q8`, paired-key score with 1-head tiles, 64 KiB accumulator scratch, arithmetic order unchanged; no gates run because performance failed before keep): 8k suffix profile `bench/prof_depth_q8_8000.json/.log` gave prefill 26607 ms, attention wall 8808 ms, score CPU 23851 ms, value 29391 ms; normalized attention/QKV **1.637** vs 4-query final **1.281** (score 4.43 vs 3.27, value 5.46 vs 4.14). The wider tile lost ~28% normalized attention from doubled accumulator working set/register spills; source reverted, no source change shipped this turn.
 
 Session recheck on the same 4-query code with the decode probe enabled (`bench/agent_http_8k_item2.csv/.json`): **median 58.416 s** vs 57.814 s and **total 553.936 s** vs 547.402 s (+1.04% / +1.19%, thermal/run variance; prefill 454.619 s, decode 96.277 s, fixed/other 3.040 s). Per-turn decode ms/token: 233.5, 254.6, 263.9, 324.6, 340.8, 371.5, 471.8, 468.6, 491.0, 485.1. Production restored to SHA256 `216e89d3...` with clean KV backup; `/healthz=ok`, only `:8090` listens; Turn 14 exact gates remain.
+
+## Turn 17: decode schedule sweep, clock caps, and cpu7 2,592 MHz cap flag (2026-12-31)
+
+Decode sweep at 8k with 24 decode tokens (`Q4_ENERGY_SUFFIX=1`: 8000 cached base + 1 new token, 7-thread prefill default, all rows 32 C, top caps, load current <= 0 A): 5t 0xF8 195.21 ms/token, 12.421 J, 1.932 tokens/J; 4t 0xF8 195.67 ms, 14.229 J, 1.687 tokens/J; 5t 0xFE 178.29 ms, 15.444 J, 1.554 tokens/J; 6t 0xFE 254.38 ms, 17.785 J, 1.350 tokens/J; 4t 0x78 223.92 ms, 7.442 J, 3.225 tokens/J. **No schedule wins both wall and tokens/J**: mid-only 0x78 wins energy but is 14.7% slower; 5t 0xFE is fastest but lower tokens/J. Decode default stays 5t 0xF8; no decode change shipped.
+
+Clock cap sessions, cooled 10-turn starts:
+
+| Run | Actual cap | Median | Total | Prefill | Decode | Temp C | End caps mid/cpu7 |
+|---|---|---:|---:|---:|---:|---|---|
+| Uncapped | stock | 58.628 s | 554.422 s | 454.495 s | 96.904 s | 32->39 (max 39) | 1536/1248 MHz |
+| cpu7 cap | 2688 requested -> **2592 MHz** step | **52.624 s** | **505.410 s** | 424.578 s | 78.109 s | 25->36 (max 36) | 1920/1708 MHz |
+| cpu7 2400 + mid 2600 | not run (root approval timed out twice) | - | - | - | - | - | - |
+
+The cpu7 cap beat uncapped by **49.012 s total (-8.84%)** and **6.005 s median (-10.24%)**, with lower peak temperature and higher end clocks. The kernel has no 2688 MHz OPP; 2688 rounds down to 2592 MHz. Session 3 was skipped after root approval timed out twice.
+
+Shipped cap behind an explicit root flag, not default: `tools/qwen4-chat/clock_cap.sh` at `/data/local/tmp/qwen4chat/clock_cap.sh`. ON: `--cpu7-2592` writes cpu0-2 `scaling_max_freq=2016000`, cpu3-6 `scaling_max_freq=2803200`, cpu7 `scaling_max_freq=2592000`. Required restore: `--restore` writes cpu0-2 `2016000`, cpu3-6 `2803200`, cpu7 `3187200`; `--status` reads caps. Root is required because shell cannot write cpufreq sysfs; `start.sh` does not auto-apply it. Phone was left uncapped.
+
+Gates exact on production SHA256 `9894b24df8485d69941dd8c0f1f9ca6796e6a9c0be053b8d59de0a35589ca8c2`: trace `815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad`, PPL `count=31 sum_nll=148.5033031716549`, prefix regression `PASS prefix regression: 4 then 6, healthz ok`. Rollback `216e89d3...` at `/data/local/tmp/qwen4_stack_16k_cache_rollback_216e89d3`. Final: clocks `2016000,2803200,3187200`, `charge_control_limit=4`, USB limits `2000000`, `dumpsys battery reset`, clean KV restored, `/healthz=ok`, only `:8090` listens. Standing read: sustained clock stability is worth more than any kernel change; the cap adds no kernel work and keeps higher clocks through the session.

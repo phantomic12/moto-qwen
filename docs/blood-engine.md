@@ -3383,3 +3383,42 @@ Cooled session `s15p7` start 31.0 C, top max caps 2803.2/3187.2 MHz; unlike the 
 Per-turn wall (s): 35.365, 44.776, 49.974, 59.921, 56.228, 60.196, 62.631, 64.741, 54.751, 45.683. Decode ms/token: 220.9, 225.6, 239.2, 327.8, 331.8, 422.7, 415.7, 441.4, 430.1, 447.0. Replies 266 tokens; Min MemAvailable 4769-4916 MiB. The 7-thread prefill is slightly slower per chunk, but it ends with higher sustained clocks and wins decode sum by 4.7 s; net cooled session win is small (-0.36% total) while the energy-per-token win is large (+48.9%).
 
 Needs: physical unplug was not possible, and root charge-limit writes needed user approval that timed out twice; if true unplugged sustained-energy runs are wanted, unplug the cable or approve the root helper. Current production is the new binary with clean KV and charge limit back at 4.
+
+## Turn 17: decode schedule sweep, clock caps, and cpu7 2,592 MHz cap flag (2026-12-31)
+
+### Decode schedule sweep at 8k (24 decode tokens)
+
+`bench/energy_probe.py` now supports `Q4_ENERGY_SUFFIX`; the sweep used suffix **1** (prompt 8001 tokens: 8000 cached base + 1 new token) so decode is measured without a 500-token prefill heating the phone. Prefill stayed on the Turn 16 default (7 threads, 0xFF). Each row started at 32.0 C with top caps (2803.2/3187.2 MHz), `usb.online=1`, and every load current sample <= 0 A (Android `dumpsys battery unplug` was active during measurements and reset at the end; the cable stayed physically connected).
+
+| Decode schedule | Wall ms/token | J | Avg W | Tokens/J | cpu7 MHz start/mid/end | Mid MHz start/mid/end | Temp C |
+|---|---:|---:|---:|---:|---|---|---|
+| 5 threads 0xF8 (current) | **195.21** | 12.421 | 2.651 | 1.932 | 3187/3187/2842 | 2803/2189/2189 | 32->32 |
+| 4 threads 0xF8 | 195.67 | 14.229 | 3.030 | 1.687 | 3187/3187/3187 | 2803/2054/2592 | 32->32 |
+| 5 threads 0xFE | 178.29 | 15.444 | 3.609 | 1.554 | 3187/3187/3187 | 2803/2323/1786 | 32->32 |
+| 6 threads 0xFE | 254.38 | 17.785 | 2.913 | 1.350 | 3187/3187/3187 | 2803/2458/2803 | 32->32 |
+| 4 threads 0x78 (mid only) | 223.92 | 7.442 | 1.385 | **3.225** | 864/864/864 | 2803/2803/2803 | 32->32 |
+
+Finding: **no decode schedule wins both wall time and tokens/J.** 5 threads 0xFE is fastest (178.29 ms/token, -8.7%) but uses more energy (1.554 vs 1.932 tokens/J, -19.6%). 4 threads 0x78 has the best tokens/J (3.225, +66.9%) but is 14.7% slower. 4t 0xF8 is worse on both. 5t 0xF8 stays the decode default; no decode change was shipped. Files `bench/energy_dec{5f8,4f8,5fe,6fe,478}.json`.
+
+### Clock cap sessions (cooled 10-turn starts)
+
+| Run | Requested / actual cap | Median | Total | Prefill | Decode | Battery temp deciles (C) | End caps mid/cpu7 |
+|---|---|---:|---:|---:|---:|---|---|
+| Uncapped | none / stock 2803+3187 MHz | 58.628 s | 554.422 s | 454.495 s | 96.904 s | 32,33,34,35,36,37,37,38,38,39 | 1536/1248 MHz |
+| cpu7 cap | 2688 requested; kernel has no 2688 OPP, rounds to **2592 MHz** (2592000) | **52.624 s** | **505.410 s** | 424.578 s | 78.109 s | 25,25,26,28,30,31,32,34,35,36 | 1920/1708 MHz |
+| cpu7 2400 + mid 2600 | **not run** | - | - | - | - | - | - |
+
+Cap session win vs uncapped: median **-6.005 s (-10.24%)**, total **-49.012 s (-8.84%)**, prefill -29.917 s, decode -18.795 s, fixed 2.723 vs 3.023 s. Per-turn wall (s): uncapped 35.394, 44.922, 52.226, 60.240, 57.016, 60.969, 63.030, 66.830, 61.651, 52.144; capped 33.852, 42.191, 48.473, 56.430, 53.222, 54.940, 59.261, 61.288, 52.025, 43.728. Decode ms/token: uncapped 212.0, 209.5, 294.9, 321.7, 344.7, 410.1, 424.0, 487.8, 516.5, 522.8; capped 193.0, 204.2, 227.4, 282.1, 273.7, 272.6, 364.7, 375.6, 366.7, 433.6. The cap held at 2592 across the run (cpu7 max range 2592 down to thermal 1708; mid max 2803 down to 1920). Session 3 was skipped: root approval timed out twice for the cpu7 2400 + mid 2600 writes, so it was not applied or run.
+
+### Shipped cap flag and exact sysfs writes
+
+The cap is shipped as an explicit root flag, **not** as a default: `tools/qwen4-chat/clock_cap.sh` (deployed at `/data/local/tmp/qwen4chat/clock_cap.sh`). `adb shell` is uid 2000 and cannot write cpufreq sysfs (`system:system` 664), so `start.sh` cannot apply it without root. Phone stays uncapped unless a root user runs the flag explicitly:
+
+- Cap ON: root `sh /data/local/tmp/qwen4chat/clock_cap.sh --cpu7-2592` (alias `on`): writes `2016000` to cpu0-2 `scaling_max_freq`, `2803200` to cpu3-6 `scaling_max_freq`, and `2592000` to cpu7 `scaling_max_freq`. The script writes 2592000 directly because 2688000 is not an available frequency step; the kernel rounds 2688 down to 2592.
+- Cap OFF / required restore: root `sh /data/local/tmp/qwen4chat/clock_cap.sh --restore` (alias `off`): writes `2016000` to cpu0-2, `2803200` to cpu3-6, and `3187200` to cpu7. `--status` reads the three cluster caps.
+
+Gates exact on production SHA256 `9894b24df8485d69941dd8c0f1f9ca6796e6a9c0be053b8d59de0a35589ca8c2`: trace `815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad`, PPL `count=31 sum_nll=148.5033031716549`, prefix regression `PASS prefix regression: 4 then 6, healthz ok`. Production binary is unchanged from Turn 16; rollback `216e89d3...` at `/data/local/tmp/qwen4_stack_16k_cache_rollback_216e89d3`.
+
+Standing read: **sustained clock stability is worth more than any kernel change.** The cap adds no arithmetic path; it drops peak cpu7 by one step and the phone finishes hotter sessions with higher remaining clocks (+44% cpu7, +25% mid at end), cutting both prefill and decode sum. A lower ceiling costs a little peak speed but avoids the deep thermal drop that dominated Turn 15. No decode schedule or kernel tweak beat that effect.
+
+Final state: clocks uncapped full `2016000,2803200,3187200`; `charge_control_limit=4`; `usb/current_max=2000000`, `usb/input_current_limit=2000000`; `dumpsys battery reset`; clean KV backup restored; `/healthz=ok`; only production `:8090` listens; battery 25 C. Files `bench/agent_http_8k_cap_none.*`, `bench/agent_http_8k_cap7_2592.*`, `bench/energy_probe.py`, `tools/qwen4-chat/clock_cap.sh`.

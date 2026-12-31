@@ -151,7 +151,8 @@ def run(tag, extra_env):
     sampler = Sampler()
     sampler.start()
     time.sleep(1.5)
-    prompt = make_prompt(8000 - 24) + " the" * 500
+    suffix = int(os.environ.get("Q4_ENERGY_SUFFIX", "500"))
+    prompt = make_prompt(8000 - 24) + " the" * suffix
     resp, t0, t1 = post(prompt, 24)
     time.sleep(0.3)
     sampler.stop()
@@ -164,10 +165,10 @@ def run(tag, extra_env):
     pref_start = srv0 + (first - pms) / 1000.0
     ps = phase_stats(sampler.samples, pref_start, pref_end)
     ds = phase_stats(sampler.samples, pref_end, srv_end)
-    ptokens = 500; rtok = int(resp.get("tokens", 24))
+    ptokens = suffix; rtok = int(resp.get("tokens", 24))
     pwall = pms / 1000.0
     dwall = (ms - first) / 1000.0
-    summary = {"tag": tag, "env": extra_env, "request_wall_s": round(wall, 3),
+    summary = {"tag": tag, "env": extra_env, "suffix_tokens": suffix, "request_wall_s": round(wall, 3),
                "prompt_tokens": resp.get("prompt_tokens"), "reply_tokens": rtok,
                "prefill_ms": pms, "first_ms": first, "total_ms": ms,
                "prefill_wall_s": round(pwall, 3), "decode_wall_s": round(dwall, 3),
