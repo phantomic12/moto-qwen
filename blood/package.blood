@@ -78,6 +78,7 @@ Package {
             "q4_kv_state_load",
             "q4_kv_auto_save",
             "q4_kv_auto_load",
+            "q4_f32_copy",
             "q4_prefill_recr_layer",
             "q4_prefill_recr_layer_i16",
             "q4_prefill_hc_norm",

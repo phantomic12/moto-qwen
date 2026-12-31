@@ -3066,3 +3066,43 @@ Won all three pairs on long-turn total (deltas -534.7, -1,031.3, -527.8 ms), and
 | Long-turn total (53 tokens) | 45,852.6 | **44,821.2** | **-534.7** |
 
 Best paired long-turn total measured this turn: **43,887.585 ms** (pair 1 candidate; median of the three candidate runs 44,821.2 ms). Remaining gap to 36 s: **8.82 s** on the paired median (7.89 s on the best single pair). Production SHA256 is now `f28798f218ce9d8a506921d3150b8b3def45a3b29c61fa6c7125cd2591955666`, with both exactness gates and the prefix regression passing.
+
+## Turn 10: prompt-boundary KV snapshot for agent prefix reuse (shipped)
+
+### Part A: end-to-end baseline through production `:8090`
+
+Prompts were a raw transcript of repeated `the` words (one token per word) with the 24-token chat template, sent cold and then with the same transcript plus 40 `the` tokens appended; `max_tokens=8`, production env q8_0 KV, 16k context, 8 threads, batch 1024. The appended turn failed reuse at every size:
+
+| Size | Cold prefill ms | Appended prefill ms | Reused tokens | Appended decode ms/token | Appended wall s | Server log on appended turn |
+|---:|---:|---:|---:|---:|---:|---|
+| 2k | 93,633.9 | 98,627.4 | 0 | 215.7 | 101.372 | `cached=2007 lcp=2000 reuse=false start=0 np=2040` |
+| 4k | 194,589.1 | 207,648.3 | 0 | 229.8 | 212.122 | `cached=4007 lcp=4000 reuse=false start=0 np=4040` |
+| 8k | 451,383.4 | 466,242.2 | 0 | 354.6 | 475.636 | `cached=8007 lcp=8000 reuse=false start=0 np=8040` |
+
+Root cause: after a cold turn, decode advanced `cached_kv_n` to `np + generated_steps` (e.g. `cached=2007` for `np=2000`) and overwrote the prompt-boundary logits/state with post-decode state. The next prompt shares only `lcp=np` tokens, so `lcp < cached_kv_n` and the server rejected the prefix and re-prefilled the whole prompt.
+
+### Part B: prompt-boundary snapshot (shipped)
+
+In `blood/src/qwen4_stack.blood` serve loop, snapshot prompt-boundary logits, states, conv and ple before decode; restore them after decode; set `cached_ids` to the prompt ids only and `cached_kv_n = np`; save disk cache with `tokens=np`. KV positions `< np` stay valid, and positions `>= np` are overwritten by the next suffix prefill. Added C helper `q4_f32_copy` in `blood/src/q4_kv.c` and registered it in `blood/package.blood`.
+
+### Part C: exactness, gates and fixed timing
+
+Exactness: on the candidate test server at 2k, appended prompt B reused `start=2000 np=2040`; its dumped logits file SHA256 was `bcd3048cee83ffdca366783edadee76ae5c08d90d2ca5fb8693885418841063a`, byte-identical (`cmp` rc 0) to a fresh cold full-prompt B run, and both returned the same 8 greedy tokens (`" the the the the the the the the"`). Candidate binary gates: trace SHA256 `815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad`; PPL `count=31 sum_nll=148.5033031716549`; prefix regression `PASS prefix regression: 4 then 6, healthz ok`.
+
+Final measurements through production `:8090` on the installed fixed binary (server log confirms prompt-boundary saves `tokens=np` and appended reuse):
+
+| Size | Cold prefill ms | Appended prefill ms | Reused tokens | Appended decode ms/token | Appended wall s | Appended server log |
+|---:|---:|---:|---:|---:|---:|---|
+| 2k | 100,725.7 | 3,755.4 | 2,000 | 202.6 | 6.711 | `cached=2000 lcp=2000 reuse=true start=2000 np=2040` |
+| 4k | 219,077.2 | 3,546.1 | 4,000 | 253.0 | 8.836 | `cached=4000 lcp=4000 reuse=true start=4000 np=4040` |
+| 8k | 458,972.5 | 4,120.9 | 8,000 | 347.4 | 13.351 | `cached=8000 lcp=8000 reuse=true start=8000 np=8040` |
+
+Disk saves changed from `tokens=np+generated_steps` to prompt-boundary `tokens=np` (`tokens=2000`, `4000`, `8000` in the production log). Appended prefill at 8k dropped from 466,242 ms to 4,121 ms; wall dropped from 475.636 s to 13.351 s.
+
+### Shipped production state and under-5s verdict
+
+- New production SHA256: **`3aadae7a0eae4c963fd00a504f8629e5d99c4482c0760b4dceb49897a01b0715`** (`/data/local/tmp/qwen4_stack_16k_cache`)
+- Previous production saved as `/data/local/tmp/qwen4_stack_16k_cache_rollback_f28798f2`, SHA256 `f28798f218ce9d8a506921d3150b8b3def45a3b29c61fa6c7125cd2591955666`.
+- Installed binary gates: trace exact, PPL exact, prefix regression pass; `/healthz=ok`.
+
+**Under 5 s? No at 8k.** Appended 40-token turn wall time is **13.351 s**. Remaining cost at 8k: prompt encode/tokenize **6.521 s** (6,520.9 ms), new 40-token suffix prefill over 8k context **4.121 s** (4,120.9 ms), decode of the 8 generated tokens **2.432 s** (7 decode steps at 347.4 ms/token), HTTP/JSON overhead **0.277 s** (13.351 s wall minus 13.0737 s server ms). Prefix reuse removed 8,000 tokens of prefill; the remaining cost is mostly encode plus decode, not repeated prompt prefill.

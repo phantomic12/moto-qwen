@@ -2872,6 +2872,11 @@ static uint64_t q4_kv_state_load_path(const char *path, uint64_t model_hash,
 static void q4kv_touch_path(const char *path);
 
 /* Explicit env overrides keep their original behaviour; "0" disables. */
+void q4_f32_copy(float *dst, size_t dst_len, const float *src, size_t src_len) {
+    if (!dst || !src || dst_len < src_len || src_len == 0ULL) return;
+    if (dst != src) memcpy(dst, src, src_len * sizeof(float));
+}
+
 uint64_t q4_kv_state_save(uint64_t n_tokens, uint64_t model_hash,
                           const uint64_t *ids, size_t ids_len,
                           const float *logits, size_t logits_len,
