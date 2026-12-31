@@ -96,7 +96,7 @@ static inline void q4_cpu_relax(void) {
     __asm__ __volatile__("" ::: "memory");
 #endif
 }
-#define Q4_DEFAULT_PREFILL_THREADS 8
+#define Q4_DEFAULT_PREFILL_THREADS 7
 #define Q4_DEFAULT_DECODE_THREADS 5
 #define Q4_DEFAULT_PREFILL_PIN "FF"
 #define Q4_DEFAULT_DECODE_PIN "F8"

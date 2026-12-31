@@ -3329,3 +3329,57 @@ Because no new patch was kept, the same 4-query code was re-run for the 10-turn 
 | Fixed / other | 2.861 s | 3.040 s | +0.179 s |
 
 Per-turn decode ms/token in the recheck: 233.5, 254.6, 263.9, 324.6, 340.8, 371.5, 471.8, 468.6, 491.0, 485.1 at prompt depths 588, 1403, 2296, 3211, 4106, 4996, 5896, 6796, 7496, 7997. The +1.2% session difference is thermal/run variance with the same code; no regression was shipped. Production was restored to the Turn 14 SHA256 `216e89d3bf0b7c56f9e4c38ecce5d3fd46cd852ab9e5ff3b276f33584f502116`; KV dir restored to clean backup; `/healthz=ok`; only `:8090` listens. Gate state remains the Turn 14 exact gates (no new binary installed).
+
+## Turn 16: cooled session baseline, energy per token, 7-thread prefill default (2026-12-31)
+
+Charging/root: the phone could not be physically unplugged, so `usb.online=1` throughout. At the cooled baseline start `battery/charge_control_limit=0`, status `Not charging`, current 0 A, temperature 31.0 C, big-core caps top (cpu3 max 2803.2 MHz, cpu7 max 3187.2 MHz). Android changed the charge limit during the turn; both 10-turn sessions ended charging (+0.82 A and +0.87 A). Energy probe rows all started at current 0 A and every load sample had `current_now <= 0` (see table), so their joules are valid battery measurements. Battery power settings left unchanged except Android's own `charge_control_limit`, which ended back at 4; `usb/current_max=2000000`, `usb/input_current_limit=2000000`, `usb.online=1`. End temperature 38 C.
+
+### Cooled baseline (`s15cool`, production `216e89d3...`, 10 turns)
+
+Start 31.0 C, top max clocks 2803.2/3187.2 MHz, current 0 A (Not charging); battery 31 -> 38 C; sampled current -1.145..+0.871 A (charging at end). Previously reported hot baseline was median 57.814 s / total 547.402 s (Turn 14).
+
+| Metric | Hot baseline (Turn 14) | Cooled baseline (Turn 16) | Delta |
+|---|---:|---:|---:|
+| Median turn | 57.814 s | **55.809 s** | -2.005 s (-3.47%) |
+| Session total | 547.402 s | **536.177 s** | -11.225 s (-2.05%) |
+| Prefill sum | 449.276 s | 437.188 s | -12.088 s |
+| Decode sum | 95.265 s | 95.948 s | +0.683 s |
+| Fixed/other | 2.861 s | 3.041 s | +0.180 s |
+| Battery temperature | not logged | 31 -> 38 C | - |
+
+Per-turn wall (s): 36.048, 44.504, 50.167, 59.577, 55.564, 57.847, 63.547, 65.608, 56.054, 47.261. Decode ms/token: 226.8, 233.1, 266.6, 344.8, 339.7, 341.6, 444.5, 478.4, 479.3, 528.5. Replies 266 tokens; Min MemAvailable 4757-4926 MiB. Files `bench/agent_http_8k_cool.csv/.json/.telemetry.log/.server.log`.
+
+### Energy per token (8k base, 500 new suffix prefill, 24 decode tokens; `bench/energy_probe.py`)
+
+Sampler read uptime, battery temp, current_now, voltage_now, usb.online, all 8 `scaling_cur_freq`, and cpu3/cpu7 `scaling_max_freq` every ~0.15 s. J = sum(-current * voltage * dt). `current` = 8 prefill threads mask 0xFF, decode 5 threads 0xF8; `seven_ff` = 7 prefill threads mask 0xFF; `seven_7f` = 7 prefill threads mask 0x7F (cpu7 rests). Decode schedule was unchanged (5 threads 0xF8) in all rows. All rows had usb.online=1 and `current_now <= 0` during load; temperature is battery C.
+
+| Schedule | Phase | Wall s | J | Avg W | Tokens/J | Tokens/s | cpu7 MHz start/mid/end | Mid avg MHz start/mid/end | Temp C | Current A min..max |
+|---|---|---:|---:|---:|---:|---:|---|---|---|---|
+| current | prefill | 29.156 | 97.435 | 3.342 | **5.132** | 17.149 | 3187/2093/3187 | 614/2803/2323 | 30.0->31.0 | -1.744..0.000 |
+| current | decode | 5.494 | 15.289 | 2.783 | **1.570** | 4.368 | 3187/3187/3187 | 2803/2458/2707 | 31.0->31.0 | -0.874..-0.547 |
+| seven_ff | prefill | 27.121 | 65.426 | 2.412 | **7.642** | 18.436 | 3187/2726/3187 | 614/2189/2189 | 31.0->31.0 | -1.592..0.000 |
+| seven_ff | decode | 5.404 | 11.049 | 2.045 | **2.172** | 4.441 | 3187/3187/2093 | 941/1536/1786 | 31.0->31.0 | -0.554..-0.370 |
+| seven_7f | prefill | 29.008 | 68.000 | 2.344 | **7.353** | 17.236 | 3187/864/864 | 845/2803/2803 | 31.0->31.0 | -1.048..0.000 |
+| seven_7f | decode | 4.906 | 13.054 | 2.661 | **1.839** | 4.892 | 3187/3187/3187 | 1286/2803/2323 | 31.0->31.0 | -0.706..-0.477 |
+
+All three energy runs started at top max caps (2803.2/3187.2 MHz). In `seven_ff` the max caps dropped to 2188.8/2092.8 MHz at the end of decode, so its decode J/tok is lower partly from lower clocks; its prefill is the clean comparison. `seven_ff` wins prefill: **7.642 vs 5.132 tokens/J (+48.9%)**, 0.1309 vs 0.1949 J/token, and is faster (27.121 vs 29.156 s, 18.436 vs 17.149 tokens/s) at slightly lower mid-cluster clock. `seven_7f` also wins (7.353 tokens/J, +43.3%) but is slower (29.008 s) and has lower cpu7 clock (864 MHz, resting). Decision: make `seven_ff` the default prefill schedule (7 threads, mask 0xFF); old schedule is still selectable with `Q4_PREFILL_THREADS=8` (and pin/thread envs override as before). Files `bench/energy_current.json`, `bench/energy_seven_ff.json`, `bench/energy_seven_7f.json`, `bench/energy_probe.py`.
+
+### Shipped 7-thread default and cooled session (`s15p7`)
+
+Source change: `blood/src/qwen4_simd.c` `Q4_DEFAULT_PREFILL_THREADS` 8 -> 7 only (pre-existing local simd/gpu diff not committed). Candidate `prefill7` gates exact: trace `815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad`, PPL `count=31 sum_nll=148.5033031716549`, prefix regression `PASS prefix regression: 4 then 6, healthz ok`. Installed production SHA256 `9894b24df8485d69941dd8c0f1f9ca6796e6a9c0be053b8d59de0a35589ca8c2`; rollback `216e89d3...` at `/data/local/tmp/qwen4_stack_16k_cache_rollback_216e89d3`. Clean KV restored; `/healthz=ok`; only `:8090` listens.
+
+Cooled session `s15p7` start 31.0 C, top max caps 2803.2/3187.2 MHz; unlike the baseline start, battery was charging at +0.322 A (limit 0 but status Charging), so this session is labelled charging; battery 31 -> 38 C; current -1.579..+0.874 A. Files `bench/agent_http_8k_p7.csv/.json/.telemetry.log/.server.log`.
+
+| Metric | Cooled baseline (`s15cool`, 8 threads) | Cooled `s15p7` (7 threads) | Delta |
+|---|---:|---:|---:|
+| Median turn | 55.809 s | **55.490 s** | -0.319 s (-0.57%) |
+| Session total | 536.177 s | **534.266 s** | -1.911 s (-0.36%) |
+| Prefill sum | 437.188 s | 440.223 s | +3.035 s (+0.69%) |
+| Decode sum | 95.948 s | 91.290 s | -4.658 s (-4.86%) |
+| Fixed/other | 3.041 s | 2.754 s | -0.287 s |
+| End max caps cpu3/cpu7 | 1536.0/1248.0 MHz | 1785.6/1593.6 MHz | +16%/+28% |
+| Battery temperature | 31 -> 38 C | 31 -> 38 C | same |
+
+Per-turn wall (s): 35.365, 44.776, 49.974, 59.921, 56.228, 60.196, 62.631, 64.741, 54.751, 45.683. Decode ms/token: 220.9, 225.6, 239.2, 327.8, 331.8, 422.7, 415.7, 441.4, 430.1, 447.0. Replies 266 tokens; Min MemAvailable 4769-4916 MiB. The 7-thread prefill is slightly slower per chunk, but it ends with higher sustained clocks and wins decode sum by 4.7 s; net cooled session win is small (-0.36% total) while the energy-per-token win is large (+48.9%).
+
+Needs: physical unplug was not possible, and root charge-limit writes needed user approval that timed out twice; if true unplugged sustained-energy runs are wanted, unplug the cable or approve the root helper. Current production is the new binary with clean KV and charge limit back at 4.

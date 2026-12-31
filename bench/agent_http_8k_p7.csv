@@ -1,0 +1,11 @@
+turn,added,max_tokens,prompt_tokens,reused,new_tokens,reuse,lcp,encode_ms,prefill_ms,first_token_ms,decode_ms_per_token,turn_wall_s,reply_tokens,min_memavailable_mib,tool_call,reply_head
+1,user,64,589,0,589,no,11,41.773,26931.049,26972.823,220.868,35.365,36,4916,"add(17,25)=42",<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b> 25 </parameter> </function> </tool_call>
+2,tool,24,1403,589,814,yes,589,19.142,39044.01,39063.152,225.586,44.776,24,4889,,<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b>
+3,user,24,2296,1403,893,yes,1403,13.642,44058.196,44071.838,239.201,49.974,24,4868,,<tool_call> <function=add> <parameter=a> 17 </parameter> <parameter=b>
+4,user,64,3211,2296,915,yes,2296,19.688,47266.223,47285.912,327.751,59.921,38,4842,"add(123,456)=579",<tool_call> <function=add> <parameter=a> 123 </parameter> <parameter=b> 456 </parameter> </function> </tool_call>
+5,tool,24,4106,3211,895,yes,3211,23.984,48059.55,48083.535,331.794,56.228,24,4779,,<tool_call> <function=add> <parameter=a> 123 </parameter> <parameter=b>
+6,user,24,4996,4106,890,yes,4106,15.352,49780.597,49795.95,422.724,60.196,24,4805,,<tool_call> <function=add> <parameter=a> 123 </parameter> <parameter=b>
+7,user,24,5896,4996,900,yes,4996,19.283,52387.189,52406.473,415.73,62.631,24,4794,,<tool_call> <function=add> <parameter=a> 123 </parameter> <parameter=b>
+8,user,24,6796,5896,900,yes,5896,27.214,53866.853,53894.067,441.402,64.741,24,4778,,<tool_call> <function=add> <parameter=a> 123 </parameter> <parameter=b>
+9,user,24,7496,6796,700,yes,6796,25.983,44157.648,44183.632,430.064,54.751,24,4761,,<tool_call> <function=add> <parameter=a> 123 </parameter> <parameter=b>
+10,user,24,7997,7496,501,yes,7496,31.143,34671.415,34702.558,446.994,45.683,24,4769,,<tool_call> <function=add> <parameter=a> 123 </parameter> <parameter=b>
