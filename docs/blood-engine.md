@@ -3155,3 +3155,31 @@ At 8k, wall 4.838 s = encode 113.3 ms + suffix prefill 2,543.6 ms + decode 1,779
 - New production SHA256: **`906465c0f10faaebd269c54fac60e0f0ba0cef2e22ebf156f14273347929b189`** (`/data/local/tmp/qwen4_stack_16k_cache`).
 - Previous production saved as `/data/local/tmp/qwen4_stack_16k_cache_rollback_3aadae7a`, SHA256 `3aadae7a0eae4c963fd00a504f8629e5d99c4482c0760b4dceb49897a01b0715`.
 - Installed binary gates: 4-step greedy trace SHA256 `815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad`; PPL `count=31 sum_nll=148.5033031716549`; `PASS prefix regression: 4 then 6, healthz ok`; `/healthz=ok`.
+
+## Turn 12: prefill/decode setup audit (read-only, no change shipped)
+
+Audit target: setup work in the prefill and decode hot paths that repeats per token, layer, KV head or expert and scales with a larger table or lookup, in the same class as the Turn 11 tokenizer scan. Measurements used a symbol build with `simpleperf` and a temporary instrumented build on the phone; production was not restarted or changed.
+
+### Audit list and measured costs
+
+719-token agent prompt prefill profile: total prefill 33,641.9 ms, 440.05B cycles sampled. 8k cached append profile: suffix prefill 4,929.7 ms, decode 310.5 ms/token (7 steps), 41.18B cycles sampled. Profiled/symbol runs are slower than production; percentages are CPU-sample shares across worker threads.
+
+| Item | Where / how often | 719-token prefill cost | Decode at 8k cost | Verdict |
+|---|---|---:|---:|---|
+| `tensor_mt` / `find_tensor` linear scan of 911 tensor names | Once per tensor lookup: 840 calls in 719 prefill; 840 calls per decode token | 4.710 ms (5.607 us/call) | 1.344 ms/token (71.252 ms over 53 tokens; 1.600 us/call) | Kept; well below 200 ms. |
+| `q4_moe_fast_gu_tile()` uncached `getenv("Q4_PREFILL_MOE_GUT")` | Once per MoE gate row (512 rows per active expert group in fast gate/up path) | `getenv` total 0.21% CPU samples (~480 CPU-ms, ~60 ms wall across 8 threads); this is the main uncached per-row caller | `getenv` total 0.37% CPU samples (~341 CPU-ms, ~50 ms wall) on the 8k append run, mostly suffix prefill; small per decode token | Top cleanup candidate, but below 200 ms wall on both targets; not changed under time-box. |
+| `rope_head` calls `cos`/`sin` 32 times per call, no cached position table | 18 heads x 10 full-attention layers per token: 4.14M sin/cos in 719 prefill | `sin`+`cos` 0.03% CPU samples (~55 CPU-ms, main thread) | ~305k sin/cos over 53 tokens (~4 ms total) | Below 200 ms; no change. |
+| `prefill_attn_full` per-token prep loop: stack zero of `qn[4096]`/`gate[4096]`/`kn[512]`/`gated[4096]`, Q/K norm, RoPE, copy to batch buffers | 719 tokens x 10 full-attention layers | 172.703 ms wall (17.270 ms/layer, 10 calls) | Not separately timed; full-attention QKV/prep is inside the 310.5 ms/token decode total | Closest item to the 200 ms box, still below it; no change. |
+| `prefill_chunk` scratch `Vec.filled` (20 batch buffers) | Once per chunk (reused across all 40 layers) | 0.183 ms | n/a | Below 200 ms. |
+| `process_layer` per-layer `Vec.filled` allocations (3 of 6 timed) | 40 layers per token: 6,360 calls over 53 decode steps (120 calls/token) | n/a | 3.545 ms over 53 tokens (0.067 ms/token) | Negligible; below 200 ms. |
+| Blood `Env.var` lookups per token/layer (`q4_kv_env_on` inside token loop in `prefill_attn_full`, `gpu_experts_on` per decode layer, `prefill_batched_*_env`/`prefill_ffn_fast_env` per layer) | 7,190 `Q4_KV` lookups in 719 prefill plus per-layer toggles; decode `gpu_experts_on` 40 layers/token and `q4_kv_env_on` 10 layers/token | Included in the 0.21% `getenv` CPU share above | Included in the 0.37% `getenv` share (small) | Below 200 ms; no change. |
+| `q4_prefill_moe_layer` per-layer allocations/frees (`etok`, `ew`, `ids_all`, `wn_all`, `gsumall`, `bsumall`) and per-layer `getenv` toggles | 40 layers per chunk | `scudo` allocate/deallocate 0.00% of samples; `getenv` included above | n/a | Negligible; no change. |
+| `run_token`/`run_ffn` per-layer stack scratch zero and MoE elementwise/top-k loops | Per layer per decode token: stack arrays ~240 KB/layer (~9.6 MB/token); top-k 8 passes over 256 experts (81,920 comparisons/token); `argmax_v` scans 248,320 logits once/token | n/a | Contained in `ffn_other` 6.670 ms/token and `sampling_head` 12.893 ms/token (53-token audit profile); no single setup item >200 ms | Scans are small/inherent (argmax is the required single pass over logits); no change. |
+| `q4_kv` per-thread TLS score/accumulator buffers | Once per worker thread | Once; no per-token repeat | Once; no repeat | Not a repeat cost. |
+| `top5` diagnostic formatting | Diagnostic path only, not used by serving | n/a | n/a | Not in hot path. |
+
+### Verdict
+
+No audited prefill/decode setup item exceeds about 200 ms on the 719-token prefill or on decode at 8k. The largest measured wall item is the 172.7 ms `prefill_attn_full` per-token prep loop over the 719-token prompt; the largest repeated lookup waste is the uncached per-row `q4_moe_fast_gu_tile()` environment lookup, worth about 60 ms wall on the 719 prefill (and about 50 ms wall on the 8k append run). Both are below the time-box, so no source change, gates rerun, binary install or production remeasurement was done this turn.
+
+Production remains SHA256 `906465c0f10faaebd269c54fac60e0f0ba0cef2e22ebf156f14273347929b189` with `/healthz=ok`; Turn 11 gates (trace exact, PPL exact, prefix regression pass) and the Turn 11 cached 8k append result (4.838 s) are unchanged.
