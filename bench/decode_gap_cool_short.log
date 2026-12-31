@@ -1,0 +1,36 @@
+2026/12/31 05:31:17 blood child started pid=13499
+2026/12/31 05:31:17 qwen4-chat listening on 127.0.0.1:8090
+chat_template: loaded 11373 bytes from model
+qwen4_stack SERVE ready maxseq=16384
+kv_load: ok path=/data/local/tmp/q4android/kv_gap_probe/base.kv tokens=8000 model_hash=abbc233b93a56fed cfg_hash=8154cd3fda0f1581
+kv_restore: ok path=/data/local/tmp/q4android/kv_gap_probe/base.kv tokens=8000 ms=99
+serve_prefix: cached=8000 lcp=8000 reuse=true start=8000 np=8040
+q4_phase: phase=prefill threads=8 mask=0xff
+q4_phase: phase=decode threads=5 mask=0xf8
+decode_step_log: run_ms=282.567 gap_ms=0.000 cpu_khz=787200,787200,787200,1651200,1651200,1651200,1651200,2092800
+decode_step_log: run_ms=288.506 gap_ms=289.427 cpu_khz=556800,556800,556800,1785600,1785600,1785600,1785600,2092800
+decode_step_log: run_ms=367.268 gap_ms=367.982 cpu_khz=556800,556800,556800,2188800,2188800,2188800,2188800,2092800
+decode_step_log: run_ms=432.183 gap_ms=432.791 cpu_khz=556800,556800,556800,2188800,2188800,2188800,2188800,864000
+decode_step_log: run_ms=247.203 gap_ms=247.940 cpu_khz=556800,556800,556800,1785600,1785600,1785600,1785600,2092800
+decode_step_log: run_ms=232.683 gap_ms=233.396 cpu_khz=556800,556800,556800,1920000,1920000,1920000,1920000,2092800
+decode_step_log: run_ms=240.965 gap_ms=241.655 cpu_khz=556800,556800,556800,2188800,2188800,2188800,2188800,2092800
+decode_step_log: run_ms=231.125 gap_ms=231.749 cpu_khz=556800,556800,556800,1785600,1785600,1785600,1785600,2092800
+decode_step_log: run_ms=243.602 gap_ms=244.311 cpu_khz=556800,556800,556800,1785600,1785600,1785600,1785600,2092800
+decode_step_log: run_ms=250.271 gap_ms=250.987 cpu_khz=556800,556800,556800,1920000,1920000,1920000,1920000,2092800
+decode_step_log: run_ms=224.578 gap_ms=225.250 cpu_khz=556800,556800,556800,1785600,1785600,1785600,1785600,2092800
+decode_step_log: run_ms=251.297 gap_ms=252.007 cpu_khz=556800,556800,556800,2054400,2054400,2054400,2054400,2092800
+decode_step_log: run_ms=237.893 gap_ms=238.542 cpu_khz=556800,556800,556800,1920000,1920000,1920000,1920000,2092800
+decode_step_log: run_ms=221.670 gap_ms=222.342 cpu_khz=556800,556800,556800,2188800,2188800,2188800,2188800,2092800
+decode_step_log: run_ms=260.279 gap_ms=260.893 cpu_khz=556800,556800,556800,1651200,1651200,1651200,1651200,2092800
+decode_step_log: run_ms=315.930 gap_ms=316.637 cpu_khz=556800,556800,556800,2054400,2054400,2054400,2054400,2092800
+decode_step_log: run_ms=241.162 gap_ms=241.806 cpu_khz=556800,556800,556800,2188800,2188800,2188800,2188800,2092800
+decode_step_log: run_ms=276.195 gap_ms=276.807 cpu_khz=556800,556800,556800,1536000,1536000,1536000,1536000,2092800
+decode_step_log: run_ms=248.091 gap_ms=248.820 cpu_khz=556800,556800,556800,2054400,2054400,2054400,2054400,2092800
+decode_step_log: run_ms=246.023 gap_ms=246.734 cpu_khz=556800,556800,556800,2188800,2188800,2188800,2188800,2092800
+decode_step_log: run_ms=229.477 gap_ms=230.092 cpu_khz=556800,556800,556800,2188800,2188800,2188800,2188800,2092800
+decode_step_log: run_ms=266.952 gap_ms=267.625 cpu_khz=556800,556800,556800,1785600,1785600,1785600,1785600,2092800
+decode_step_log: run_ms=225.888 gap_ms=226.599 cpu_khz=556800,556800,556800,1401600,1401600,1401600,1401600,2092800
+decode_expert_io tokens=23 layers_per_token=40.0 bytes_per_token=231211008 reads_per_token=960.00 io_ms_per_token=164.134 wait_ms_per_token=30.264 compute_ms_per_token=44.896 wall_ms_per_token=75.160 flags=coalesce:0,prefetch:1,profile:0,advise:0
+kv_save: ok path=/data/local/tmp/q4android/kv_gap_probe/1ee22d8a71233c36.kv tokens=8040 bytes=154691520 model_hash=abbc233b93a56fed cfg_hash=8154cd3fda0f1581
+kv_save_turn: ok=1 path=auto tokens=8040 ms=230
+2026/12/31 05:31:28 POST /chat max_tokens=24 prompt_bytes=32190 -> prompt_tokens=8040 tokens=24 ms=10533.0 first_token_ms=4419.6 http_ms=10767.7

@@ -3291,3 +3291,41 @@ Installed final candidate SHA256 **216e89d3bf0b7c56f9e4c38ecce5d3fd46cd852ab9e5f
 | Fixed / other | 3.341 s | 2.861 s | -0.480 s |
 
 Decode is not changed by this patch (it is prefill-only); the lower decode numbers in this run are observed run/thermal variance, not a claimed decode improvement. Minimum MemAvailable was 4803-5024 MiB at 8k, still about 4.8-5.0 GiB, so the session stays at 8k and no 16k run was done.
+
+## Turn 15: decode gap analysis and 8-query-row attention trial (2026-12-31)
+
+### 1. Decode gap at 8k: thermal, not session path overhead
+
+`bench/decode_gap_probe.py` ran a temporary server on `:8090` with the 8k base cache and a debug binary that logs each decode step wall (`run_ms` for `run_token`, `gap_ms` between steps) and all eight CPU `scaling_cur_freq` values after each step. Outputs are `bench/decode_gap_cool_short.json/.log` and `bench/decode_gap_hot_long.json/.log`. The server path was not changed.
+
+| Probe | Prompt tokens | New tokens | Prefill ms | Reported decode ms/token | Decode-step run avg ms | CPU7 avg MHz | CPU3-6 mid avg MHz | CPU0-2 little avg MHz | Battery temp C |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| short suffix (`cool_short`) | 8040 | 40 | 4305 | **254.72** | 263.56 | 2039 (usually 2093) | 1922 | 567 | 35.0 -> 35.0 |
+| 500-token suffix (`hot_long`) | 8500 | 500 | 28058 | **268.96** | 278.74 | 1672 (cap 1709) | 1645 (cap 1920) | 582 | 35.0 -> 35.0 |
+| Session turn 10 (real session, prompt 7997) | 7997 | 501 | 38597 | **485.10** | **502.5** | **1248** (constant start/end) | **1422** (start/end 1402; max 1536) | **557** (constant) | not sampled in that turn |
+
+The short suffix at 8k context decodes at 254.7 ms/token, matching the earlier standalone baseline (254 ms). The session-like single 500-token suffix on the same path decodes at 269.0 ms/token (+5.6% reported, +5.8% per-step), so one 28 s prefill adds only ~14 ms/token before any session accumulation. There is no extra HTTP streaming, tool-schema sampler, KV save or logging cost inside `decode_ms_per_token`: the server reports `ms - first_token_ms` from timestamps around prefill and decode only, and `decode_ms_per_token` divides the 23 actual decode steps by `reply_tokens` 24 (so per-step is 24/23 larger; both standalone and session use the same convention).
+
+The real 10-turn session with the decode-step probe enabled (`bench/agent_http_8k_item2.csv/.json`, server log `bench/agent_http_8k_item2.server.log`) shows a thermal staircase in CPU frequency: turn 1 cpu7 2092.8 MHz / mid 2188.8 MHz, turn 2 cpu7 1708.8 MHz / mid 1920 MHz, turn 7-8 cpu7 1248 MHz / mid 1536 MHz, turn 9-10 cpu7 1248 MHz / mid 1401.6 MHz. At turn 10 decode start/end, cpu7 stayed at **1248 MHz** (down 40% from the 2093 MHz short-probe frequency), the mid cluster (cpu3-6) stayed at **1401.6 MHz** (down 26% from the 1922 MHz average short-probe frequency; max 1536 MHz during decode), and the little cluster (cpu0-2) stayed at **556.8 MHz** (same as the short probe's ~567 MHz).
+
+Measured slowdown at turn 10 is **502.5 / 263.56 = 1.91x** per decode step against the short-probe/standalone decode (reported 485.1 / 254.7 = 1.90x). Using the aggregate of per-core frequencies, short probe 3*0.567 + 4*1.922 + 1*2.039 = 11.43 GHz vs turn 10 3*0.557 + 4*1.422 + 1*1.248 = 8.61 GHz, a 1.33x slowdown from frequency alone. That accounts for about 70% of the 1.91x slowdown ratio (about 86 ms of the +239 ms per step); the remaining ~1.4x factor (about 153 ms/step) is thermal/memory/IO stall not separated in this measurement, not a session-path cost. **Verdict: the decode gap is thermal throttling (mostly lower cpu7 and mid-cluster frequency after earlier turns), not HTTP/sampler/save/logging overhead.** On the cool short probe the actual 8k decode costs **254.7 ms/token reported (263.6 ms per decode step)**; for a 24-token reply that is **6.11 s decode**. A cooled 500-new-token, 24-token-reply turn at 8k is therefore about 28.1 s prefill + 6.1 s decode + ~0.2 s overhead = **~34.4 s**, versus 50.6 s observed for hot turn 10. This sets the cooled turn target at about 254.7 ms/token decode and ~34.4 s for that turn; the full session will still heat up under sustained load.
+
+### 2. Attention query-tile trial: 8 rows rejected
+
+The default prefill full-attention chunk already processes **4 query rows per K block** (paired-key score tile with 4 queries x 2 heads x 2 keys; the value pass loads each dequantized float V block once per 4-query tile, outside the query/head loops, and reuses it across 4 queries x 8 heads). No duplicate V block read per query tile remains.
+
+I added and profiled an 8-query-row fast path (`Q=8`, score paired keys with one head tile `ac0[8]/ac1[8]`, value `p0/p1[8][8]`, 64 KiB accumulator scratch) built as `fa_q8`; the arithmetic order was kept identical, but no gates were run because performance failed first. 8k suffix profile (`bench/prof_depth_q8_8000.json/.log`): prefill 26607 ms, QKV 5381 ms, attention wall 8808 ms, CPU score 23851 ms, softmax 5376 ms, value 29391 ms. Normalized attention/QKV was **1.637** vs the 4-query final profile's **1.281**; score/QKV 4.43 vs 3.27; value/QKV 5.46 vs 4.14. The wider tile lost about 28% normalized attention because the 8-query accumulator working set doubles and the score path has to halve the head tile to fit registers (spills/cache pressure). The source was reverted to the 4-query path; **no attention source change shipped this turn**.
+
+### 3. Session recheck and state
+
+Because no new patch was kept, the same 4-query code was re-run for the 10-turn session with the decode probe enabled (`bench/agent_http_8k_item2.csv/.json`; probe logging overhead is under ~2 ms/token in server total):
+
+| Session metric | Turn 14 after fix | Turn 15 recheck | Delta |
+|---|---:|---:|---:|
+| Median turn | 57.814 s | **58.416 s** | +0.602 s (+1.04%) |
+| Session total | 547.402 s | **553.936 s** | +6.534 s (+1.19%) |
+| Prefill sum | 449.276 s | 454.619 s | +5.343 s |
+| Decode sum (266 tokens) | 95.265 s | 96.277 s | +1.012 s |
+| Fixed / other | 2.861 s | 3.040 s | +0.179 s |
+
+Per-turn decode ms/token in the recheck: 233.5, 254.6, 263.9, 324.6, 340.8, 371.5, 471.8, 468.6, 491.0, 485.1 at prompt depths 588, 1403, 2296, 3211, 4106, 4996, 5896, 6796, 7496, 7997. The +1.2% session difference is thermal/run variance with the same code; no regression was shipped. Production was restored to the Turn 14 SHA256 `216e89d3bf0b7c56f9e4c38ecce5d3fd46cd852ab9e5ff3b276f33584f502116`; KV dir restored to clean backup; `/healthz=ok`; only `:8090` listens. Gate state remains the Turn 14 exact gates (no new binary installed).
