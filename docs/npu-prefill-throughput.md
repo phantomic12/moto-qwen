@@ -172,6 +172,19 @@ payloads at 2.5 GB/s or more inside the engine, or fewer and larger payload
 reads per block (for example a persistent preloaded payload cache or a direct
 path into the QNN weights buffer).
 
+Update 2027-01-01: the ring4 MoE path was revisited with a fixed CPU
+batched-MoE double-add bug and a 36-of-40-block quality split (CPU holds
+blocks 2, 4, 9, 20). On the 719-token prompt with production-default 7
+prefill threads, best36 total prefill was 34.90 s vs CPU 32.30 s (+8.07%
+slower) in the profiled pair, and 35.03 s vs CPU 32.61 s (+7.44% slower) in
+the first pair; MoE total was 16.78 s NPU vs 12.77 s CPU. Quality: B=31
+`sum_nll=148.51371967278746` vs CPU `148.5033031716549` (+0.007%), B=255
+regressed to `710.700728345465` vs `708.2320104637785` (+0.349%), B=1024 was
+`2274.8453702137017` vs `2276.7647116676585` (-0.084%). `Q4_MOE_NPU` stays
+off and no deploy was made. This MoE stream path is **closed on speed as
+well as accuracy** on the current design: do not retry it. Full numbers and
+caveats are in `docs/npu-dense.md` section 10.16.
+
 ## Verdict
 
 Measured: one real IQ1_S expert gate+up packed W4 executes at 36.1 / 143.3 /

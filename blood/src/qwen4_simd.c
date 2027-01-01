@@ -20553,7 +20553,7 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
     }
     uint64_t w_dec_bytes = 0, w_uniq_bytes = 0, w_gu_rows = 0, w_down_rows = 0, w_experts = 0;
     int batch_done = 0;
-    if (q4_moe_batch_enabled() && !moe_npu_on && !gpu_done && !reader_started && !waste_log) {
+    if (q4_moe_batch_enabled() && !npu_block_done && !moe_npu_on && !gpu_done && !reader_started && !waste_log) {
         batch_done = q4_moe_experts_batched(il, gate_op, down_op, ng, elist, eoff,
             etok, ew, q8all, qdall, bsall, gsumall, bsumall,
             w, w_gate, w_up, w_down, gate_stride, gate_rb, down_stride, down_rb, B, out);

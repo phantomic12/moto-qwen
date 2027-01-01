@@ -1,0 +1,121 @@
+2027/01/01 06:15:50 blood child started pid=16037
+2027/01/01 06:15:50 qwen4-chat listening on 127.0.0.1:18081
+chat_template: loaded 11373 bytes from model
+qwen4_stack SERVE ready maxseq=16384
+kv_cache: miss dir=/data/local/tmp/qnn-moetest/kv_npu_1798784151 prompt_tokens=719 inproc=0
+serve_prefix: cached=0 lcp=0 reuse=false start=0 np=719
+q4_phase: phase=prefill threads=7 mask=0xff
+moe_npu_stream: blk=0 B=719 experts=198 passes=242 bg=64 total_ms=423.7 setup_ms=44.7 wait_copy_ms=97.3 wait_acc_ms=1.9 exec_ms=241.3 copy_ms=0.0 pread_ms=942.0 memcpy_ms=78.1 rd_span_ms=341.7 d0_ms=335.5 d1_ms=341.7 prep_ms=11.2 acc_ms=25.6 calls=242 rss_kb=375284 ring=4 rd_qwait_ms=386.8 copy_wait_rd_ms=208.7 copy_wait_ctx_ms=420.7 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+moe_npu_stream: blk=1 B=719 experts=170 passes=222 bg=64 total_ms=446.4 setup_ms=92.7 wait_copy_ms=86.7 wait_acc_ms=2.1 exec_ms=222.3 copy_ms=0.0 pread_ms=816.5 memcpy_ms=73.0 rd_span_ms=318.7 d0_ms=316.7 d1_ms=318.7 prep_ms=12.2 acc_ms=27.0 calls=222 rss_kb=479068 ring=4 rd_qwait_ms=437.1 copy_wait_rd_ms=198.2 copy_wait_ctx_ms=398.8 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+moe_npu_stream: cannot open /data/local/tmp/qnn-moetest/best36_data/l11_blk2_dense.bin
+moe_npu_stream: blk=3 B=719 experts=158 passes=217 bg=64 total_ms=295.5 setup_ms=42.2 wait_copy_ms=11.3 wait_acc_ms=0.0 exec_ms=210.7 copy_ms=0.0 pread_ms=477.8 memcpy_ms=59.8 rd_span_ms=226.5 d0_ms=225.5 d1_ms=223.8 prep_ms=7.6 acc_ms=24.4 calls=217 rss_kb=772184 ring=4 rd_qwait_ms=403.0 copy_wait_rd_ms=9.8 copy_wait_ctx_ms=393.1 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+moe_npu_stream: cannot open /data/local/tmp/qnn-moetest/best36_data/l11_blk4_dense.bin
+moe_npu_stream: blk=5 B=719 experts=152 passes=212 bg=64 total_ms=304.9 setup_ms=57.2 wait_copy_ms=6.9 wait_acc_ms=1.5 exec_ms=205.6 copy_ms=0.0 pread_ms=438.2 memcpy_ms=67.6 rd_span_ms=222.8 d0_ms=219.6 d1_ms=220.2 prep_ms=8.6 acc_ms=26.6 calls=212 rss_kb=956768 ring=4 rd_qwait_ms=432.7 copy_wait_rd_ms=25.7 copy_wait_ctx_ms=368.6 wait_exec_ms=0.0 submit_ms=0.1 readers=4
+moe_npu_stream: blk=6 B=719 experts=137 passes=193 bg=64 total_ms=295.8 setup_ms=58.0 wait_copy_ms=8.6 wait_acc_ms=4.9 exec_ms=193.6 copy_ms=0.0 pread_ms=433.9 memcpy_ms=60.6 rd_span_ms=196.4 d0_ms=196.4 d1_ms=192.7 prep_ms=7.6 acc_ms=25.5 calls=193 rss_kb=986388 ring=4 rd_qwait_ms=329.1 copy_wait_rd_ms=27.3 copy_wait_ctx_ms=356.6 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+moe_npu_stream: blk=7 B=719 experts=145 passes=203 bg=64 total_ms=315.4 setup_ms=67.9 wait_copy_ms=3.1 wait_acc_ms=0.0 exec_ms=205.9 copy_ms=0.0 pread_ms=413.8 memcpy_ms=66.8 rd_span_ms=221.4 d0_ms=221.4 d1_ms=214.6 prep_ms=9.6 acc_ms=24.5 calls=203 rss_kb=1016480 ring=4 rd_qwait_ms=440.7 copy_wait_rd_ms=16.7 copy_wait_ctx_ms=371.5 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+moe_npu_stream: blk=8 B=719 experts=166 passes=217 bg=64 total_ms=339.8 setup_ms=71.1 wait_copy_ms=19.5 wait_acc_ms=3.7 exec_ms=212.6 copy_ms=0.0 pread_ms=554.7 memcpy_ms=67.3 rd_span_ms=228.4 d0_ms=227.3 d1_ms=227.6 prep_ms=9.9 acc_ms=35.8 calls=217 rss_kb=1045388 ring=4 rd_qwait_ms=332.6 copy_wait_rd_ms=27.7 copy_wait_ctx_ms=377.8 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+moe_npu_stream: cannot open /data/local/tmp/qnn-moetest/best36_data/l11_blk9_dense.bin
+moe_npu_stream: blk=10 B=719 experts=168 passes=220 bg=64 total_ms=354.1 setup_ms=77.2 wait_copy_ms=17.0 wait_acc_ms=0.1 exec_ms=219.7 copy_ms=0.0 pread_ms=503.4 memcpy_ms=69.0 rd_span_ms=243.5 d0_ms=238.2 d1_ms=241.1 prep_ms=10.7 acc_ms=30.5 calls=220 rss_kb=1226776 ring=4 rd_qwait_ms=448.8 copy_wait_rd_ms=33.0 copy_wait_ctx_ms=416.3 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+moe_npu_stream: blk=11 B=719 experts=149 passes=204 bg=64 total_ms=392.7 setup_ms=81.2 wait_copy_ms=70.8 wait_acc_ms=1.8 exec_ms=203.6 copy_ms=0.0 pread_ms=725.2 memcpy_ms=61.1 rd_span_ms=277.1 d0_ms=277.1 d1_ms=273.2 prep_ms=9.7 acc_ms=26.3 calls=204 rss_kb=1257348 ring=4 rd_qwait_ms=361.9 copy_wait_rd_ms=179.2 copy_wait_ctx_ms=347.8 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+moe_npu_stream: blk=12 B=719 experts=163 passes=219 bg=64 total_ms=407.4 setup_ms=73.9 wait_copy_ms=80.1 wait_acc_ms=0.0 exec_ms=221.8 copy_ms=0.0 pread_ms=834.1 memcpy_ms=74.1 rd_span_ms=293.1 d0_ms=290.8 d1_ms=290.3 prep_ms=7.9 acc_ms=26.5 calls=219 rss_kb=1286620 ring=4 rd_qwait_ms=314.6 copy_wait_rd_ms=188.1 copy_wait_ctx_ms=348.2 wait_exec_ms=0.0 submit_ms=0.1 readers=4
+moe_npu_stream: blk=13 B=719 experts=162 passes=216 bg=64 total_ms=417.9 setup_ms=96.4 wait_copy_ms=71.6 wait_acc_ms=2.8 exec_ms=213.3 copy_ms=0.0 pread_ms=758.1 memcpy_ms=69.2 rd_span_ms=293.0 d0_ms=292.9 d1_ms=289.6 prep_ms=11.1 acc_ms=29.9 calls=216 rss_kb=1316416 ring=4 rd_qwait_ms=384.1 copy_wait_rd_ms=173.5 copy_wait_ctx_ms=368.7 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+moe_npu_stream: blk=14 B=719 experts=215 passes=266 bg=64 total_ms=381.4 setup_ms=59.5 wait_copy_ms=15.8 wait_acc_ms=9.7 exec_ms=258.4 copy_ms=0.0 pread_ms=599.4 memcpy_ms=87.4 rd_span_ms=290.7 d0_ms=286.5 d1_ms=287.5 prep_ms=9.4 acc_ms=32.4 calls=266 rss_kb=1346416 ring=4 rd_qwait_ms=533.4 copy_wait_rd_ms=49.6 copy_wait_ctx_ms=463.6 wait_exec_ms=0.0 submit_ms=0.1 readers=4
+moe_npu_stream: blk=15 B=719 experts=169 passes=209 bg=64 total_ms=323.3 setup_ms=78.5 wait_copy_ms=9.8 wait_acc_ms=1.2 exec_ms=204.6 copy_ms=0.0 pread_ms=491.9 memcpy_ms=64.4 rd_span_ms=216.1 d0_ms=216.1 d1_ms=209.7 prep_ms=8.6 acc_ms=29.2 calls=209 rss_kb=1376224 ring=4 rd_qwait_ms=344.0 copy_wait_rd_ms=20.7 copy_wait_ctx_ms=369.0 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+moe_npu_stream: blk=16 B=719 experts=169 passes=218 bg=64 total_ms=312.8 setup_ms=56.6 wait_copy_ms=14.6 wait_acc_ms=2.7 exec_ms=210.0 copy_ms=0.0 pread_ms=500.1 memcpy_ms=70.4 rd_span_ms=227.3 d0_ms=226.5 d1_ms=223.6 prep_ms=9.4 acc_ms=26.3 calls=218 rss_kb=1406160 ring=4 rd_qwait_ms=389.7 copy_wait_rd_ms=39.8 copy_wait_ctx_ms=374.9 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+moe_npu_stream: blk=17 B=719 experts=159 passes=209 bg=64 total_ms=327.3 setup_ms=74.9 wait_copy_ms=11.1 wait_acc_ms=0.0 exec_ms=206.4 copy_ms=0.0 pread_ms=523.4 memcpy_ms=58.5 rd_span_ms=227.2 d0_ms=225.1 d1_ms=223.1 prep_ms=8.2 acc_ms=27.5 calls=209 rss_kb=1435336 ring=4 rd_qwait_ms=357.4 copy_wait_rd_ms=47.1 copy_wait_ctx_ms=364.2 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+moe_npu_stream: blk=18 B=719 experts=203 passes=251 bg=64 total_ms=361.7 setup_ms=72.1 wait_copy_ms=10.4 wait_acc_ms=1.2 exec_ms=245.8 copy_ms=0.0 pread_ms=612.5 memcpy_ms=78.4 rd_span_ms=265.7 d0_ms=263.2 d1_ms=263.8 prep_ms=9.8 acc_ms=23.8 calls=251 rss_kb=1464752 ring=4 rd_qwait_ms=425.5 copy_wait_rd_ms=22.3 copy_wait_ctx_ms=451.2 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+moe_npu_stream: blk=19 B=719 experts=177 passes=226 bg=64 total_ms=338.2 setup_ms=71.4 wait_copy_ms=2.7 wait_acc_ms=1.2 exec_ms=221.0 copy_ms=0.0 pread_ms=506.0 memcpy_ms=67.0 rd_span_ms=239.4 d0_ms=239.4 d1_ms=232.3 prep_ms=10.2 acc_ms=29.7 calls=226 rss_kb=1494596 ring=4 rd_qwait_ms=418.4 copy_wait_rd_ms=21.8 copy_wait_ctx_ms=405.9 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+moe_npu_stream: cannot open /data/local/tmp/qnn-moetest/best36_data/l11_blk20_dense.bin
+moe_npu_stream: blk=21 B=719 experts=181 passes=226 bg=64 total_ms=338.5 setup_ms=66.5 wait_copy_ms=7.5 wait_acc_ms=0.0 exec_ms=222.3 copy_ms=0.0 pread_ms=527.8 memcpy_ms=75.8 rd_span_ms=246.9 d0_ms=246.9 d1_ms=239.0 prep_ms=11.5 acc_ms=27.1 calls=226 rss_kb=1685708 ring=4 rd_qwait_ms=426.0 copy_wait_rd_ms=32.1 copy_wait_ctx_ms=401.0 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+moe_npu_stream: blk=22 B=719 experts=173 passes=221 bg=64 total_ms=324.2 setup_ms=71.8 wait_copy_ms=6.5 wait_acc_ms=0.0 exec_ms=213.9 copy_ms=0.0 pread_ms=517.8 memcpy_ms=63.7 rd_span_ms=226.2 d0_ms=224.9 d1_ms=218.4 prep_ms=9.4 acc_ms=22.2 calls=221 rss_kb=1715148 ring=4 rd_qwait_ms=360.0 copy_wait_rd_ms=30.3 copy_wait_ctx_ms=381.2 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+moe_npu_stream: blk=23 B=719 experts=167 passes=220 bg=64 total_ms=318.4 setup_ms=55.3 wait_copy_ms=12.9 wait_acc_ms=4.2 exec_ms=214.2 copy_ms=0.0 pread_ms=527.3 memcpy_ms=68.8 rd_span_ms=237.2 d0_ms=233.6 d1_ms=235.7 prep_ms=9.3 acc_ms=29.2 calls=220 rss_kb=1745196 ring=4 rd_qwait_ms=400.6 copy_wait_rd_ms=29.7 copy_wait_ctx_ms=400.7 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+moe_npu_stream: blk=24 B=719 experts=155 passes=213 bg=64 total_ms=397.5 setup_ms=104.4 wait_copy_ms=52.8 wait_acc_ms=0.7 exec_ms=209.2 copy_ms=0.0 pread_ms=649.3 memcpy_ms=69.9 rd_span_ms=257.8 d0_ms=256.2 d1_ms=256.6 prep_ms=8.5 acc_ms=26.5 calls=213 rss_kb=1776160 ring=4 rd_qwait_ms=363.0 copy_wait_rd_ms=115.2 copy_wait_ctx_ms=368.8 wait_exec_ms=0.0 submit_ms=0.1 readers=4
+moe_npu_stream: blk=25 B=719 experts=183 passes=230 bg=64 total_ms=437.9 setup_ms=91.3 wait_copy_ms=77.3 wait_acc_ms=0.6 exec_ms=233.4 copy_ms=0.0 pread_ms=821.7 memcpy_ms=74.9 rd_span_ms=318.5 d0_ms=315.3 d1_ms=316.1 prep_ms=9.7 acc_ms=25.4 calls=230 rss_kb=1805744 ring=4 rd_qwait_ms=428.2 copy_wait_rd_ms=185.1 copy_wait_ctx_ms=399.6 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+moe_npu_stream: blk=26 B=719 experts=201 passes=248 bg=64 total_ms=362.5 setup_ms=72.4 wait_copy_ms=11.6 wait_acc_ms=0.0 exec_ms=242.1 copy_ms=0.0 pread_ms=578.4 memcpy_ms=88.6 rd_span_ms=266.7 d0_ms=266.7 d1_ms=263.2 prep_ms=9.1 acc_ms=24.7 calls=248 rss_kb=1835116 ring=4 rd_qwait_ms=468.4 copy_wait_rd_ms=44.1 copy_wait_ctx_ms=412.5 wait_exec_ms=0.0 submit_ms=0.1 readers=4
+moe_npu_stream: blk=27 B=719 experts=187 passes=230 bg=64 total_ms=333.3 setup_ms=68.3 wait_copy_ms=6.0 wait_acc_ms=0.4 exec_ms=226.1 copy_ms=0.0 pread_ms=541.4 memcpy_ms=75.5 rd_span_ms=240.6 d0_ms=238.4 d1_ms=237.3 prep_ms=10.7 acc_ms=28.2 calls=230 rss_kb=1865116 ring=4 rd_qwait_ms=397.2 copy_wait_rd_ms=26.5 copy_wait_ctx_ms=396.7 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+moe_npu_stream: blk=28 B=719 experts=183 passes=232 bg=64 total_ms=459.8 setup_ms=107.7 wait_copy_ms=82.3 wait_acc_ms=0.8 exec_ms=233.0 copy_ms=0.0 pread_ms=904.6 memcpy_ms=71.8 rd_span_ms=326.6 d0_ms=324.0 d1_ms=325.6 prep_ms=9.0 acc_ms=32.2 calls=232 rss_kb=1894864 ring=4 rd_qwait_ms=380.9 copy_wait_rd_ms=203.2 copy_wait_ctx_ms=391.0 wait_exec_ms=0.0 submit_ms=0.1 readers=4
+moe_npu_stream: blk=29 B=719 experts=193 passes=242 bg=64 total_ms=369.6 setup_ms=69.1 wait_copy_ms=17.6 wait_acc_ms=1.0 exec_ms=238.0 copy_ms=0.0 pread_ms=545.2 memcpy_ms=71.4 rd_span_ms=275.6 d0_ms=275.6 d1_ms=265.8 prep_ms=13.1 acc_ms=27.3 calls=242 rss_kb=1924524 ring=4 rd_qwait_ms=515.3 copy_wait_rd_ms=39.6 copy_wait_ctx_ms=455.8 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+moe_npu_stream: blk=30 B=719 experts=201 passes=244 bg=64 total_ms=356.7 setup_ms=67.6 wait_copy_ms=5.1 wait_acc_ms=2.8 exec_ms=243.6 copy_ms=0.0 pread_ms=538.7 memcpy_ms=78.1 rd_span_ms=267.2 d0_ms=267.2 d1_ms=263.9 prep_ms=11.3 acc_ms=32.7 calls=244 rss_kb=1954292 ring=4 rd_qwait_ms=507.2 copy_wait_rd_ms=30.1 copy_wait_ctx_ms=437.9 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+moe_npu_stream: blk=31 B=719 experts=194 passes=238 bg=64 total_ms=345.3 setup_ms=64.4 wait_copy_ms=10.4 wait_acc_ms=1.2 exec_ms=230.7 copy_ms=0.0 pread_ms=496.9 memcpy_ms=77.1 rd_span_ms=262.1 d0_ms=261.7 d1_ms=261.2 prep_ms=11.8 acc_ms=28.2 calls=238 rss_kb=1983772 ring=4 rd_qwait_ms=525.4 copy_wait_rd_ms=21.5 copy_wait_ctx_ms=432.7 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+moe_npu_stream: blk=32 B=719 experts=190 passes=237 bg=64 total_ms=343.0 setup_ms=64.5 wait_copy_ms=11.7 wait_acc_ms=0.4 exec_ms=231.4 copy_ms=0.0 pread_ms=505.3 memcpy_ms=78.3 rd_span_ms=251.7 d0_ms=250.1 d1_ms=251.4 prep_ms=10.6 acc_ms=30.3 calls=237 rss_kb=2013084 ring=4 rd_qwait_ms=479.3 copy_wait_rd_ms=34.1 copy_wait_ctx_ms=415.2 wait_exec_ms=0.0 submit_ms=0.1 readers=4
+moe_npu_stream: blk=33 B=719 experts=202 passes=240 bg=64 total_ms=327.8 setup_ms=46.1 wait_copy_ms=13.8 wait_acc_ms=1.2 exec_ms=234.2 copy_ms=0.0 pread_ms=488.0 memcpy_ms=89.8 rd_span_ms=260.2 d0_ms=259.2 d1_ms=260.1 prep_ms=8.5 acc_ms=29.9 calls=240 rss_kb=2042292 ring=4 rd_qwait_ms=525.4 copy_wait_rd_ms=7.6 copy_wait_ctx_ms=431.6 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+moe_npu_stream: blk=34 B=719 experts=202 passes=248 bg=64 total_ms=372.5 setup_ms=75.7 wait_copy_ms=4.4 wait_acc_ms=2.5 exec_ms=245.8 copy_ms=0.0 pread_ms=510.9 memcpy_ms=78.6 rd_span_ms=274.2 d0_ms=273.0 d1_ms=272.4 prep_ms=12.2 acc_ms=32.6 calls=248 rss_kb=2071388 ring=4 rd_qwait_ms=557.1 copy_wait_rd_ms=18.7 copy_wait_ctx_ms=459.9 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+moe_npu_stream: blk=35 B=719 experts=196 passes=242 bg=64 total_ms=356.7 setup_ms=73.8 wait_copy_ms=10.8 wait_acc_ms=0.0 exec_ms=235.6 copy_ms=0.0 pread_ms=608.0 memcpy_ms=80.6 rd_span_ms=258.9 d0_ms=255.8 d1_ms=255.4 prep_ms=11.6 acc_ms=27.4 calls=242 rss_kb=2102420 ring=4 rd_qwait_ms=400.9 copy_wait_rd_ms=37.5 copy_wait_ctx_ms=416.2 wait_exec_ms=0.0 submit_ms=0.1 readers=4
+moe_npu_stream: blk=36 B=719 experts=183 passes=232 bg=64 total_ms=343.4 setup_ms=75.6 wait_copy_ms=8.6 wait_acc_ms=0.1 exec_ms=225.2 copy_ms=0.0 pread_ms=487.2 memcpy_ms=68.7 rd_span_ms=241.2 d0_ms=237.7 d1_ms=239.7 prep_ms=9.3 acc_ms=28.2 calls=232 rss_kb=2131420 ring=4 rd_qwait_ms=453.3 copy_wait_rd_ms=24.2 copy_wait_ctx_ms=413.4 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+moe_npu_stream: blk=37 B=719 experts=165 passes=223 bg=64 total_ms=472.4 setup_ms=93.8 wait_copy_ms=115.6 wait_acc_ms=5.3 exec_ms=219.4 copy_ms=0.0 pread_ms=885.9 memcpy_ms=70.3 rd_span_ms=346.0 d0_ms=345.9 d1_ms=341.9 prep_ms=9.0 acc_ms=29.4 calls=223 rss_kb=2161300 ring=4 rd_qwait_ms=479.1 copy_wait_rd_ms=246.1 copy_wait_ctx_ms=396.0 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+moe_npu_stream: blk=38 B=719 experts=162 passes=215 bg=64 total_ms=320.3 setup_ms=58.5 wait_copy_ms=10.7 wait_acc_ms=1.4 exec_ms=214.9 copy_ms=0.0 pread_ms=433.0 memcpy_ms=71.2 rd_span_ms=240.2 d0_ms=238.7 d1_ms=240.0 prep_ms=9.8 acc_ms=29.0 calls=215 rss_kb=2190676 ring=4 rd_qwait_ms=508.4 copy_wait_rd_ms=30.9 copy_wait_ctx_ms=393.3 wait_exec_ms=0.0 submit_ms=0.1 readers=4
+moe_npu_stream: blk=39 B=719 experts=179 passes=233 bg=64 total_ms=347.5 setup_ms=69.6 wait_copy_ms=7.6 wait_acc_ms=3.4 exec_ms=230.0 copy_ms=0.0 pread_ms=512.8 memcpy_ms=67.7 rd_span_ms=249.3 d0_ms=241.7 d1_ms=242.7 prep_ms=9.5 acc_ms=30.5 calls=233 rss_kb=2220584 ring=4 rd_qwait_ms=447.6 copy_wait_rd_ms=24.8 copy_wait_ctx_ms=437.4 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+q4_chunk_profile: B=719 total_ms=34901.235 timed_ms=34838.015 remainder_ms=63.221
+q4_chunk_section: section=attention_qkv_projection ms=6948.297 share_pct=19.91
+q4_chunk_section: section=attention_scores_softmax ms=1745.090 share_pct=5.00
+q4_chunk_section: section=attention_output_projection ms=2600.527 share_pct=7.45
+q4_chunk_section: section=attention_kv_write ms=22.928 share_pct=0.07
+q4_chunk_section: section=dense_shared_ffn ms=1455.368 share_pct=4.17
+q4_chunk_section: section=routed_expert_moe ms=1045.301 share_pct=3.00
+q4_chunk_section: section=moe_router_quant_group ms=15734.411 share_pct=45.08
+q4_chunk_section: section=norm_elementwise ms=5235.230 share_pct=15.00
+q4_chunk_section: section=lm_head_sampling ms=50.862 share_pct=0.15
+q4_chunk_section: section=remainder ms=63.221 share_pct=0.18
+q4_chunk_fa: score_ms=944.644 softmax_ms=302.327 value_ms=1191.096 gate_ms=242.033
+q4_chunk_recr: conv_ms=302.357 head_ms=1038.829
+q4_chunk_norm: hc_norm_ms=208.047 hc_gate_ms=223.693 hc_comb_ms=190.857 hc_lo_ms=25.437 hc_spin_ms=26.430 ple_post_ms=26.807 ple_emb_ms=62.949 ple_spin_ms=14.272
+q4_chunk_detail: attn_recr_core_ms=1341.325 attn_full_scores_ms=403.764 hc_mix_ms=3925.844 hc_combine_ms=190.968 hc_norm_ms=208.124 hc_lowrank_proj_ms=3464.137 ple_ms=926.716 ple_proj_ms=832.621 full_attn_prep_ms=155.074 embed_ms=36.628 lm_head_final_ms=50.862 ppl_head_prep_ms=0.000 ppl_head_matmul_ms=0.000 ppl_softmax_ms=0.000 hc_spin_ms=26.430 ple_spin_ms=14.272
+q4_kernel_prof: kind=hc path=hcfast type=Q8_0 rows=260 cols=8192 calls=80 tokens=57520 bytes_read=1086259200 macs=122512998400 total_ms=1985.602 quant_ms=597.414 pool_ms=1367.637 spin_ms=193.568 compute_ms=1388.187 gmac_s=61.701 gflops=123.401 compute_gflops=176.508
+q4_kernel_prof: kind=hc path=hcfast type=Q4_K rows=8192 cols=256 calls=80 tokens=57520 bytes_read=566231040 macs=120628183040 total_ms=1476.470 quant_ms=37.074 pool_ms=1438.538 spin_ms=22.694 compute_ms=1439.396 gmac_s=81.700 gflops=163.401 compute_gflops=167.609
+q4_kernel_prof: kind=qkv path=batched type=Q4_K rows=12288 cols=2048 calls=30 tokens=21570 bytes_read=2548039680 macs=542826823680 total_ms=5283.794 quant_ms=65.493 pool_ms=5214.955 spin_ms=13.234 compute_ms=5218.301 gmac_s=102.734 gflops=205.469 compute_gflops=208.047
+q4_kernel_prof: kind=qkv path=batched type=Q8_0 rows=64 cols=2048 calls=30 tokens=21570 bytes_read=25067520 macs=2827223040 total_ms=117.483 quant_ms=63.303 pool_ms=53.068 spin_ms=33.054 compute_ms=54.181 gmac_s=24.065 gflops=48.130 compute_gflops=104.363
+q4_kernel_prof: kind=attn_oproj path=hcfast type=Q4_K rows=2048 cols=4096 calls=30 tokens=21570 bytes_read=849346560 macs=180942274560 total_ms=1848.422 quant_ms=89.657 pool_ms=1755.312 spin_ms=23.220 compute_ms=1758.765 gmac_s=97.890 gflops=195.780 compute_gflops=205.761
+q4_kernel_prof: kind=dense_ffn path=hcfast type=Q5_K rows=512 cols=2048 calls=80 tokens=57520 bytes_read=346030080 macs=60314091520 total_ms=946.823 quant_ms=150.987 pool_ms=792.484 spin_ms=52.150 compute_ms=795.837 gmac_s=63.702 gflops=127.403 compute_gflops=151.574
+q4_kernel_prof: kind=dense_ffn path=hcfast type=Q5_K rows=2048 cols=512 calls=40 tokens=28760 bytes_read=173015040 macs=30157045760 total_ms=382.166 quant_ms=26.639 pool_ms=355.246 spin_ms=4.169 compute_ms=355.527 gmac_s=78.911 gflops=157.822 compute_gflops=169.647
+q4_kernel_prof: kind=ple path=batched type=BF16 rows=8192 cols=2048 calls=1 tokens=719 bytes_read=201326592 macs=12062818304 total_ms=666.235 quant_ms=1.343 pool_ms=664.790 spin_ms=1.118 compute_ms=664.892 gmac_s=18.106 gflops=36.212 compute_gflops=36.285
+q4_kernel_prof: kind=ple path=batched type=BF16 rows=2048 cols=2048 calls=1 tokens=719 bytes_read=50331648 macs=3015704576 total_ms=165.565 quant_ms=0.671 pool_ms=164.802 spin_ms=0.743 compute_ms=164.895 gmac_s=18.215 gflops=36.429 compute_gflops=36.577
+q4_kernel_prof: kind=qkv path=batched type=Q5_K rows=8192 cols=2048 calls=10 tokens=7190 bytes_read=692060160 macs=120628183040 total_ms=1316.086 quant_ms=20.185 pool_ms=1294.967 spin_ms=7.918 compute_ms=1295.901 gmac_s=91.657 gflops=183.314 compute_gflops=186.169
+q4_kernel_prof: kind=qkv path=batched type=Q5_K rows=512 cols=2048 calls=20 tokens=14380 bytes_read=86507520 macs=15078522880 total_ms=230.217 quant_ms=37.244 pool_ms=192.154 spin_ms=13.731 compute_ms=192.973 gmac_s=65.497 gflops=130.994 compute_gflops=156.276
+q4_kernel_prof: kind=attn_oproj path=hcfast type=Q5_K rows=2048 cols=4096 calls=10 tokens=7190 bytes_read=346030080 macs=60314091520 total_ms=751.943 quant_ms=29.576 pool_ms=721.111 spin_ms=11.025 compute_ms=722.367 gmac_s=80.211 gflops=160.422 compute_gflops=166.990
+prefill_phase: start=0 B=719 tot_ms=34901.38 emb_ms=36 ple_ms=926 hc_ms=4116 attn_recr_ms=8593 attn_full_ms=2880 ffn_ms=18268 head_ms=53
+prefill_moe_profile: new=719 experts=7064 bytes=5118967808 bytes_per_tok=7119565.8 (7.120 MB) moe_ms=16779.8 floor_ms_at_7.9GBps=648.0 floor_ms_per_tok=0.901
+prefill_moe_detail: route_quant_ms=1169.0 group_ms=14565.2 gather_ms=0.1 hquant_ms=16.0 gateup_ms=656.0 down_ms=356.2 gate_spin_ms=0.4 down_spin_ms=0.3 flags=4/4 router_mm_ms=0.0 router_fin_ms=0.0
+prefill_moe_types: IQ1S gate_ms=656.0 gmac=48.3 gmac_s=73.55 | IQ1M gate_ms=0.0 gmac=0.0 gmac_s=0.00 | IQ2XXS gate_ms=0.0 gmac=0.0 gmac_s=0.00 down_ms=356.2 gmac=24.1 gmac_s=67.72 | IQ2XS down_ms=0.0 gmac=0.0 gmac_s=0.00 | tot_ms=1012.3 tot_gmac=72.4 tot_gmac_s=71.50
+prefill_detail: hc_gpu_ms=0 hc_gpu_mb=0 hc_norm_ms=208 hc_gate_ms=223 hc_comb_ms=190 recr_gpu_ms=0 recr_gpu_mb=0 recr_layer_ms=1341 recr_pool_ms=8582 recr_spin_ms=472 recr_barriers=1140 full_gpu_ms=0 full_gpu_mb=0 full_attn_ms=403 kv_mb=2704
+prefill_chunk: mode=batch start=0 B=719 ms=34901 gemm_total=412 gemm_gpu=0 gemm_cpu=412
+prefill_profile: mode=batch start=0 np=719 new=719 pbat=1024 batches=1 ms=34901 us_per_new=48541 gemm_total=412 gemm_gpu=0 gemm_cpu=412 pipe_async=0 pipe_sync=0 blocking_readbacks=0 cache_entries=0 cache_mb=0 cache_hits=0 cache_misses=0 cache_evictions=0
+q4_phase: phase=decode threads=5 mask=0xf8
+decode_expert_io tokens=63 layers_per_token=40.0 bytes_per_token=231211008 reads_per_token=960.00 io_ms_per_token=276.126 wait_ms_per_token=49.428 compute_ms_per_token=49.632 wall_ms_per_token=99.060 flags=coalesce:0,prefetch:1,profile:0,advise:0
+decode_profile tokens 63 total_ms_per_token 231.510
+decode_profile dense_qkvz         ms_per_token 23.489 share 10.1%
+decode_profile dense_ssm_out      ms_per_token 9.010 share 3.9%
+decode_profile dense_attn_q       ms_per_token 5.507 share 2.4%
+decode_profile dense_attn_output  ms_per_token 3.256 share 1.4%
+decode_profile routed_experts     ms_per_token 99.221 share 42.9%
+decode_profile attn_linear_state  ms_per_token 13.597 share 5.9%
+decode_profile ple_ffn_elem_emb   ms_per_token 0.616 share 0.3%
+decode_profile norms_hc           ms_per_token 0.705 share 0.3%
+decode_profile sampling_head      ms_per_token 13.614 share 5.9%
+decode_profile attn_scores        ms_per_token 2.452 share 1.1%
+decode_profile attn_softmax       ms_per_token 0.769 share 0.3%
+decode_profile attn_value         ms_per_token 3.501 share 1.5%
+decode_profile kv_read_q4         ms_per_token 0.000 share 0.0%
+decode_profile hc_mix             ms_per_token 20.785 share 9.0%
+decode_profile shared_expert      ms_per_token 30.885 share 13.3%
+decode_profile ple_mv             ms_per_token 2.410 share 1.0%
+decode_profile recr_beta_alpha    ms_per_token 0.558 share 0.2%
+decode_profile full_attn_kv       ms_per_token 1.135 share 0.5%
+decode_profile hc_prep            ms_per_token 1.349 share 0.6%
+decode_profile hc_down_mv         ms_per_token 8.912 share 3.8%
+decode_profile hc_up              ms_per_token 8.205 share 3.5%
+decode_profile hc_gate_mix        ms_per_token 2.294 share 1.0%
+decode_profile recr_conv          ms_per_token 3.436 share 1.5%
+decode_profile recr_qknorm        ms_per_token 0.087 share 0.0%
+decode_profile recr_state         ms_per_token 8.469 share 3.7%
+decode_profile recr_post          ms_per_token 1.468 share 0.6%
+decode_profile recr_alpha         ms_per_token 0.119 share 0.1%
+decode_profile expert_gate_up     ms_per_token 33.997 share 14.7%
+decode_profile expert_down        ms_per_token 15.635 share 6.8%
+decode_profile expert_io_wait     ms_per_token 49.486 share 21.4%
+decode_profile ple_post           ms_per_token 6.778 share 2.9%
+decode_profile ffn_other          ms_per_token 8.137 share 3.5%
+decode_profile SUMMARY moe_experts_ms 99.221 dense_layers_ms 97.035 attn_all_ms 20.319 attn_scores_ms 2.452 attn_softmax_ms 0.769 attn_value_ms 3.501 attn_linear_state_ms 13.597 kv_read_q4_ms 0.000
+decode_profile KV_BYTES bytes_per_token 65367040 total_bytes 4118123520 kv_read_ms_per_token 0.000 achieved_gb_s 0.000
+kv_save: ok path=/data/local/tmp/qnn-moetest/kv_npu_1798784151/75d952ec5ec45e30.kv tokens=719 bytes=74980472 model_hash=abbc233b93a56fed cfg_hash=8154cd3fda0f1581
+kv_save_turn: ok=1 path=auto tokens=719 ms=75
+2027/01/01 06:16:47 POST /chat max_tokens=64 prompt_bytes=3817 -> prompt_tokens=719 tokens=64 ms=50600.0 first_token_ms=34948.9 http_ms=50679.0

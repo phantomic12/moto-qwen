@@ -1,0 +1,37 @@
+{
+  "mode": "cpu",
+  "bin": "/data/local/tmp/qwen4_stack_npu4fix",
+  "prompt_tokens": 719,
+  "prefill_ms": 32296.257,
+  "first_token_ms": 32347.515,
+  "ms": 44688.644,
+  "tokens": 53,
+  "encode_ms": 51.257,
+  "wall_s": 45.0,
+  "sampler": {
+    "memavailable_mib": {
+      "min": 4775,
+      "max": 5084,
+      "avg": 4855.7
+    },
+    "battery_current_ua": {
+      "min": -921000,
+      "max": 355000,
+      "avg": -494047.6
+    },
+    "temp_c": {
+      "min": 45.2,
+      "max": 95.2,
+      "avg": 87.2
+    }
+  },
+  "ps_test": "shell        13782     1 0 01:13:17 ?     00:00:00 sh -c cd /data/local/tmp/qwen4chat && env LLAMA_CTX=16384 Q4_ACCEL=off Q4_ATTN_NPU=0 Q4_FFN_NPU=0 Q4_FULL_ATTN_NPU=0 Q4_GPU_LWS=64 Q4_GPU_TB=4 Q4_KV=q8_0 Q4_KV_DIR=/data/local/tmp/qnn-moetest/kv_cpu_1798783998 Q4_PREFILL_BATCH=1024 Q4_QKV_NPU=0 Q4_PROFILE=1 Q4_CHUNK_PROFILE=1 Q4_MOE_NPU=0 Q4_MOE_NPU_DATA_DIR=/data/local/tmp/qnn-moetest/best36_data Q4_MOE_NPU_CTX_DIR=/data/local/tmp/qnn-moetest/best36_ctx nohup /data/local/tmp/qwen4chat/qwen4-chat-server -listen 127.0.0.1:18081 -blood /data/local/tmp/qwen4_stack_npu4fix -shard1 /data/local/tmp/qwen4/models/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf -shard2 /data/local/tmp/qwen4/models/Qwen4-35B-A3B-UD-IQ1_S-00002-of-00002.gguf >/data/local/tmp/qnn-moetest/srv_cpu.log 2>&1 </dev/null & echo $! > /data/local/tmp/qnn-moetest/srv_cpu.pid\nshell        13783 13782 0 01:13:17 ?     00:00:00 qwen4-chat-server -listen 127.0.0.1:18081 -blood /data/local/tmp/qwen4_stack_npu4fix -shard1 /data/local/tmp/qwen4/models/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf -shard2 /data/local/tmp/qwen4/models/Qwen4-35B-A3B-UD-IQ1_S-00002-of-00002.gguf\nshell        13789 13783 402 01:13:17 ?   00:03:34 qwen4_stack_npu4fix /data/local/tmp/qwen4/models/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf /data/local/tmp/qwen4/models/Qwen4-35B-A3B-UD-IQ1_S-00002-of-00002.gguf SERVE   0",
+  "resp_keys": {
+    "prompt_tokens": 719,
+    "tokens": 53,
+    "prefill_ms": 32296.257,
+    "first_token_ms": 32347.515,
+    "ms": 44688.644,
+    "encode_ms": 51.257
+  }
+}

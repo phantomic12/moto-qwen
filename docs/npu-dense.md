@@ -1399,3 +1399,246 @@ Evidence: `bench/attn_fa_b1024_*.log/.json`, `bench/attn_fa_b1024_bench.py`,
 `bench/npu_corpus/phone_out_fa/passageXX_fa.log`; phone logs
 `/data/local/tmp/attn_b1024/{b31_fa_ppl.log,p06_off.log}`. Candidate source
 remains uncommitted-opt-in with `Q4_FULL_ATTN_NPU` default off.
+
+### 10.16 MoE stream revival, quality split, calibration and prefill timing (2027-01-01)
+
+Phone `rtwo` (SM8550, Hexagon v73, Android 16), QAIRT 2.53.0.261127, Fedora
+`192.168.1.144`, podman image `d4f828389f8a`. Production `:8090` was never
+stopped or changed: production binary is still
+`/data/local/tmp/qwen4_stack_16k_cache`, SHA256
+`5ef24026a52d960b207d970826a19faea077ec8dd9244a0bf0ef5c074fd998ef`, PID
+2104/2114. All tests ran on a spare server on `127.0.0.1:18081` with private
+KV dirs and logs.
+
+Test binary `/home/yoav/moto-qwen-win-test/bin/qwen4_stack_npu4fix` (phone
+path `/data/local/tmp/qwen4_stack_npu4fix`, 1,208,688 B, SHA256
+`2d0ae9d5e8f67fb87525f9ddf9be1b0571e7fcdab92f3b10ba01ef1edcd5c17b`) was
+built from the patched source. The Fedora compiler rejected native
+`std.simd.u8x32.maddubs` (`unbound_name: std.simd.u8x32.maddubs`), so the
+test build temporarily substituted `bl.compat.maddubs32` in `kern.blood`,
+`quant_matvec.blood`, `iq1s_matvec.blood` and `iq1s_bench.blood`; the build
+source was restored afterwards. Values matched the old ring4 binary exactly.
+The CPU/NPU timing pair below used the same test binary, so the relative
+comparison is valid, but absolute kernel speed may differ from the production
+binary because of this portable shim. The source fix is local and
+uncommitted in `blood/src/qwen4_simd.c`; no deploy was made.
+
+#### Bug fix: CPU MoE output double-added after NPU block
+
+With `Q4_MOE_NPU=1`, `q4_moe_experts_batched` (the batched CPU expert path)
+still ran when `npu_block_done=1`, so CPU expert output was added on top of
+the NPU output. Fixed the guard at `blood/src/qwen4_simd.c`
+`q4_prefill_moe_layer` to include `!npu_block_done`:
+`if (q4_moe_batch_enabled() && !npu_block_done && !moe_npu_on && !gpu_done && !reader_started && !waste_log)`.
+
+B=31 `sum_nll` all-40 blocks: old buggy path `171.0635733378075`; fixed
+test binary `146.80583253533482`, exactly matching the old
+`qwen4_stack_moering` result `146.80583253533482`. CPU reference is
+`148.5033031716549`.
+
+#### Quality gates and per-block single-on results
+
+Harness `bench/npu_moe_quality.py`; results `bench/npu_revival/results.jsonl`
+(phone-independent logs on Fedora under `bench/npu_revival/`). All B=31
+single-block runs use the same CPU reference `148.5033031716549`.
+
+| B=31 path | NPU blocks | sum_nll | Delta vs CPU |
+|---|---:|---:|---:|
+| CPU off | 0 | 148.5033031716549 | 0 |
+| All 40 blocks, fixed | 40 | 146.80583253533482 | -1.697470636 |
+| All 40 blocks, old buggy | 40 | 171.0635733378075 | +22.560270166 |
+| Best 36 split (drop 2,4,9,20) | 36 | 148.51371967278746 | +0.010416501 |
+
+Per-block single-on B=31 (`sum_nll` and delta vs CPU):
+
+| Block | sum_nll | Delta | Block | sum_nll | Delta |
+|---:|---:|---:|---:|---:|---:|
+| 0 | 148.050063761 | -0.453239 | 20 | 148.056017231 | -0.447286 |
+| 1 | 147.307219523 | -1.196084 | 21 | 148.740858906 | +0.237556 |
+| 2 | 147.272708859 | -1.230594 | 22 | 148.897999825 | +0.394697 |
+| 3 | 147.005231008 | -1.498072 | 23 | 148.320944325 | -0.182359 |
+| 4 | 147.320483339 | -1.182820 | 24 | 148.938696509 | +0.435393 |
+| 5 | 149.059668476 | +0.556365 | 25 | 148.551836665 | +0.048533 |
+| 6 | 148.468488890 | -0.034814 | 26 | 148.995815008 | +0.492512 |
+| 7 | 148.926733537 | +0.423430 | 27 | 148.496480479 | -0.006823 |
+| 8 | 147.889339572 | -0.613964 | 28 | 148.724224300 | +0.220921 |
+| 9 | 147.141329001 | -1.361974 | 29 | 148.347741116 | -0.155562 |
+| 10 | 147.883986856 | -0.619316 | 30 | 148.595232641 | +0.091929 |
+| 11 | 147.405505620 | -1.097798 | 31 | 148.352875888 | -0.150427 |
+| 12 | 148.666082358 | +0.162779 | 32 | 148.999998021 | +0.496695 |
+| 13 | 149.369838369 | +0.866535 | 33 | 148.735965749 | +0.232663 |
+| 14 | 148.885566847 | +0.382264 | 34 | 148.728960294 | +0.225657 |
+| 15 | 148.100455476 | -0.402848 | 35 | 148.701667979 | +0.198365 |
+| 16 | 149.032254446 | +0.528951 | 36 | 148.496893738 | -0.006409 |
+| 17 | 147.731351854 | -0.771951 | 37 | 148.779320336 | +0.276017 |
+| 18 | 149.264561873 | +0.761259 | 38 | 148.408372417 | -0.094931 |
+| 19 | 149.410171430 | +0.906868 | 39 | 148.529621211 | +0.026318 |
+
+Split search on B=31 (all outcomes tried; delta vs CPU reference):
+
+| Tag | NPU blocks | Dropped blocks | sum_nll | Delta |
+|---|---:|---|---:|---:|
+| all | 40 | none | 146.805832535 | -1.697471 |
+| drop3 | 39 | 3 | 145.739837543 | -2.763466 |
+| drop9 | 39 | 9 | 147.750427555 | -0.752876 |
+| drop2 | 39 | 2 | 147.127154723 | -1.376148 |
+| drop1 | 39 | 1 | 145.298352720 | -3.204950 |
+| drop4 | 39 | 4 | 147.231306075 | -1.271997 |
+| drop11 | 39 | 11 | 146.898582697 | -1.604720 |
+| sel9_4 | 38 | 4,9 | 147.055061561 | -1.448242 |
+| sel9_2 | 38 | 2,9 | 147.198654064 | -1.304649 |
+| sel9_4_2 | 37 | 2,4,9 | 147.856877188 | -0.646426 |
+| sel9_4_2_11 | 36 | 2,4,9,11 | 147.759039919 | -0.744263 |
+| sel9_4_2_17 | 36 | 2,4,9,17 | 147.129973483 | -1.373330 |
+| sel9_4_2_10 | 36 | 2,4,9,10 | 146.332239989 | -2.171063 |
+| sel9_4_2_8 | 36 | 2,4,8,9 | 146.799232507 | -1.704071 |
+| sel9_4_2_0 | 36 | 0,2,4,9 | 146.032007588 | -2.471296 |
+| sel9_4_2_15 | 36 | 2,4,9,15 | 148.394851719 | -0.108451 |
+| **sel9_4_2_20** | **36** | **2,4,9,20** | **148.513719673** | **+0.010417** |
+| sel9_4_2_23 | 36 | 2,4,9,23 | 148.127864899 | -0.375438 |
+| sel9_4_2_29 | 36 | 2,4,9,29 | 148.383109244 | -0.120194 |
+| sel9_2_15 | 37 | 2,9,15 | 147.014031089 | -1.489272 |
+| sel9_2_20 | 37 | 2,9,20 | 147.939809058 | -0.563494 |
+| sel9_2_23 | 37 | 2,9,23 | 147.036150859 | -1.467152 |
+| sel9_2_29 | 37 | 2,9,29 | 147.589476462 | -0.913827 |
+| sel9_4_15 | 37 | 4,9,15 | 147.611528005 | -0.891775 |
+| sel9_4_20 | 37 | 4,9,20 | 147.248705382 | -1.254598 |
+| sel9_2_28 | 37 | 2,9,28 | 147.562514046 | -0.940789 |
+| sel9_2_30 | 37 | 2,9,30 | 147.126866617 | -1.376437 |
+| sel9_2_31 | 37 | 2,9,31 | 147.099210240 | -1.404093 |
+| sel9_2_38 | 37 | 2,9,38 | 147.165482175 | -1.337821 |
+| sel9_2_6 | 37 | 2,6,9 | 146.896636287 | -1.606667 |
+| sel9_2_27 | 37 | 2,9,27 | 147.896804060 | -0.606499 |
+
+Best split = NPU on 36 blocks, CPU on blocks 2, 4, 9 and 20:
+`0,1,3,5,6,7,8,10,11,12,13,14,15,16,17,18,19,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35,36,37,38,39`.
+It is 0.0104165 above reference (+0.0070%, inside the +0.05% gate) and is
+the closest tested split to the reference while keeping 1,024 no regression.
+
+Larger-gate results for this split:
+
+| Gate | CPU off | Best36 | Delta | Relative |
+|---|---:|---:|---:|---:|
+| B=31 | 148.5033031716549 | 148.51371967278746 | +0.0104165 | +0.0070% |
+| B=255 | 708.2320104637785 | 710.700728345465 | +2.4687179 | +0.3486% (regression) |
+| B=1024 | 2276.7647116676585 | 2274.8453702137017 | -1.9193415 | -0.0843% (improvement) |
+
+No correction pass was run: best36 met the 31-token gate and the B=1024
+no-regression gate, so the optional correction trick was not needed for those
+two gates. The B=255 regression remains and is reported, not hidden.
+
+#### Calibration test: default/shared calibration fails block 0
+
+Block-0-only B=31 with default/shared calibration (no per-layer activation
+overrides, built from `calib_x64.txt`/block-11 calibration; dense file padded
+to a 4,096-byte multiple, 374,853,632 B) gave `sum_nll=300.8445082991875`.
+Real per-block calibration block 0 gave `148.05006376081116`. Before padding,
+the default dense file failed with
+`moe_npu_stream: dense read failed blk expert=254 off=371645440 done=3206912 P=3203840`
+because its payload was not 4,096-byte aligned. Result: real per-block
+activation calibration is required; a shared/default calibration set is not
+usable.
+
+#### Prefill timing CPU vs best36 (719-token prompt, spare server)
+
+`bench/npu_moe_prefill.py` on `bench/e2e_req2_copy.json` (719 prompt tokens,
+`max_tokens=64`), fresh KV per run, server `127.0.0.1:18081`, same test binary,
+production flags (`LLAMA_CTX=16384 Q4_ACCEL=off Q4_ATTN_NPU=0 Q4_FFN_NPU=0
+Q4_FULL_ATTN_NPU=0 Q4_QKV_NPU=0 Q4_KV=q8_0 Q4_PREFILL_BATCH=1024 Q4_GPU_TB=4
+Q4_GPU_LWS=64`, no `Q4_THREADS`, server log shows 7 prefill threads; NPU
+run adds `Q4_MOE_NPU=1` with best36 data/ctx dirs). Both runs started at a
+cooled phone (~45 C max thermal-zone start) and were allowed to cool between.
+
+Two runs were made (the second added `Q4_PROFILE=1 Q4_CHUNK_PROFILE=1` to both
+sides):
+
+| Pair | Mode | prefill_ms | first_token_ms | total ms | tokens | wall s |
+|---|---|---:|---:|---:|---:|---:|
+| 1 | CPU | 32605.246 | 32659.009 | 45004.56 | 53 | 45.19 |
+| 1 | NPU best36 | 35029.946 | 35066.143 | 47698.644 | 64 | 47.82 |
+| 2 | CPU | 32296.257 | 32347.515 | 44688.644 | 53 | 45.00 |
+| 2 | NPU best36 | 34902.678 | 34948.907 | 50599.970 | 64 | 50.84 |
+
+Pair 1 prefill delta: **+2,424.700 ms (+7.44% slower)**. Pair 2 prefill
+delta: **+2,606.421 ms (+8.07% slower)**; first-token delta +2,601.392 ms;
+total delta +5,911.326 ms (+13.23%). CPU prefill `us_per_new=44917`, NPU
+`us_per_new=48541`. The well-known 10% prefill win target is **not met**;
+the best36 split is slower than CPU at the phone's default 7 prefill threads.
+
+Pair 2 chunk sections (ms, share):
+
+| Section | CPU | NPU best36 | Delta |
+|---|---:|---:|---:|
+| attention_qkv_projection | 7,991.459 (24.75%) | 6,948.297 (19.91%) | -1,043.162 |
+| attention_scores_softmax | 1,897.154 (5.87%) | 1,745.090 (5.00%) | -152.064 |
+| attention_output_projection | 3,038.512 (9.41%) | 2,600.527 (7.45%) | -437.985 |
+| attention_kv_write | 21.851 (0.07%) | 22.928 (0.07%) | +1.077 |
+| dense_shared_ffn | 1,693.541 (5.24%) | 1,455.368 (4.17%) | -238.173 |
+| routed_expert_moe | 12,244.682 (37.92%) | 1,045.301 (3.00%, 4 CPU blocks) | -11,199.381 |
+| moe_router_quant_group | 522.179 (1.62%) | 15,734.411 (45.08%, NPU stream+routing) | +15,212.232 |
+| norm_elementwise | 4,757.482 (14.73%) | 5,235.230 (15.00%) | +477.748 |
+| lm_head_sampling | 97.475 (0.30%) | 50.862 (0.15%) | -46.613 |
+| remainder | 30.508 (0.09%) | 63.221 (0.18%) | +32.713 |
+| **total chunk** | **32,294.843** | **34,901.235** | **+2,606.392** |
+
+MoE total (`prefill_moe_profile moe_ms`) was CPU **12,767.0 ms** vs NPU
+best36 **16,779.8 ms** (+4,012.8 ms, +31.4%). NPU stream log over 36 blocks:
+sum `total_ms=12,965.6 ms`, `setup_ms=2,571.9 ms`, `exec_ms=8,039.6 ms`,
+max `rss_kb=2,220,584`; CPU profile `experts=7,127 bytes=5,167,554,560`,
+`moe_ms=12,767.0 floor_ms_at_7.9GBps=654.1`; NPU profile `experts=7,064`
+(4 CPU fallback blocks), `bytes=5,118,967,808`, `moe_ms=16,779.8`,
+`floor_ms_at_7.9GBps=648.0`, `flags=4/4` for CPU fallback blocks.
+The dense sections happened to run faster in the NPU run (thermals/clocks),
+which reduces the total delta; the MoE-section regression is the clear
+cause of the lost prefill win. There is no correction-pass cost in this
+measurement because the correction pass was not run.
+
+#### RAM and power on the timing runs
+
+Phone `MemTotal=7,479,660 kB` (~7,304 MiB). Pair 2 `MemAvailable`:
+CPU min/max/avg **4,775 / 5,084 / 4,855.7 MiB**; NPU min/max/avg
+**4,648 / 5,101 / 4,779.3 MiB**; NPU low point is 127 MiB lower than CPU.
+Pair 1: CPU 4,739 / 5,057 / 4,823.1 MiB; NPU 4,631 / 5,088 / 4,766.3 MiB
+(NPU low point 108 MiB lower). NPU stream log peak process RSS is
+`rss_kb=2,220,584` (~2,168 MiB / 2.12 GiB) at block 39; CPU process peak RSS
+was not captured. No memory leak was observed; test dirs and processes were
+removed afterwards.
+
+Power was **not measured as calibrated energy (joules/watts)**. Battery
+current sampler raw values: Pair 2 CPU min/max/avg `-921,000 / +355,000 /
+-494,047.6 uA`, NPU `-1,019,000 / +348,000 / -282,652.2 uA`; Pair 1 CPU
+`-844,000 / +310,000 / -489,952.4 uA`, NPU `-1,038,000 / +300,000 /
+-440,181.8 uA`. Phone reported `Charging`, capacity 100% during sampling, so
+the sign/charging state makes these values unsuitable as a power claim.
+Thermal-zone max temperature: Pair 2 CPU 45.2 -> 95.2 C (avg 87.2), NPU
+45.6 -> 92.0 C (avg 77.5); Pair 1 CPU 46.0 -> 95.2 C (avg 87.0), NPU
+45.3 -> 94.4 C (avg 81.4). Battery temperature after tests was 33.0 C during
+sampling/cleanup; phone fell back to thermal caps `2188800/2092800` immediately
+after the hot timing runs, then returned to stock `2016000,2803200,3187200`
+after cooldown. Power/energy remains **unproven**.
+
+#### Recommendation and end state
+
+**Closed on speed as well as accuracy: do not retry this NPU MoE path without
+a new streaming design.** Quality is close on the 31-token gate (+0.0104
+sum_nll / +0.007%) and B=1024 improves (-0.084%), but the best36 split loses
+the prefill target: it is 7.4-8.1% **slower** in total
+prefill on the production-default 7 threads, and its MoE section is 31.4%
+slower (NPU stream 12.97 s for 36 blocks plus setup vs CPU 12.24 s routed
+experts for 40 blocks). B=255 also regresses (+0.349%). The NPU stream would
+need its MoE section below roughly 9.5 s (from 16.78 s) to reach a 10% total
+prefill saving. `Q4_MOE_NPU` stays off; production binary and `:8090` were
+not changed. Optional correction pass was not tested because it was not
+needed for the 31/1024 gates; no correction gain is claimed. The revival is
+closed: do not retry this NPU MoE streaming path on the current read/execute
+design.
+
+Clean end state after the tests: all test phone dirs removed
+(`/data/local/tmp/qnn-moetest`, `/data/local/tmp/qnn-expert/ctx/l11_blk0_def64`,
+`/data/local/tmp/qnn-expert/data/l11_blk0_def64`, `/tmp/blk0_31*`,
+`/data/local/tmp/qwen4_stack_npu4fix`, temporary charge script); no test
+server remains; only production `:8090` runs (`/healthz=ok`, SHA256
+`5ef24026a52d960b207d970826a19faea077ec8dd9244a0bf0ef5c074fd998ef`, PID
+2104/2114); KV dir `/data/local/tmp/qwen4chat/kv_final_s54` has 4 `.kv`
+files; stock clocks `2016000,2803200,3187200`; charge limit `4`. Results and
+logs are in `bench/npu_revival/{results.jsonl,timing_cpu.json,timing_npu.json,timing_cpu.server.log,timing_npu.server.log}`.
