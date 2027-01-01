@@ -1,6 +1,9 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#if defined(_WIN32)
+#include "qwen4_win_compat.h"
+#endif
 // Qwen4 dense output-head acceleration through QNN HTP (Hexagon NPU).
 // CPU matvec remains the default; Q4_ACCEL=npu enables the NPU context binary.
 // Q4_ACCEL_VERIFY=1 runs the CPU q8_K matvec too and prints parity.
@@ -13,10 +16,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#if !defined(_WIN32)
 #include <dlfcn.h>
 #include <unistd.h>
 #include <fcntl.h>
 #include <pthread.h>
+#endif
 #include <math.h>
 #include <sys/stat.h>
 

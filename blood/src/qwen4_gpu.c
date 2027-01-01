@@ -5,6 +5,9 @@
 // Q4_ACCEL=gpu enables the GPU path; off/default stays CPU.  Q4_ACCEL_VERIFY=1
 // compares the first GPU call per shape with the CPU result and disables the
 // GPU path on a mismatch.
+#if defined(_WIN32)
+#include "qwen4_win_compat.h"
+#endif
 #include <stdint.h>
 #include <stddef.h>
 #include <stdio.h>
@@ -12,7 +15,9 @@
 #include <string.h>
 #include <math.h>
 #include <time.h>
+#if !defined(_WIN32)
 #include <dlfcn.h>
+#endif
 
 #include "qwen4_gpu_kernels_tb.inc"
 #include "qwen4_gpu_experts.inc"

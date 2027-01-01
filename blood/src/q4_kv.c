@@ -1,4 +1,7 @@
 // q4_0 KV cache helpers: 32 values per 18-byte block (fp16 scale + 16 nibbles).
+#if defined(_WIN32)
+#include "qwen4_win_compat.h"
+#endif
 #include <stdint.h>
 #include <stddef.h>
 #include <string.h>
@@ -6,12 +9,18 @@
 #include <stdlib.h>
 #include <time.h>
 #include <stdio.h>
+#if !defined(_WIN32)
 #include <dirent.h>
+#endif
 #include <sys/stat.h>
+#if !defined(_WIN32)
 #include <fcntl.h>
 #include <unistd.h>
+#endif
 #include <errno.h>
+#if !defined(_WIN32)
 #include <sys/mman.h>
+#endif
 
 extern void q4_prof_add(uint64_t slot, uint64_t ns);
 static int q4kv_prof_on(void) {

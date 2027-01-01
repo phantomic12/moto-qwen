@@ -11,6 +11,12 @@ beat is the existing llama.cpp pager: **6.0 tokens/s** decode with a 2.5 GB
 expert cache and **10.7 tokens/s** CPU-only ceiling (`docs/qwen4-35b-phone.md`
 section 11.6).
 
+Host build status (2027-01-01): PC builds and PC gates now run natively on
+Windows with Blood 0.0.28; see "Windows host build: Blood 0.0.28" at the end
+of this file. Fedora is still required for Android arm64 binaries and the
+llama.cpp reference builds. Sections below dated before 2027-01-01 are
+historical and name the old Fedora/Podman toolchain.
+
 ## 0. Status change: the compiler is public now
 
 The task started from "compiler and docs not released yet; site says next
@@ -3422,3 +3428,129 @@ Gates exact on production SHA256 `9894b24df8485d69941dd8c0f1f9ca6796e6a9c0be053b
 Standing read: **sustained clock stability is worth more than any kernel change.** The cap adds no arithmetic path; it drops peak cpu7 by one step and the phone finishes hotter sessions with higher remaining clocks (+44% cpu7, +25% mid at end), cutting both prefill and decode sum. A lower ceiling costs a little peak speed but avoids the deep thermal drop that dominated Turn 15. No decode schedule or kernel tweak beat that effect.
 
 Final state: clocks uncapped full `2016000,2803200,3187200`; `charge_control_limit=4`; `usb/current_max=2000000`, `usb/input_current_limit=2000000`; `dumpsys battery reset`; clean KV backup restored; `/healthz=ok`; only production `:8090` listens; battery 25 C. Files `bench/agent_http_8k_cap_none.*`, `bench/agent_http_8k_cap7_2592.*`, `bench/energy_probe.py`, `tools/qwen4-chat/clock_cap.sh`.
+
+## Windows host build: Blood 0.0.28 (2027-01-01)
+
+Date: 2027-01-01. Host: DESKTOP-5M8BHE6, Windows 11 x86-64. This moves PC
+builds and PC host gates from Fedora to native Windows. Engine semantics and
+kernel math are unchanged; the phone arm64 build path is unchanged.
+
+### Toolchain and pin
+
+- Compiler: Blood **v0.0.28** Windows x86-64 archive
+  `blood-0.0.28-windows-x86_64.zip` from GitHub Releases, SHA-256
+  `096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b`.
+  Extracted under `C:/Users/Yoav/temp/blood/install`; `blood version` prints
+  `blood 0.0.28 (#905363dd, store vintage #b6a0044a)`. `blood new` hello and a
+  minimal C FFI package build and run.
+- Pin: `blood/workspace.blood` now has `toolchain: "0.0.28"`. Windows has no
+  `blood toolchain install`/`default`; install the archive by hand.
+- C compiler: clang/lld-link from AMD ROCm 6.4 (`clang version 20.0.0git`,
+  target `x86_64-pc-windows-msvc`) plus Visual Studio 2022 Community
+  `vcvars64.bat` for the Windows SDK and MSVC libraries. Wrapper
+  `C:/Users/Yoav/temp/blood/env.cmd` calls `vcvars64.bat`, prepends the ROCm
+  and Blood `bin` directories to `PATH`, and runs its arguments.
+
+Build commands from the repo `blood/` directory (Git Bash):
+
+```sh
+cmd //c "C:\Users\Yoav\temp\blood\env.cmd blood check"
+cmd //c "C:\Users\Yoav\temp\blood\env.cmd blood build bl.qwen4stack.main --release -o C:/Users/Yoav/Documents/github/moto-qwen/bin/qwen4_stack_win.exe"
+```
+
+Result: `ok: check`, `ok: built bl.qwen4stack.main`; output
+`bin/qwen4_stack_win.exe` (1,203,200 bytes from a clean `HEAD` plus these
+changes). The tiny runner is built directly with clang-cl:
+
+```bat
+call "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Auxiliary\Build\vcvars64.bat"
+set "PATH=C:\Program Files\AMD\ROCm\6.4\bin;%PATH%"
+clang-cl /O2 /DQ4_SIMD_AVX2 /I"blood/src" bench/tiny_qwen4.c /Fe:bin/tiny_qwen4_win.exe /link Synchronization.lib
+```
+
+### Migration steps from 0.0.19-dev to 0.0.28
+
+1. Pin 0.0.28 in `blood/workspace.blood`.
+2. 0.0.28 removed `let mut`; `blood/src/compat.blood` uses `let` for the
+   scratch arrays.
+3. 0.0.28 release std has no `std.simd.u8x32.maddubs` (the old compiler used a
+   local patch; upstream adds `sat_usmadd` in 0.0.29). Added
+   `bl.compat.maddubs32` in `blood/src/compat.blood` and replaced all 141 calls
+   in `kern.blood`, `quant_matvec.blood`, `iq1s_matvec.blood` and
+   `iq1s_bench.blood`. The shim is a scalar array loop with saturation; for
+   the engine's weight range 0..63 and q8 -127..127 it is exact, but Blood-side
+   kernels lose `vpmaddubsw` codegen on 0.0.28. Kernel speed change was not
+   measured.
+4. Added `blood/src/qwen4_win_compat.h`, used only under `_WIN32`: pthread via
+   SRWLOCK/CONDITION_VARIABLE/CreateThread; futex via `WaitOnAddress` /
+   `WakeByAddressAll`; `clock_gettime` via QueryPerformanceCounter; `usleep`;
+   `open`/`pread`/`lseek`/`close`/`unlink`/`mkdir`/`stat`/`fstat`/dirent and
+   `mmap` shims; `setenv` via `_putenv_s`; `posix_fadvise`/`madvise`/`utimensat`
+   no-ops; `dlopen`/`dlsym` return NULL so the NPU/QNN and OpenCL GPU paths stay
+   disabled on Windows. `qwen4_simd.c`, `qwen4_accel.c`, `qwen4_gpu.c`,
+   `q4_kv.c` include the header and guard their POSIX-only headers; all Linux
+   and Android paths are unchanged. The tiny runner includes the same header
+   and has stubs for the profiling/NPU/accelerator hooks it does not link.
+5. Windows clang-cl via Blood did not compile the AVX2 intrinsics in some
+   `Q4_DOT4_TARGET` functions (`q4_dot_iq1m_q8_row_sum`, `q4_dot_iq2xxs_q8_row`,
+   `q4_qkv_batch_q4k_row`, `q4_lane_*`, `q4_dec_*`) because Blood's `c_flags`
+   allowlist rejects `-mavx2`/`-march=x86-64-v3` and clang-cl has no global
+   AVX2/FMA target. Added the existing `Q4_TARGET` attribute to all 99
+   `Q4_DOT4_TARGET` functions missing it. This is a target attribute only; no
+   kernel math or engine semantics changed. On NEON `Q4_TARGET` is empty.
+6. `tiny_bench`/`clang-cl` direct link needs `Synchronization.lib` for
+   `WaitOnAddress`; Blood's Windows link adds it automatically.
+
+### Host gates on Windows
+
+Models are copied from Fedora to
+`C:/Users/Yoav/models/qwen4-35b-a3b/UD-IQ1_S/` (byte sizes match: shard 1
+`9752076384`, shard 2 `11520258240`).
+
+- **x86 PPL gate (q8_0 KV, 31 scores):** command
+  `qwen4_stack_win.exe SHARD1 SHARD2 PPL bench/step29_ppl_text_4k.txt OUT 31`
+  with `Q4_THREADS=4 Q4_ACCEL=off Q4_PREFILL_BATCH=1024 Q4_PROFILE=0 Q4_PPL=1
+  Q4_KV=q8_0`. Result at 4T and 1T (identical):
+  `ppl_result: count=31 sum_nll=148.65325269385136 nll_per_token=4.795266215930689 ppl=120.9365727402578`.
+  **Does not match** the Fedora x86 reference `sum_nll=148.21992870088565`
+  (`nll_per_token=4.781288022609214`, `ppl=119.25785798015052`): delta
+  `+0.433323993` sum_nll. It also differs from the arm64 phone value
+  `148.5033031716549`. `Q4_ROW_DECODE_ONCE=0` gives the same Windows value;
+  `Q4_KV=q4_0` gives `146.61355683596184` for reference. The
+  tiny C-kernel checks below match their x86 reference exactly, so the C
+  kernels are not the likely source; the remaining suspicion is Blood 0.0.28
+  codegen for the Blood-side math in `bl.qwen4kern` (`quant_q8_k`, `silu`,
+  `sigmoid`, etc.) compared with the old 0.0.19-dev compiler. Not isolated or
+  fixed in this piece; recorded as a gate difference.
+- **Tiny-model f32check** (`bench/tiny_qwen4_f32check.py --model
+  bench/out/tiny_qwen4.gguf --runner .../tiny_qwen4_win.exe --layer N`):
+  layer 0 PASS `rel_l2=0.013975 max_abs=491.415416 cosine=0.99990235`; layer 2
+  PASS `rel_l2=0.011881 max_abs=21216.843611 cosine=0.99993028`. Layer 1 with default env
+  **segfaults** in the pre-existing decoded-row IQ1_M path
+  (`q4_dec_dot1` dereferences `q8sum` when it is NULL; this exists in
+  `HEAD` `0e83581`, not introduced by the Windows port). With
+  `Q4_MOE_SDOT=0` or `Q4_ROW_DECODE_ONCE=0`, layer 1 PASS exactly
+  `rel_l2=0.013200 max_abs=489.912962 cosine=0.99991288` (routing ids `[3,0]`).
+- **4-step greedy trace:** input is the phone's `/tmp/test_ids.u32` (8 u32:
+  `9451,11,9451,11,9451,11,9451,11`); command
+  `qwen4_stack_win.exe SHARD1 SHARD2 GEN test_ids.u32 OUT 4` with
+  `Q4_THREADS=4 Q4_ACCEL=off Q4_PREFILL_BATCH=1024 Q4_PROFILE=0 Q4_KV=q8_0
+  Q4_GREEDY=1 Q4_GREEDY_TRACE=...`. Trace SHA-256
+  `8fac255e30144a56d7f5d38831d5999425be952747a6c804ee34bcb1f704162b`; top1
+  sequence `9451, 11, 9451, 11`. **Does not match** the phone arm64 hash
+  `815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad`; expected
+  cross-architecture arithmetic-order difference, and the x86 PPL difference
+  above also applies.
+
+### What still requires Fedora
+
+- Android arm64 / phone binaries: `--target android-arm64` with NDK r27c in
+  Podman image `d4f828389f8a`, `blood-stage1` and `/home/yoav/blood/dev-std-store`
+  (`bench/build_maxseq.sh` and the phone install flow). The Windows Blood
+  archive has no installed Android target NDK here; left unchanged.
+- llama.cpp C++ reference builds and comparison tools (clone and static libs
+  under `/home/yoav/blood/llama.cpp`, built in the Fedora Podman image).
+- The old 0.0.19-dev compiler/Podman path if old binaries or `blood rewrite`
+  migrations are needed (`blood rewrite` exits 2 on Windows).
+- NPU QNN and OpenCL GPU runtime tests: `dlopen` shims disable both on the
+  Windows host; phone/Fedora/Linux runtime paths are still needed for those.

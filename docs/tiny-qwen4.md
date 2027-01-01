@@ -60,6 +60,29 @@ Fedora x86 AVX2 loop check (one pass, 1008 tokens): IQ1S 12.34, IQ1M 9.92,
 IQ2XXS gate 13.71 / down 12.56, IQ2XS 11.55 GMAC/s. These are AVX2 desktop
 rates, only proof that the loop runs; they are not phone rates.
 
+## Build and run on Windows (host)
+
+On the Windows PC with VS 2022 `vcvars64.bat` and clang-cl (ROCm 6.4) in
+`PATH`, from the repo root:
+
+```bat
+clang-cl /O2 /DQ4_SIMD_AVX2 /I"blood/src" bench/tiny_qwen4.c /Fe:bin/tiny_qwen4_win.exe /link Synchronization.lib
+```
+
+Use an absolute runner path with Python on Windows:
+
+```sh
+python bench/tiny_qwen4_f32check.py --model bench/out/tiny_qwen4.gguf \
+  --runner C:/Users/Yoav/Documents/github/moto-qwen/bin/tiny_qwen4_win.exe --layer 0
+```
+
+Layers 0 and 2 PASS with the same values as the x86 reference. Layer 1 with
+default env hits the pre-existing decoded-row IQ1_M NULL `q8sum` crash in
+`q4_dec_dot1` (`HEAD` `0e83581`, not a Windows port change); use
+`Q4_MOE_SDOT=0` or `Q4_ROW_DECODE_ONCE=0` to get the exact PASS
+(`rel_l2=0.013200 max_abs=489.912962 cosine=0.99991288`). Details are in
+`docs/blood-engine.md`, section "Windows host build: Blood 0.0.28".
+
 ## Phone build and harness
 
 Build for Android arm64 with NDK r27c (same clang 18.0.3 and flags as the real

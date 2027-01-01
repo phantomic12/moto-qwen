@@ -1,5 +1,28 @@
 # Blood validation programs
 
+**Current host build (Windows, Blood 0.0.28).** The repo pin is now
+`toolchain: "0.0.28"` in `workspace.blood`. PC builds run natively on Windows
+with the Blood v0.0.28 Windows x86-64 archive (SHA-256
+`096ab95093b94792736121437f43f5eed7a240d14030196c126db79dd1f6aa0b`), VS 2022
+`vcvars64.bat`, and clang/lld-link (ROCm 6.4 clang 20). From `blood/` in Git
+Bash:
+
+```sh
+cmd //c "C:\Users\Yoav\temp\blood\env.cmd blood check"
+cmd //c "C:\Users\Yoav\temp\blood\env.cmd blood build bl.qwen4stack.main --release -o C:/Users/Yoav/Documents/github/moto-qwen/bin/qwen4_stack_win.exe"
+```
+
+`env.cmd` calls `vcvars64.bat`, prepends ROCm `bin` and Blood `bin` to `PATH`,
+and runs its arguments. Migration notes (0.0.28 `maddubs` shim in
+`src/compat.blood`, Windows shims in `src/qwen4_win_compat.h`, C target
+attributes) and host gate results are in `docs/blood-engine.md`, section
+"Windows host build: Blood 0.0.28". Fedora is still needed for Android arm64
+binaries (NDK r27c in Podman), llama.cpp reference builds, and the old
+0.0.19-dev compiler if needed.
+
+The sections below describe the older validation programs and the Fedora
+Podman toolchain that built them; they are kept as historical reference.
+
 Small programs that test the safe Blood API on the Fedora box
 (`192.168.1.144`, user `yoav`). They cover four jobs:
 

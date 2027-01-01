@@ -1,0 +1,22 @@
+/// Compatibility helpers for std.simd operations removed from the Blood
+/// release std. 0.0.28 has no u8x32.maddubs (the 0.0.19 dev compiler used here
+/// had a local patch for it; upstream adds sat_usmadd in 0.0.29).  The engine
+/// weights are 0..63 and q8 activations -127..127, so each pair sum is in
+/// -16002..16002 and fits i16 without saturation: widen + pairwise add is exact.
+namespace bl.compat
+
+@inline(always)
+pub fn maddubs32(a: simd<u8, 32>, b: simd<i8, 32>) -> simd<i16, 16> {
+    let aa: [u8; 32] = std.simd.u8x32.to_array(a)
+    let bb: [i8; 32] = std.simd.i8x32.to_array(b)
+    let out: [i16; 16] = [0i16; 16]
+    let k: u64 = 0u64
+    while k < 16u64 {
+        let p0: i32 = aa[2u64 * k].to_i32() * bb[2u64 * k].to_i32()
+        let p1: i32 = aa[2u64 * k + 1u64].to_i32() * bb[2u64 * k + 1u64].to_i32()
+        let s: i32 = p0 + p1
+        out[k] = if s > 32767i32 { 32767i16 } else if s < -32768i32 { -32768i16 } else { s.to_i16() }
+        k += 1u64
+    }
+    std.simd.i16x16.from_array(out)
+}

@@ -24,10 +24,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#if defined(_WIN32)
+#include "qwen4_win_compat.h"
+#else
 #include <fcntl.h>
 #include <unistd.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#endif
 
 #include "qwen4_simd.c"
 
@@ -48,6 +52,48 @@ int q4_gpu_moe_groups(const uint8_t *w, size_t wlen,
     (void)q8all; (void)qdall; (void)bsall; (void)etok; (void)ew; (void)eoff;
     (void)B; (void)threshold; (void)out;
     return 0;
+}
+
+// Profiling, NPU and accelerator hooks referenced by qwen4_simd.c but not
+// used by this single-TU runner.
+void q4_gpu_pref_prof_reset(void) {}
+void q4_gpu_pref_prof_print(void) {}
+uint64_t q4_pref_hc_lo_ns(void) { return 0; }
+uint64_t q4_pref_ple_post_ns(void) { return 0; }
+uint64_t q4_pref_ple_emb_ns(void) { return 0; }
+uint64_t q4_pref_hc_spin_ns(void) { return 0; }
+uint64_t q4_pref_ple_spin_ns(void) { return 0; }
+uint64_t q4_pref_hc_norm_ns(void) { return 0; }
+uint64_t q4_pref_hc_gate_ns(void) { return 0; }
+uint64_t q4_pref_hc_comb_ns(void) { return 0; }
+uint64_t q4_pref_recr_ns(void) { return 0; }
+uint64_t q4_pref_recr_conv_ns(void) { return 0; }
+uint64_t q4_pref_recr_head_ns(void) { return 0; }
+uint64_t q4_pref_full_attn_ns(void) { return 0; }
+void q4_pref_full_attn_phase_ns(uint64_t *out4) {
+    for (int i = 0; i < 4; ++i) out4[i] = 0;
+}
+int q4_ffn_npu_pending(uint64_t il) { (void)il; return 0; }
+void q4_ffn_npu_route_cpu_begin(void) {}
+int q4_ffn_npu_route_wait(uint64_t il, uint64_t B) { (void)il; (void)B; return 0; }
+const uint16_t *q4_ffn_npu_out_i16_data(void) { return NULL; }
+float q4_ffn_npu_out_i16_scale(void) { return 1.0f; }
+int32_t q4_ffn_npu_out_i16_off(void) { return 0; }
+int q4_accel_moe_enabled_for_layer(uint64_t il, uint64_t B) { (void)il; (void)B; return 0; }
+int q4_accel_moe_hot_index(uint64_t e) { (void)e; return 0; }
+int q4_accel_moe_hot_count(void) { return 0; }
+int q4_accel_moe_gate_up(const float *x, uint64_t B, float *out) {
+    (void)x; (void)B; (void)out; return 0;
+}
+int q4_accel_moe_stream(uint64_t il, const float *x, uint64_t B,
+                        const uint16_t *ids, const float *gw, float *out) {
+    (void)il; (void)x; (void)B; (void)ids; (void)gw; (void)out; return 0;
+}
+int q4_accel_moe_stream_prepare(uint64_t il, uint64_t B, uint64_t cols) {
+    (void)il; (void)B; (void)cols; return 0;
+}
+void q4_accel_moe_stream_quant_row(uint64_t t, const float *row) {
+    (void)t; (void)row;
 }
 
 // ---------------------------------------------------------------------------
