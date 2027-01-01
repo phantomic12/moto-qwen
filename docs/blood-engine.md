@@ -3477,10 +3477,14 @@ clang-cl /O2 /DQ4_SIMD_AVX2 /I"blood/src" bench/tiny_qwen4.c /Fe:bin/tiny_qwen4_
    local patch; upstream adds `sat_usmadd` in 0.0.29). Added
    `bl.compat.maddubs32` in `blood/src/compat.blood` and replaced all 141 calls
    in `kern.blood`, `quant_matvec.blood`, `iq1s_matvec.blood` and
-   `iq1s_bench.blood`. The shim is a scalar array loop with saturation; for
-   the engine's weight range 0..63 and q8 -127..127 it is exact, but Blood-side
-   kernels lose `vpmaddubsw` codegen on 0.0.28. Kernel speed change was not
-   measured.
+   `iq1s_bench.blood`. 0.0.28 has no conditional compilation and the native
+   symbol is absent, so one source cannot call `std.simd.u8x32.maddubs`
+   conditionally. The shim uses a portable SIMD widening path
+   (`u8x16/i8x16.widen` + `i16x16.madd` + `i32x8.clamp`, exact for the engine's
+   weight range 0..63 and q8 -127..127) that compiles on both Windows 0.0.28
+   and the patched old arm64 compiler. It lowers to widening multiply-add and
+   clamp rather than one native `vpmaddubsw` instruction; the old scalar loop
+   was replaced. The arm64 build still compiles (see below).
 4. Added `blood/src/qwen4_win_compat.h`, used only under `_WIN32`: pthread via
    SRWLOCK/CONDITION_VARIABLE/CreateThread; futex via `WaitOnAddress` /
    `WakeByAddressAll`; `clock_gettime` via QueryPerformanceCounter; `usleep`;
@@ -3502,6 +3506,10 @@ clang-cl /O2 /DQ4_SIMD_AVX2 /I"blood/src" bench/tiny_qwen4.c /Fe:bin/tiny_qwen4_
    `WaitOnAddress`; Blood's Windows link adds it automatically.
 
 ### Host gates on Windows
+
+> Historical 0.0.28 migration baseline before deterministic engine math. The
+> current cross-host reference gate is in "Deterministic engine math and new
+> cross-host gate" below.
 
 Models are copied from Fedora to
 `C:/Users/Yoav/models/qwen4-35b-a3b/UD-IQ1_S/` (byte sizes match: shard 1
@@ -3567,3 +3575,61 @@ Models are copied from Fedora to
   migrations are needed (`blood rewrite` exits 2 on Windows).
 - NPU QNN and OpenCL GPU runtime tests: `dlopen` shims disable both on the
   Windows host; phone/Fedora/Linux runtime paths are still needed for those.
+
+### Deterministic engine math and new cross-host gate (2027-01-01)
+
+`blood/src/q4_math.h` adds deterministic engine math with no libm calls and no
+FMA contraction (`#pragma clang fp contract(off)` around the header functions;
+`q4_expf` is double range reduction plus an Estrin degree-9 Taylor polynomial
+rounded once to float). It was wired into `q4_kv.c`, `qwen4_simd.c` and
+`qwen4_gpu.c`: all engine `expf`/`log1pf` calls and the PPL score double
+`exp`/`log` calls now use `q4_expf`, `q4_log1pf`, `q4_exp_d`, `q4_log_d`.
+
+Approximation error against exact/libm, checked identically on Windows x86-64
+and Fedora x86-64:
+
+| Function | Range | Max relative error |
+|---|---|---:|
+| `q4_expf` | [-20, 20] | 5.95657757e-8 |
+| `q4_expf` | [-20, 0] | 5.93645133e-8 |
+| `q4_expf` | [-88, 88] | 1.10993593e-7 (subnormal tail at -87.9597168) |
+| `q4_exp_d` | [-700, 0] | 2.21e-16 |
+| `q4_log_d` | [1, 250001] | 2.22e-16 |
+| `q4_log1pf` | [0, 5e8] | 5.88233826e-8 |
+
+Standalone output-bit hashes match on Windows and Fedora: `expf`
+`99c0096be850f68b`, `exp_d` `5085576f7f162530`; with `-march=x86-64-v3` both
+hosts give `expf` `dfb22727f70670ea` and the same `exp_d` hash. No libm call
+remains in these paths.
+
+New PPL gate, identical on Windows and Fedora (4T, q8_0 KV, 31 scores):
+
+`ppl_result: count=31 sum_nll=148.4950160386978 nll_per_token=4.790161807699929 ppl=120.32083592591115`
+
+**New reference gate: `count=31 sum_nll=148.4950160386978`.** Drift from the old
+Fedora x86 baseline `148.21992870088565` is `+0.275087338` sum_nll (+0.1856%),
+`ppl` 119.25785798015052 -> 120.32083592591115 (+0.891%). Against the old
+Windows baseline `148.65325269385136` the delta is `-0.158236655` (-0.106%);
+against the old arm64 phone value `148.5033031716549` it is `-0.008287133`
+(-0.0056%). The phone binary was not changed or deployed.
+
+Fedora prefill before/after on the same prompt set (first 128 token IDs of
+`bench/after_ids_8000.u32`, alternating 3 runs each, `Q4_THREADS=4
+Q4_ACCEL=off Q4_PREFILL_BATCH=1024 Q4_PROFILE=0 Q4_KV=q8_0`, GEN maxgen 2):
+
+| Run | Old baseline ms | Deterministic math ms |
+|---|---:|---:|
+| 1 | 12589.881 | 12585.102 |
+| 2 | 15219.945 | 15087.773 |
+| 3 | 12528.739 | 12635.714 |
+| Median | 12589.881 | 12635.714 |
+
+The median is +45.8 ms (+0.36%) slower, and the fastest run is +56.4 ms
+(+0.45%) slower; this is within the run-to-run variance (the slowest runs are
+about 20% above the fastest). Prefill is effectively unchanged, not faster.
+
+Arm64 compile check: the patched old 0.0.19-dev compiler (`blood-stage1`,
+`BLOOD_STD_STORE=/home/yoav/blood/dev-std-store`) with NDK r27c built the final
+sources with `--target android-arm64 --release` to ELF aarch64 Android 28
+(`qwen4_stack_arm64_old_final`, 1,216,664 bytes). It was built only and not
+deployed; the phone binary is untouched.

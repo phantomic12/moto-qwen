@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include "q4_math.h"
 #include <time.h>
 #if !defined(_WIN32)
 #include <dlfcn.h>
@@ -1984,7 +1985,7 @@ static void gpu_experts_cpu(int gate_sel, int down_sel, const uint8_t *w, size_t
         float hid[512];
         for (int i = 0; i < 512; ++i) {
             float gv = g[k * 512 + i];
-            hid[i] = gv / (1.0f + expf(-gv)) * u[k * 512 + i];
+            hid[i] = gv / (1.0f + q4_expf(-gv)) * u[k * 512 + i];
         }
         gpu_quant_q8k(hid, 512, qh + k * 512, qdh + k * 2, bsh + k * 32);
     }
@@ -2417,9 +2418,9 @@ double q4_prefill_ppl_score(uint64_t B, const float *x, size_t xlen,
             float mx = lg[0];
             for (uint64_t v = 1; v < rows; ++v) if (lg[v] > mx) mx = lg[v];
             double se = 0.0;
-            for (uint64_t v = 0; v < rows; ++v) se += exp((double)lg[v] - (double)mx);
+            for (uint64_t v = 0; v < rows; ++v) se += q4_exp_d((double)lg[v] - (double)mx);
             uint32_t tgt = targets[base + j];
-            double nll = (double)mx + log(se) - (double)(tgt < rows ? lg[tgt] : mx);
+            double nll = (double)mx + q4_log_d(se) - (double)(tgt < rows ? lg[tgt] : mx);
             sum += nll;
         }
         double ts1 = cp_on ? gpu_now_ns() : 0.0;

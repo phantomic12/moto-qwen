@@ -1,21 +1,32 @@
-/// Compatibility helpers for std.simd operations removed from the Blood
-/// release std. 0.0.28 has no u8x32.maddubs (the 0.0.19 dev compiler used here
-/// had a local patch for it; upstream adds sat_usmadd in 0.0.29).  The engine
-/// weights are 0..63 and q8 activations -127..127, so each pair sum is in
-/// -16002..16002 and fits i16 without saturation: widen + pairwise add is exact.
+/// Compatibility helper for `std.simd.u8x32.maddubs`.
+/// Blood 0.0.28 has no conditional compilation and no `u8x32.maddubs` in its
+/// release std; the older arm64 compiler used for the phone build had a local
+/// patch for it.  This portable SIMD path uses only `widen_u8` / `widen_i8` +
+/// `i16x16.madd` (present in both compilers), which lower to widening
+/// multiply-add instructions on NEON and AVX2.  The engine weights are 0..63
+/// and q8 activations -127..127, so each pair sum is in -16002..16002 and
+/// fits i16 without saturation: the clamp is exact.
 namespace bl.compat
 
 @inline(always)
 pub fn maddubs32(a: simd<u8, 32>, b: simd<i8, 32>) -> simd<i16, 16> {
     let aa: [u8; 32] = std.simd.u8x32.to_array(a)
     let bb: [i8; 32] = std.simd.i8x32.to_array(b)
+    let a0 = std.simd.u8x16.load_slice(aa, 0u64)
+    let a1 = std.simd.u8x16.load_slice(aa, 16u64)
+    let b0 = std.simd.i8x16.load_slice(bb, 0u64)
+    let b1 = std.simd.i8x16.load_slice(bb, 16u64)
+    let p0 = std.simd.i16x16.madd(std.simd.i16x16.widen_u8(a0), std.simd.i16x16.widen_i8(b0))
+    let p1 = std.simd.i16x16.madd(std.simd.i16x16.widen_u8(a1), std.simd.i16x16.widen_i8(b1))
+    let c0 = std.simd.i32x8.clamp(p0, -32768i32, 32767i32)
+    let c1 = std.simd.i32x8.clamp(p1, -32768i32, 32767i32)
+    let v0: [i32; 8] = std.simd.i32x8.to_array(c0)
+    let v1: [i32; 8] = std.simd.i32x8.to_array(c1)
     let out: [i16; 16] = [0i16; 16]
     let k: u64 = 0u64
-    while k < 16u64 {
-        let p0: i32 = aa[2u64 * k].to_i32() * bb[2u64 * k].to_i32()
-        let p1: i32 = aa[2u64 * k + 1u64].to_i32() * bb[2u64 * k + 1u64].to_i32()
-        let s: i32 = p0 + p1
-        out[k] = if s > 32767i32 { 32767i16 } else if s < -32768i32 { -32768i16 } else { s.to_i16() }
+    while k < 8u64 {
+        out[k] = v0[k].to_i16()
+        out[8u64 + k] = v1[k].to_i16()
         k += 1u64
     }
     std.simd.i16x16.from_array(out)

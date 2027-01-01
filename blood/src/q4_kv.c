@@ -6,6 +6,7 @@
 #include <stddef.h>
 #include <string.h>
 #include <math.h>
+#include "q4_math.h"
 #include <stdlib.h>
 #include <time.h>
 #include <stdio.h>
@@ -512,7 +513,7 @@ static void q4_kv_attn_full_scalar(uint64_t slot, uint64_t npos, const float *qn
             for (uint64_t j = 1ULL; j < npos; j++) if (sc[j] > mx) mx = sc[j];
             float sum = 0.0f;
             for (uint64_t j = 0; j < npos; j++) {
-                float ev = expf(sc[j] - mx);
+                float ev = q4_expf(sc[j] - mx);
                 sc[j] = ev; sum += ev;
             }
             float inv = 1.0f / sum;
@@ -534,7 +535,7 @@ static void q4_kv_attn_full_scalar(uint64_t slot, uint64_t npos, const float *qn
             const float *gp = gate + gh * 256ULL;
             float *op = gated + gh * 256ULL;
             for (int d = 0; d < 256; d++) {
-                float sig = 1.0f / (1.0f + expf(-gp[d]));
+                float sig = 1.0f / (1.0f + q4_expf(-gp[d]));
                 op[d] = acc[h][d] * sig;
             }
         }
@@ -579,7 +580,7 @@ static void q4_kv_full_chunk_row_scalar(void *vc, uint64_t row) {
                 for (uint64_t j = 1ULL; j < npos_q; j++) if (sc[j] > mx) mx = sc[j];
                 float sum = 0.0f;
                 for (uint64_t j = 0; j < npos_q; j++) {
-                    float ev = expf(sc[j] - mx);
+                    float ev = q4_expf(sc[j] - mx);
                     sc[j] = ev; sum += ev;
                 }
                 float inv = 1.0f / sum;
@@ -607,7 +608,7 @@ static void q4_kv_full_chunk_row_scalar(void *vc, uint64_t row) {
                 float *op = c->gated_all + (t0 + q) * 4096ULL + gh * 256ULL;
                 const float *ap = acc + (q * 16ULL + gh) * 256ULL;
                 for (int d = 0; d < 256; d++) {
-                    float sig = 1.0f / (1.0f + expf(-gp[d]));
+                    float sig = 1.0f / (1.0f + q4_expf(-gp[d]));
                     op[d] = ap[d] * sig;
                 }
             }
@@ -962,7 +963,7 @@ static void q4_kv_full_chunk_row_neon(void *vc, uint64_t row) {
                     float mxv = mx[q * 8ULL + h];
                     float sum = 0.0f;
                     for (uint64_t j = 0; j < npos_q; j++) {
-                        float ev = expf(sc[j] - mxv);
+                        float ev = q4_expf(sc[j] - mxv);
                         sc[j] = ev; sum += ev;
                     }
                     inv[q * 8ULL + h] = 1.0f / sum;
@@ -971,7 +972,7 @@ static void q4_kv_full_chunk_row_neon(void *vc, uint64_t row) {
                     for (uint64_t j = 1ULL; j < npos_q; j++) if (sc[j] > mxv) mxv = sc[j];
                     float sum = 0.0f;
                     for (uint64_t j = 0; j < npos_q; j++) {
-                        float ev = expf(sc[j] - mxv);
+                        float ev = q4_expf(sc[j] - mxv);
                         sc[j] = ev; sum += ev;
                     }
                     float iv = 1.0f / sum;
@@ -1079,7 +1080,7 @@ static void q4_kv_full_chunk_row_neon(void *vc, uint64_t row) {
                 float *op = c->gated_all + (t0 + q) * 4096ULL + gh * 256ULL;
                 const float *ap = acc + (q * 8ULL + h) * 256ULL;
                 for (int d = 0; d < 256; d++) {
-                    float sig = 1.0f / (1.0f + expf(-gp[d]));
+                    float sig = 1.0f / (1.0f + q4_expf(-gp[d]));
                     op[d] = ap[d] * sig;
                 }
             }
@@ -1221,7 +1222,7 @@ static void q4_kv_attn_full_neon(uint64_t slot, uint64_t npos, const float *qn, 
             for (uint64_t j = 1ULL; j < npos; j++) if (sc[j] > mx) mx = sc[j];
             float sum = 0.0f;
             for (uint64_t j = 0; j < npos; j++) {
-                float ev = expf(sc[j] - mx);
+                float ev = q4_expf(sc[j] - mx);
                 sc[j] = ev; sum += ev;
             }
             float inv = 1.0f / sum;
@@ -1274,7 +1275,7 @@ static void q4_kv_attn_full_neon(uint64_t slot, uint64_t npos, const float *qn, 
             const float *gp = gate + gh * 256ULL;
             float *op = gated + gh * 256ULL;
             for (int d = 0; d < 256; d++) {
-                float sig = 1.0f / (1.0f + expf(-gp[d]));
+                float sig = 1.0f / (1.0f + q4_expf(-gp[d]));
                 op[d] = acc[h][d] * sig;
             }
         }
@@ -1332,7 +1333,7 @@ static void q4_fa_gate_row(void *vc, uint64_t row) {
     const float *gp = c->gate + off;
     float *op = c->gated + off;
     for (uint64_t d = 0; d < 256u; ++d) {
-        float sig = 1.0f / (1.0f + expf(-gp[d]));
+        float sig = 1.0f / (1.0f + q4_expf(-gp[d]));
         op[d] = pp[d] * sig;
     }
 }
@@ -1475,9 +1476,9 @@ extern void q4_parallel_rows_force_dyn(void (*fn)(void *, uint64_t), void *ctx, 
 static inline float q4pf_ldf(const uint8_t *w, uint64_t off) {
     float f; memcpy(&f, w + off, 4); return f;
 }
-static inline float q4pf_sigmoid(float x) { return 1.0f / (1.0f + expf(-x)); }
-static inline float q4pf_silu(float x) { return x / (1.0f + expf(-x)); }
-static inline float q4pf_softplus(float x) { return x > 20.0f ? x : log1pf(expf(x)); }
+static inline float q4pf_sigmoid(float x) { return 1.0f / (1.0f + q4_expf(-x)); }
+static inline float q4pf_silu(float x) { return x / (1.0f + q4_expf(-x)); }
+static inline float q4pf_softplus(float x) { return x > 20.0f ? x : q4_log1pf(q4_expf(x)); }
 
 #if Q4KV_HAVE_NEON
 static inline float32x4_t q4pf_expq(float32x4_t x) {
@@ -1628,7 +1629,7 @@ static void q4_prefill_recr_head_batch(void *vc, uint64_t h) {
         float beta_sig = q4pf_sigmoid(baptr[h]);
         float sp = q4pf_softplus(baptr[32 + h] + q4pf_ldf(c->w, c->dt_w + 4ULL * h));
         float gate = sp * q4pf_ldf(c->w, c->a_w + 4ULL * h);
-        float eg = expf(gate);
+        float eg = q4_expf(gate);
         float qn[128], kn[128];
         float sq = 0.0f, sk = 0.0f;
         const float *qc = conv_s + hk * 128;
@@ -1727,7 +1728,7 @@ static void q4_prefill_recr_head_batch(void *vc, uint64_t h) {
         float beta_sig = q4pf_sigmoid(baptr[h]);
         float sp = q4pf_softplus(baptr[32 + h] + q4pf_ldf(c->w, c->dt_w + 4ULL * h));
         float gate = sp * q4pf_ldf(c->w, c->a_w + 4ULL * h);
-        float eg = expf(gate);
+        float eg = q4_expf(gate);
         float qn[128], kn[128];
         float sq = 0.0f, sk = 0.0f;
         const float *qc = conv_s + hk * 128;
@@ -1843,7 +1844,7 @@ static void q4_prefill_recr_layer_impl(uint64_t B, uint64_t slot,
             beta_sig[h] = q4pf_sigmoid(baptr[h]);
             float sp = q4pf_softplus(baptr[32 + h] + q4pf_ldf(w, dt_w + 4ULL * (uint64_t)h));
             gate[h] = sp * q4pf_ldf(w, a_w + 4ULL * (uint64_t)h);
-            exp_gate[h] = expf(gate[h]);
+            exp_gate[h] = q4_expf(gate[h]);
         }
         float *h0 = conv_hist + cbase;
         float *h1 = h0 + 8192;
@@ -2037,7 +2038,7 @@ static void q4_prefill_hc_lo_row(void *vc, uint64_t t) {
     for (int h = 0; h < 4; ++h) c->inject[t * 4ULL + (uint64_t)h] = lo[256 + h] * 0.25f;
     for (int i = 0; i < 256; ++i) {
         float v = lo[i] * 0.25f;
-        c->lo_batch[t * 256ULL + (uint64_t)i] = v / (1.0f + expf(-v));
+        c->lo_batch[t * 256ULL + (uint64_t)i] = v / (1.0f + q4_expf(-v));
     }
 }
 
@@ -2288,37 +2289,8 @@ void q4_prefill_ple_emb(uint64_t B, const uint64_t *ids, size_t ids_len,
     g_pref_ple_emb_ns += q4kv_now_ns() - ps0_emb;
 }
 
-/* Blood std.f32.exp (std/math/exp.blood): Estrin degree-7 Taylor with 2^k scaling. */
-static inline float q4_blood_expf(float x) {
-    uint32_t ax;
-    memcpy(&ax, &x, 4);
-    ax &= 0x7fffffffu;
-    if (ax - 0x00800000u >= 0x422c0000u) {
-        if (ax < 0x00800000u) return 1.0f;
-        if (ax > 0x7f800000u) return x;
-        if (x <= -87.336545f) return 0.0f;
-        if (x > 88.72284f) { uint32_t ib = 0x7f800000u; float inf; memcpy(&inf, &ib, 4); return inf; }
-    }
-    float y = x * 1.44269502f;
-    int32_t k = (int32_t)(y < 0.0f ? y - 0.5f : y + 0.5f);
-    float kf = (float)k;
-    float r = (x - kf * 0.693145751953125f) - kf * 1.428606765330187e-6f;
-    float r2 = r * r;
-    float a = 1.0f + r;
-    float b = r * 0.16666667f + 0.5f;
-    float c = r * 0.0083333333f + 0.041666668f;
-    float d = r * 0.0001984127f + 0.0013888889f;
-    float p = r2 * (r2 * (r2 * d + c) + b) + a;
-    if (k > 127) {
-        uint32_t tb = 0x7f000000u; float t; memcpy(&t, &tb, 4);
-        return (p * t) * 2.0f;
-    }
-    uint32_t sb = (uint32_t)(k + 127) << 23;
-    float s; memcpy(&s, &sb, 4);
-    return p * s;
-}
-static inline float q4_blood_sigmoid(float x) { return 1.0f / (1.0f + q4_blood_expf(-x)); }
-static inline float q4_blood_silu(float x) { return x / (1.0f + q4_blood_expf(-x)); }
+static inline float q4_blood_sigmoid(float x) { return 1.0f / (1.0f + q4_expf(-x)); }
+static inline float q4_blood_silu(float x) { return x / (1.0f + q4_expf(-x)); }
 
 static void q4_ple_rms_norm_f32(const float *x, uint64_t n, float eps, float *out) {
     double ss = 0.0;
@@ -2716,7 +2688,7 @@ static void q4_decode_recr_head(void *vc, uint64_t h) {
     const float *qp = c->q_norm + hk * 128u;
     const float *vp = c->v_conv + h * 128u;
     float *st = c->states + c->slot * 524288u + h * 16384u;
-    float eg = q4_blood_expf(c->gate[h]);
+    float eg = q4_expf(c->gate[h]);
     float bh = c->beta_sig[h];
     float delta[128];
     for (uint64_t j = 0; j < 128u; ++j) {

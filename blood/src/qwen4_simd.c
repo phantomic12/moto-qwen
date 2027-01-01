@@ -18,6 +18,7 @@
 #include <pthread.h>
 #endif
 #include <math.h>
+#include "q4_math.h"
 #include <stdio.h>
 #include <errno.h>
 #if defined(__linux__)
@@ -19777,7 +19778,7 @@ static void q4_moe_hquant_row(void *vc, uint64_t i) {
     const float *up = c->uh + i * 512u;
     for (uint64_t r = 0; r < 512u; ++r) {
         float gv = gp[r];
-        hid[r] = (gv / (1.0f + expf(-gv))) * up[r];
+        hid[r] = (gv / (1.0f + q4_expf(-gv))) * up[r];
     }
     q4_c_quant_q8_k(hid, 512u, c->hq8 + i * 512u, c->hqd + i * 2u, c->hbs + i * 32u);
     c->hq8p[i] = c->hq8 + i * 512u;
@@ -19973,7 +19974,7 @@ static void q4_moe_route_finish(Q4MoeRouteCtx *c, uint64_t t, const float *logit
     float probs[256];
     float psum = 0.0f;
     for (uint64_t e = 0; e < 256u; ++e) {
-        float ev = expf(logits[e] - mx);
+        float ev = q4_expf(logits[e] - mx);
         probs[e] = ev;
         psum += ev;
     }
@@ -20007,7 +20008,7 @@ static void q4_moe_route_finish(Q4MoeRouteCtx *c, uint64_t t, const float *logit
     const float *wsg = (const float *)(c->w + c->w_sginp);
     float dot = 0.0f;
     for (uint64_t i = 0; i < 2048u; ++i) dot += wsg[i] * xt[i];
-    float ssig = 1.0f / (1.0f + expf(-dot));
+    float ssig = 1.0f / (1.0f + q4_expf(-dot));
     if (c->shx16) {
         c->ssig_all[t] = ssig;
         return;
@@ -20092,7 +20093,7 @@ static void q4_moe_hquant_batch_row(void *vc, uint64_t i) {
     const float *up = c->uh + i * 512u;
     for (uint64_t r = 0; r < 512u; ++r) {
         float gv = gp[r];
-        hid[r] = (gv / (1.0f + expf(-gv))) * up[r];
+        hid[r] = (gv / (1.0f + q4_expf(-gv))) * up[r];
     }
     q4_c_quant_q8_k(hid, 512u, c->hq8 + i * 512u, c->hqd + i * 2u, c->hbs + i * 32u);
     c->hq8p[i] = c->hq8 + i * 512u;
@@ -20579,7 +20580,7 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
                 const float *up = uh + i * 512u;
                 for (uint64_t r = 0; r < 512u; ++r) {
                     float gv = gp[r];
-                    hid[r] = (gv / (1.0f + expf(-gv))) * up[r];
+                    hid[r] = (gv / (1.0f + q4_expf(-gv))) * up[r];
                 }
                 q4_c_quant_q8_k(hid, 512u, hq8 + i * 512u, hqd + i * 2u, hbs + i * 32u);
                 hq8p[i] = hq8 + i * 512u;
