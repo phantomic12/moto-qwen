@@ -3516,12 +3516,25 @@ Models are copied from Fedora to
   (`nll_per_token=4.781288022609214`, `ppl=119.25785798015052`): delta
   `+0.433323993` sum_nll. It also differs from the arm64 phone value
   `148.5033031716549`. `Q4_ROW_DECODE_ONCE=0` gives the same Windows value;
-  `Q4_KV=q4_0` gives `146.61355683596184` for reference. The
-  tiny C-kernel checks below match their x86 reference exactly, so the C
-  kernels are not the likely source; the remaining suspicion is Blood 0.0.28
-  codegen for the Blood-side math in `bl.qwen4kern` (`quant_q8_k`, `silu`,
-  `sigmoid`, etc.) compared with the old 0.0.19-dev compiler. Not isolated or
-  fixed in this piece; recorded as a gate difference.
+  `Q4_KV=q4_0` gives `146.61355683596184` for reference. **Cause (checked
+  2027-01-01):** the same committed sources built on Fedora with Linux Blood
+  0.0.28 (podman clang 21.1.8, same flags) give the exact expected
+  `sum_nll=148.21992870088565`. So the pin bump, the `maddubs32` shim and the
+  `Q4_TARGET` additions do not change engine math. Both builds use the same
+  flags (`-O3 -DQ4_SIMD_AVX2 -pthread -march=x86-64-v3`; Blood-side `.ll` uses
+  `-ffp-contract=off`). Per-layer hidden dumps localize the first difference to
+  layer 0: `hc_attn_down_l0` is bit-exact, then `hc_attn_up_l0` differs in 5 of
+  7,936 values by 1 ULP in `q4_prefill_hc_lo_row`, which uses the C runtime
+  `expf()` (`v / (1.0f + expf(-v))`). Windows UCRT `expf()` and glibc `expf()`
+  differ by 1 ULP on 1,441 of 2,000,000 test inputs (0.072%). Hidden-state
+  divergence grows from layer 0 max abs `1.79e-7` to layer 1 `0.00237`, layer 2
+  `0.00526`, layer 3 `0.00590`, layer 4 `0.0201`, layer 5 `0.0262`, and is
+  amplified through the 40 layers to the PPL difference. This is benign
+  platform math last-bit rounding (C runtime `expf()` / compiler version), not
+  a semantic engine or kernel change. The Android arm64 build still compiles
+  from these sources with NDK r27c; the Windows shims are `_WIN32`-only and
+  the arm64 Bionic libm path is unchanged. No kernel math was changed to force
+  the number to match.
 - **Tiny-model f32check** (`bench/tiny_qwen4_f32check.py --model
   bench/out/tiny_qwen4.gguf --runner .../tiny_qwen4_win.exe --layer N`):
   layer 0 PASS `rel_l2=0.013975 max_abs=491.415416 cosine=0.99990235`; layer 2
