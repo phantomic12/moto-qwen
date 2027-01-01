@@ -3633,3 +3633,46 @@ Arm64 compile check: the patched old 0.0.19-dev compiler (`blood-stage1`,
 sources with `--target android-arm64 --release` to ELF aarch64 Android 28
 (`qwen4_stack_arm64_old_final`, 1,216,664 bytes). It was built only and not
 deployed; the phone binary is untouched.
+
+### Target math policy and arm64 production (2027-01-01)
+
+`Q4_DET_MATH` in `blood/src/q4_math.h` selects engine math per target. It
+defaults to `0` on arm64/Android/NEON and `1` on x86 host builds, and can be
+overridden with `-DQ4_DET_MATH=1` or `-DQ4_DET_MATH=0`.
+
+| Target | `Q4_DET_MATH` | Engine math |
+|---|---:|---|
+| Windows x86-64 (Blood 0.0.28) | 1 (default) | `q4_expf`, `q4_exp_d`, `q4_log_d`, `q4_log1pf` |
+| Fedora Linux x86-64 (Blood 0.0.28) | 1 (default) | same deterministic functions |
+| Android arm64 (patched 0.0.19-dev, NDK r27c) | 0 (default) | platform libm `expf`/`exp`/`log`/`log1pf`, plus production's `q4_blood_expf` PLE Taylor |
+
+With `Q4_DET_MATH=0`, `q4_math.h` maps the four `q4_*` names to libm and does
+not compile the deterministic functions or the `fp contract(off)` pragma.
+`q4_kv.c` keeps production's `q4_blood_expf` Taylor in `q4_blood_sigmoid`,
+`q4_blood_silu` and the single-token PLE gate; with `Q4_DET_MATH=1` those
+paths use `q4_expf`. The deterministic code stays in `q4_math.h`, and the
+portable `maddubs` shim is unchanged.
+
+PC gate with the switch on: Windows (SHA
+`3a9413452e891456a6830b8348f780441e9bf021a723d6bc1a82fec8507188ae`) and Fedora
+(SHA `0d46d0667d50c921cb361934f93acf092394f4f9f5789b8c35fd09d700714682`)
+both give `ppl_result: count=31 sum_nll=148.4950160386978`
+(`nll_per_token=4.790161807699929`, `ppl=120.32083592591115`).
+
+Arm64 rebuild with the switch off (SHA
+`57cf374095ebd6c9ab107fca67db15cdc8ed399c8e2efd391a316abf09e5e14a`,
+1,226,616 bytes) is not byte-identical to production
+`9894b24df8485d69941dd8c0f1f9ca6796e6a9c0be053b8d59de0a35589ca8c2`
+(1,221,144 bytes). Production was built from the phone working tree with
+uncommitted local changes not in `HEAD` (the `g_tp`/`Q4_TENSOR_PROFILE`
+profiler, `Q4_EXPERT_PIN_CPUS`, `Q4_TARGET` annotation removals and native
+`maddubs` call sites). Its runtime gates match production exactly: PPL twice
+`count=31 sum_nll=148.5033031716549`, 4-step trace
+`815fa45f1444ba7a9fea876617589c5116d84ad1bc98f262a19c7732b9fa6cad`,
+`/healthz=ok`, and prefix regression
+`PASS prefix regression: 4 then 6, healthz ok`. Deployed `57cf3740...` as
+`/data/local/tmp/qwen4_stack_16k_cache`; the previous production
+`9894b24d...` is kept at
+`/data/local/tmp/qwen4_stack_16k_cache_rollback_9894b24d`. Final phone state:
+clean KV restored (4 files), clocks `2016000,2803200,3187200`, charge limit
+4, only production `:8090` listening, `/healthz=ok`.

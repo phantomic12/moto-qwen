@@ -2289,8 +2289,43 @@ void q4_prefill_ple_emb(uint64_t B, const uint64_t *ids, size_t ids_len,
     g_pref_ple_emb_ns += q4kv_now_ns() - ps0_emb;
 }
 
+#if Q4_DET_MATH
 static inline float q4_blood_sigmoid(float x) { return 1.0f / (1.0f + q4_expf(-x)); }
 static inline float q4_blood_silu(float x) { return x / (1.0f + q4_expf(-x)); }
+#else
+/* Blood std.f32.exp (std/math/exp.blood): Estrin degree-7 Taylor with 2^k scaling.
+ * Production arm64 keeps this PLE exp path; Q4_DET_MATH=1 uses q4_expf. */
+static inline float q4_blood_expf(float x) {
+    uint32_t ax;
+    memcpy(&ax, &x, 4);
+    ax &= 0x7fffffffu;
+    if (ax - 0x00800000u >= 0x422c0000u) {
+        if (ax < 0x00800000u) return 1.0f;
+        if (ax > 0x7f800000u) return x;
+        if (x <= -87.336545f) return 0.0f;
+        if (x > 88.72284f) { uint32_t ib = 0x7f800000u; float inf; memcpy(&inf, &ib, 4); return inf; }
+    }
+    float y = x * 1.44269502f;
+    int32_t k = (int32_t)(y < 0.0f ? y - 0.5f : y + 0.5f);
+    float kf = (float)k;
+    float r = (x - kf * 0.693145751953125f) - kf * 1.428606765330187e-6f;
+    float r2 = r * r;
+    float a = 1.0f + r;
+    float b = r * 0.16666667f + 0.5f;
+    float c = r * 0.0083333333f + 0.041666668f;
+    float d = r * 0.0001984127f + 0.0013888889f;
+    float p = r2 * (r2 * (r2 * d + c) + b) + a;
+    if (k > 127) {
+        uint32_t tb = 0x7f000000u; float t; memcpy(&t, &tb, 4);
+        return (p * t) * 2.0f;
+    }
+    uint32_t sb = (uint32_t)(k + 127) << 23;
+    float s; memcpy(&s, &sb, 4);
+    return p * s;
+}
+static inline float q4_blood_sigmoid(float x) { return 1.0f / (1.0f + q4_blood_expf(-x)); }
+static inline float q4_blood_silu(float x) { return x / (1.0f + q4_blood_expf(-x)); }
+#endif
 
 static void q4_ple_rms_norm_f32(const float *x, uint64_t n, float eps, float *out) {
     double ss = 0.0;
@@ -2688,7 +2723,11 @@ static void q4_decode_recr_head(void *vc, uint64_t h) {
     const float *qp = c->q_norm + hk * 128u;
     const float *vp = c->v_conv + h * 128u;
     float *st = c->states + c->slot * 524288u + h * 16384u;
+#if Q4_DET_MATH
     float eg = q4_expf(c->gate[h]);
+#else
+    float eg = q4_blood_expf(c->gate[h]);
+#endif
     float bh = c->beta_sig[h];
     float delta[128];
     for (uint64_t j = 0; j < 128u; ++j) {

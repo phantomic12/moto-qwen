@@ -1,10 +1,21 @@
-// Deterministic engine math.  These functions use only IEEE-754 scalar
+// Engine math selection.  Deterministic math uses only IEEE-754 scalar
 // operations with fixed evaluation order (no libm calls, no FMA contraction),
-// so Windows x86-64, Linux x86-64 and Android arm64 give the same bits.
+// so Windows x86-64 and Linux x86-64 give the same bits.  Android arm64 keeps
+// the platform libm calls used by production.  Override with
+// -DQ4_DET_MATH=1 (deterministic) or -DQ4_DET_MATH=0 (platform libm).
 #ifndef Q4_MATH_H
 #define Q4_MATH_H
 #include <stdint.h>
 #include <string.h>
+#include <math.h>
+#ifndef Q4_DET_MATH
+#if defined(__aarch64__) || defined(__ARM_NEON) || defined(Q4_SIMD_NEON) || defined(__ANDROID__)
+#define Q4_DET_MATH 0
+#else
+#define Q4_DET_MATH 1
+#endif
+#endif
+#if Q4_DET_MATH
 // Keep every engine math step separate: no FMA contraction, so x86-64 and
 // arm64 give the same bits.  The engine C files use the default (on) contract
 // setting, restored after these functions.
@@ -221,6 +232,12 @@ static inline float q4_log1pf(float x) {
 #pragma clang fp contract(on)
 #elif defined(__GNUC__)
 #pragma STDC FP_CONTRACT ON
+#endif
+#else
+#define q4_expf(x) expf(x)
+#define q4_exp_d(x) exp(x)
+#define q4_log_d(x) log(x)
+#define q4_log1pf(x) log1pf(x)
 #endif
 
 #endif
