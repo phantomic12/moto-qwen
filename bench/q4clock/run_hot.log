@@ -1,0 +1,14 @@
+=== START stock_hot_charge 2027-01-01T02:55:54-05:00 ===
+session start tag=stock_hot_charge setting=stock caps=2016000,2803200,3187200 charge=4 env={'batt_c': 38.0, 'cur_ua': 716000, 'status': 'Charging', 'charge_limit': '4', 'little_max': '1670400', 'mid_max': '1785600', 'cpu7_max': '1593600'}
+turn 1 prompt=586 new=586 prefill=31787.958ms dec_ms_tok=292.65 tok=36 wall=42.793s temp=38.0->38.0C cpu7max=1593600->1593600 add(17,25)=42
+turn 2 prompt=1303 new=717 prefill=37616.301ms dec_ms_tok=315.607 tok=24 wall=45.465s temp=38.0->38.0C cpu7max=1593600->1593600 
+turn 3 prompt=2196 new=893 prefill=49493.013ms dec_ms_tok=458.054 tok=24 wall=60.928s temp=38.0->39.0C cpu7max=1593600->1248000 
+turn 4 prompt=3111 new=915 prefill=55036.024ms dec_ms_tok=417.247 tok=38 wall=71.475s temp=39.0->39.0C cpu7max=1248000->1248000 add(123,456)=579
+turn 5 prompt=4006 new=895 prefill=55240.82ms dec_ms_tok=423.092 tok=24 wall=65.739s temp=39.0->39.0C cpu7max=1248000->1248000 
+turn 6 prompt=4896 new=890 prefill=56686.907ms dec_ms_tok=424.56 tok=24 wall=67.196s temp=39.0->40.0C cpu7max=1248000->1248000 
+turn 7 prompt=5796 new=900 prefill=58830.771ms dec_ms_tok=464.469 tok=24 wall=70.549s temp=40.0->40.0C cpu7max=1248000->1248000 
+turn 8 prompt=6696 new=900 prefill=59610.29ms dec_ms_tok=506.814 tok=24 wall=72.196s temp=40.0->40.0C cpu7max=1248000->1248000 
+turn 9 prompt=7396 new=700 prefill=49840.81ms dec_ms_tok=490.262 tok=24 wall=61.906s temp=40.0->40.0C cpu7max=1248000->1248000 
+turn 10 prompt=7897 new=501 prefill=39400.347ms dec_ms_tok=565.668 tok=24 wall=53.578s temp=40.0->40.0C cpu7max=1248000->1248000 
+=== END stock_hot_charge rc=0 2027-01-01T03:06:28-05:00 ===
+HOT_DONE 2027-01-01T03:06:28-05:00

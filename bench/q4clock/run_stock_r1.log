@@ -1,0 +1,12 @@
+cool wait: batt=29.0C status=Full charge_limit=0 caps=2016000,2803200,3187200
+session start tag=stock_r1 setting=stock caps=2016000,2803200,3187200 charge=0 env={'batt_c': 29.0, 'cur_ua': 0, 'status': 'Full', 'charge_limit': '0', 'little_max': '2016000', 'mid_max': '2803200', 'cpu7_max': '3187200'}
+turn 1 prompt=586 new=586 prefill=26438.552ms dec_ms_tok=222.743 tok=36 wall=34.757s temp=29.0->30.0C cpu7max=3187200->3187200 add(17,25)=42
+turn 2 prompt=1303 new=717 prefill=34433.788ms dec_ms_tok=223.97 tok=24 wall=40.142s temp=30.0->30.0C cpu7max=3187200->3187200 
+turn 3 prompt=2196 new=893 prefill=43896.983ms dec_ms_tok=239.107 tok=24 wall=50.023s temp=30.0->31.0C cpu7max=3187200->2092800 
+turn 4 prompt=3111 new=915 prefill=46502.597ms dec_ms_tok=269.252 tok=38 wall=57.151s temp=31.0->33.0C cpu7max=2092800->2092800 add(123,456)=579
+turn 5 prompt=4006 new=895 prefill=47336.982ms dec_ms_tok=302.831 tok=24 wall=55.044s temp=33.0->33.0C cpu7max=2092800->1708800 
+turn 6 prompt=4896 new=890 prefill=48687.466ms dec_ms_tok=353.007 tok=24 wall=57.536s temp=33.0->35.0C cpu7max=1708800->1708800 
+turn 7 prompt=5796 new=900 prefill=50924.058ms dec_ms_tok=374.311 tok=24 wall=60.365s temp=35.0->36.0C cpu7max=1708800->1708800 
+turn 8 prompt=6696 new=900 prefill=52895.521ms dec_ms_tok=424.354 tok=24 wall=63.493s temp=36.0->36.0C cpu7max=1708800->1593600 
+turn 9 prompt=7396 new=700 prefill=44094.529ms dec_ms_tok=436.181 tok=24 wall=55.091s temp=36.0->37.0C cpu7max=1593600->1593600 
+turn 10 prompt=7897 new=501 prefill=34905.763ms dec_ms_tok=440.008 tok=24 wall=45.977s temp=37.0->37.0C cpu7max=1593600->1593600 

@@ -1,0 +1,140 @@
+=== START cpu7_2592 2027-01-01T01:59:41-05:00 ===
+cool wait: batt=31.0C status=Full charge_limit=0 caps=2016000,2803200,2592000
+cool wait: batt=31.0C status=Full charge_limit=0 caps=2016000,2803200,2592000
+cool wait: batt=31.0C status=Full charge_limit=0 caps=2016000,2803200,2592000
+cool wait: batt=31.0C status=Full charge_limit=0 caps=2016000,2803200,2592000
+cool wait: batt=31.0C status=Full charge_limit=0 caps=2016000,2803200,2592000
+cool wait: batt=31.0C status=Full charge_limit=0 caps=2016000,2803200,2592000
+cool wait: batt=31.0C status=Full charge_limit=0 caps=2016000,2803200,2592000
+cool wait: batt=31.0C status=Full charge_limit=0 caps=2016000,2803200,2592000
+cool wait: batt=31.0C status=Full charge_limit=0 caps=2016000,2803200,2592000
+cool wait: batt=31.0C status=Full charge_limit=0 caps=2016000,2803200,2592000
+cool wait: batt=31.0C status=Full charge_limit=0 caps=2016000,2803200,2592000
+cool wait: batt=31.0C status=Full charge_limit=0 caps=2016000,2803200,2592000
+session start tag=cpu7_2592_r1 setting=cpu7_2592 caps=2016000,2803200,2592000 charge=0 env={'batt_c': 30.0, 'cur_ua': 0, 'status': 'Full', 'charge_limit': '0', 'little_max': '2016000', 'mid_max': '2803200', 'cpu7_max': '2592000'}
+turn 1 prompt=586 new=586 prefill=26580.645ms dec_ms_tok=204.696 tok=36 wall=34.15s temp=30.0->30.0C cpu7max=2592000->2592000 add(17,25)=42
+turn 2 prompt=1303 new=717 prefill=34723.289ms dec_ms_tok=249.756 tok=24 wall=41.025s temp=30.0->31.0C cpu7max=2592000->2592000 
+turn 3 prompt=2196 new=893 prefill=43350.917ms dec_ms_tok=268.692 tok=24 wall=50.078s temp=31.0->32.0C cpu7max=2592000->2092800 
+turn 4 prompt=3111 new=915 prefill=46343.113ms dec_ms_tok=269.815 tok=38 wall=56.913s temp=32.0->33.0C cpu7max=2092800->2092800 add(123,456)=579
+turn 5 prompt=4006 new=895 prefill=47263.258ms dec_ms_tok=324.155 tok=24 wall=55.412s temp=33.0->35.0C cpu7max=2092800->1920000 
+turn 6 prompt=4896 new=890 prefill=48961.767ms dec_ms_tok=379.774 tok=24 wall=58.382s temp=35.0->35.0C cpu7max=1920000->1708800 
+turn 7 prompt=5796 new=900 prefill=51552.581ms dec_ms_tok=383.55 tok=24 wall=61.129s temp=35.0->36.0C cpu7max=1708800->1593600 
+turn 8 prompt=6696 new=900 prefill=53975.064ms dec_ms_tok=420.598 tok=24 wall=64.514s temp=36.0->37.0C cpu7max=1593600->1593600 
+turn 9 prompt=7396 new=700 prefill=44283.659ms dec_ms_tok=445.8 tok=24 wall=55.432s temp=37.0->37.0C cpu7max=1593600->1593600 
+turn 10 prompt=7897 new=501 prefill=34666.29ms dec_ms_tok=426.288 tok=24 wall=45.463s temp=37.0->38.0C cpu7max=1593600->1593600 
+=== END cpu7_2592 rc=0 2027-01-01T02:12:09-05:00 ===
+=== START cpu7_2400_mid2600 2027-01-01T02:12:09-05:00 ===
+cool wait: batt=38.0C status=Charging charge_limit=5 caps=1670400,1785600,1593600
+cool wait: batt=38.0C status=Charging charge_limit=4 caps=1670400,1785600,1593600
+cool wait: batt=38.0C status=Charging charge_limit=0 caps=1670400,1785600,1593600
+cool wait: batt=38.0C status=Charging charge_limit=0 caps=1670400,1920000,1708800
+cool wait: batt=37.0C status=Charging charge_limit=0 caps=1670400,1920000,1708800
+cool wait: batt=37.0C status=Charging charge_limit=0 caps=1670400,1920000,1708800
+cool wait: batt=37.0C status=Charging charge_limit=0 caps=2016000,1920000,1708800
+cool wait: batt=37.0C status=Charging charge_limit=0 caps=2016000,1920000,1708800
+cool wait: batt=37.0C status=Charging charge_limit=0 caps=2016000,1920000,1708800
+cool wait: batt=37.0C status=Charging charge_limit=0 caps=2016000,1920000,1708800
+cool wait: batt=36.0C status=Charging charge_limit=0 caps=2016000,2188800,2092800
+cool wait: batt=36.0C status=Charging charge_limit=0 caps=2016000,2188800,2092800
+cool wait: batt=36.0C status=Charging charge_limit=0 caps=2016000,2188800,2092800
+cool wait: batt=35.0C status=Charging charge_limit=0 caps=2016000,2188800,2092800
+cool wait: batt=35.0C status=Charging charge_limit=0 caps=2016000,2188800,2092800
+cool wait: batt=35.0C status=Charging charge_limit=0 caps=2016000,2188800,2092800
+cool wait: batt=35.0C status=Charging charge_limit=0 caps=2016000,2188800,2092800
+cool wait: batt=35.0C status=Charging charge_limit=0 caps=2016000,2188800,2092800
+cool wait: batt=35.0C status=Charging charge_limit=0 caps=2016000,2188800,2092800
+cool wait: batt=35.0C status=Charging charge_limit=0 caps=2016000,2188800,2092800
+cool wait: batt=35.0C status=Charging charge_limit=0 caps=2016000,2188800,2092800
+cool wait: batt=34.0C status=Charging charge_limit=0 caps=2016000,2188800,2092800
+cool wait: batt=34.0C status=Charging charge_limit=0 caps=2016000,2188800,2092800
+cool wait: batt=34.0C status=Charging charge_limit=0 caps=2016000,2188800,2092800
+cool wait: batt=33.0C status=Charging charge_limit=0 caps=2016000,2592000,2342400
+cool wait: batt=33.0C status=Charging charge_limit=0 caps=2016000,2592000,2342400
+cool wait: batt=33.0C status=Charging charge_limit=0 caps=2016000,2592000,2342400
+cool wait: batt=33.0C status=Charging charge_limit=0 caps=2016000,2592000,2342400
+cool wait: batt=33.0C status=Charging charge_limit=0 caps=2016000,2592000,2342400
+cool wait: batt=32.0C status=Charging charge_limit=0 caps=2016000,2592000,2342400
+cool wait: batt=32.0C status=Charging charge_limit=0 caps=2016000,2592000,2342400
+cool wait: batt=32.0C status=Charging charge_limit=0 caps=2016000,2592000,2342400
+cool wait: batt=32.0C status=Full charge_limit=0 caps=2016000,2592000,2342400
+cool wait: batt=32.0C status=Full charge_limit=0 caps=2016000,2592000,2342400
+cool wait: batt=32.0C status=Full charge_limit=0 caps=2016000,2592000,2342400
+cool wait: batt=32.0C status=Full charge_limit=0 caps=2016000,2592000,2342400
+cool wait: batt=32.0C status=Full charge_limit=0 caps=2016000,2592000,2342400
+cool wait: batt=31.0C status=Full charge_limit=0 caps=2016000,2592000,2342400
+cool wait: batt=31.0C status=Full charge_limit=0 caps=2016000,2592000,2342400
+cool wait: batt=31.0C status=Full charge_limit=0 caps=2016000,2592000,2342400
+cool wait: batt=31.0C status=Full charge_limit=0 caps=2016000,2592000,2342400
+cool wait: batt=31.0C status=Full charge_limit=0 caps=2016000,2592000,2342400
+cool wait: batt=31.0C status=Full charge_limit=0 caps=2016000,2592000,2342400
+cool wait: batt=31.0C status=Full charge_limit=0 caps=2016000,2592000,2342400
+session start tag=cpu7_2400_mid2600_r1 setting=cpu7_2400_mid2600 caps=2016000,2600000,2400000 charge=0 env={'batt_c': 30.0, 'cur_ua': -7000, 'status': 'Full', 'charge_limit': '0', 'little_max': '2016000', 'mid_max': '2592000', 'cpu7_max': '2342400'}
+turn 1 prompt=586 new=586 prefill=26262.479ms dec_ms_tok=203.944 tok=36 wall=33.969s temp=30.0->30.0C cpu7max=2342400->2342400 add(17,25)=42
+turn 2 prompt=1303 new=717 prefill=34331.678ms dec_ms_tok=238.531 tok=24 wall=40.345s temp=30.0->31.0C cpu7max=2342400->2092800 
+turn 3 prompt=2196 new=893 prefill=43074.743ms dec_ms_tok=260.069 tok=24 wall=49.816s temp=31.0->32.0C cpu7max=2092800->2092800 
+turn 4 prompt=3111 new=915 prefill=46101.592ms dec_ms_tok=282.659 tok=38 wall=57.191s temp=32.0->33.0C cpu7max=2092800->2092800 add(123,456)=579
+turn 5 prompt=4006 new=895 prefill=47102.476ms dec_ms_tok=364.559 tok=24 wall=56.105s temp=33.0->35.0C cpu7max=2092800->1708800 
+turn 6 prompt=4896 new=890 prefill=48612.937ms dec_ms_tok=340.134 tok=24 wall=57.273s temp=35.0->35.0C cpu7max=1708800->1708800 
+turn 7 prompt=5796 new=900 prefill=51548.143ms dec_ms_tok=374.854 tok=24 wall=60.926s temp=35.0->36.0C cpu7max=1708800->1593600 
+turn 8 prompt=6696 new=900 prefill=53659.093ms dec_ms_tok=459.256 tok=24 wall=65.155s temp=36.0->37.0C cpu7max=1593600->1593600 
+turn 9 prompt=7396 new=700 prefill=43885.452ms dec_ms_tok=491.567 tok=24 wall=56.013s temp=37.0->38.0C cpu7max=1593600->1593600 
+turn 10 prompt=7897 new=501 prefill=34200.513ms dec_ms_tok=474.657 tok=24 wall=46.079s temp=38.0->38.0C cpu7max=1593600->1593600 
+=== END cpu7_2400_mid2600 rc=0 2027-01-01T02:34:02-05:00 ===
+=== START cpu7_2208_mid2400 2027-01-01T02:34:02-05:00 ===
+cool wait: batt=38.0C status=Charging charge_limit=5 caps=1670400,1785600,1593600
+cool wait: batt=38.0C status=Charging charge_limit=0 caps=1670400,1785600,1593600
+cool wait: batt=38.0C status=Charging charge_limit=0 caps=1670400,1785600,1593600
+cool wait: batt=37.0C status=Charging charge_limit=0 caps=1670400,1920000,1708800
+cool wait: batt=37.0C status=Charging charge_limit=0 caps=1670400,1920000,1708800
+cool wait: batt=37.0C status=Charging charge_limit=3 caps=2016000,1920000,1708800
+cool wait: batt=37.0C status=Charging charge_limit=0 caps=2016000,1920000,1708800
+cool wait: batt=37.0C status=Charging charge_limit=0 caps=2016000,1920000,1708800
+cool wait: batt=37.0C status=Charging charge_limit=0 caps=2016000,1920000,1708800
+cool wait: batt=36.0C status=Charging charge_limit=0 caps=2016000,2188800,2092800
+cool wait: batt=36.0C status=Charging charge_limit=0 caps=2016000,2188800,2092800
+cool wait: batt=36.0C status=Charging charge_limit=0 caps=2016000,2188800,2092800
+cool wait: batt=36.0C status=Charging charge_limit=0 caps=2016000,2188800,2092800
+cool wait: batt=35.0C status=Charging charge_limit=2 caps=2016000,2188800,2092800
+cool wait: batt=35.0C status=Charging charge_limit=0 caps=2016000,2188800,2092800
+cool wait: batt=35.0C status=Charging charge_limit=0 caps=2016000,2188800,2092800
+cool wait: batt=35.0C status=Charging charge_limit=0 caps=2016000,2188800,2092800
+cool wait: batt=35.0C status=Charging charge_limit=0 caps=2016000,2188800,2092800
+cool wait: batt=35.0C status=Charging charge_limit=0 caps=2016000,2188800,2092800
+cool wait: batt=35.0C status=Charging charge_limit=0 caps=2016000,2188800,2092800
+cool wait: batt=34.0C status=Charging charge_limit=0 caps=2016000,2188800,2092800
+cool wait: batt=34.0C status=Charging charge_limit=0 caps=2016000,2188800,2092800
+cool wait: batt=34.0C status=Charging charge_limit=0 caps=2016000,2188800,2092800
+cool wait: batt=34.0C status=Charging charge_limit=0 caps=2016000,2188800,2092800
+cool wait: batt=33.0C status=Charging charge_limit=0 caps=2016000,2323200,2092800
+cool wait: batt=33.0C status=Charging charge_limit=0 caps=2016000,2323200,2092800
+cool wait: batt=33.0C status=Charging charge_limit=0 caps=2016000,2323200,2092800
+cool wait: batt=33.0C status=Charging charge_limit=0 caps=2016000,2323200,2092800
+cool wait: batt=33.0C status=Charging charge_limit=0 caps=2016000,2323200,2092800
+cool wait: batt=33.0C status=Charging charge_limit=0 caps=2016000,2323200,2092800
+cool wait: batt=32.0C status=Full charge_limit=0 caps=2016000,2323200,2092800
+cool wait: batt=32.0C status=Full charge_limit=0 caps=2016000,2323200,2092800
+cool wait: batt=32.0C status=Full charge_limit=0 caps=2016000,2323200,2092800
+cool wait: batt=32.0C status=Full charge_limit=0 caps=2016000,2323200,2092800
+cool wait: batt=32.0C status=Full charge_limit=0 caps=2016000,2323200,2092800
+cool wait: batt=32.0C status=Full charge_limit=0 caps=2016000,2323200,2092800
+cool wait: batt=31.0C status=Full charge_limit=0 caps=2016000,2323200,2092800
+cool wait: batt=31.0C status=Full charge_limit=0 caps=2016000,2323200,2092800
+cool wait: batt=31.0C status=Full charge_limit=0 caps=2016000,2323200,2092800
+cool wait: batt=31.0C status=Full charge_limit=0 caps=2016000,2323200,2092800
+cool wait: batt=31.0C status=Full charge_limit=0 caps=2016000,2323200,2092800
+cool wait: batt=31.0C status=Full charge_limit=0 caps=2016000,2323200,2092800
+cool wait: batt=31.0C status=Full charge_limit=0 caps=2016000,2323200,2092800
+cool wait: batt=31.0C status=Full charge_limit=0 caps=2016000,2323200,2092800
+session start tag=cpu7_2208_mid2400_r1 setting=cpu7_2208_mid2400 caps=2016000,2400000,2208000 charge=0 env={'batt_c': 30.0, 'cur_ua': 0, 'status': 'Full', 'charge_limit': '0', 'little_max': '2016000', 'mid_max': '2323200', 'cpu7_max': '2092800'}
+turn 1 prompt=586 new=586 prefill=26350.86ms dec_ms_tok=239.434 tok=36 wall=35.16s temp=30.0->30.0C cpu7max=2092800->2092800 add(17,25)=42
+turn 2 prompt=1303 new=717 prefill=33648.0ms dec_ms_tok=223.019 tok=24 wall=39.221s temp=30.0->31.0C cpu7max=2092800->2092800 
+turn 3 prompt=2196 new=893 prefill=43096.097ms dec_ms_tok=249.878 tok=24 wall=49.46s temp=31.0->32.0C cpu7max=2092800->2092800 
+turn 4 prompt=3111 new=915 prefill=45874.161ms dec_ms_tok=231.628 tok=38 wall=55.015s temp=32.0->33.0C cpu7max=2092800->2092800 add(123,456)=579
+turn 5 prompt=4006 new=895 prefill=47029.789ms dec_ms_tok=324.964 tok=24 wall=55.116s temp=33.0->35.0C cpu7max=2092800->1708800 
+turn 6 prompt=4896 new=890 prefill=48602.308ms dec_ms_tok=273.061 tok=24 wall=55.503s temp=35.0->35.0C cpu7max=1708800->1708800 
+turn 7 prompt=5796 new=900 prefill=52045.35ms dec_ms_tok=417.162 tok=24 wall=62.396s temp=35.0->36.0C cpu7max=1708800->1593600 
+turn 8 prompt=6696 new=900 prefill=53698.156ms dec_ms_tok=440.171 tok=24 wall=64.725s temp=36.0->37.0C cpu7max=1593600->1593600 
+turn 9 prompt=7396 new=700 prefill=43968.598ms dec_ms_tok=440.049 tok=24 wall=55.193s temp=37.0->37.0C cpu7max=1593600->1593600 
+turn 10 prompt=7897 new=501 prefill=34556.589ms dec_ms_tok=472.386 tok=24 wall=46.385s temp=37.0->38.0C cpu7max=1593600->1593600 
+=== END cpu7_2208_mid2400 rc=0 2027-01-01T02:55:52-05:00 ===
+ALL_DONE 2027-01-01T02:55:52-05:00

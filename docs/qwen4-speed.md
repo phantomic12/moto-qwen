@@ -2750,3 +2750,95 @@ Gates on s54c: B=31 `148.5033031716549`, B=255 `708.2320104637785`, B=1024
 `f5b48f8e3de0c1dcee8ecb74d05c4ead3e1fdd4536c744ba6b7b2dbda783f71c` matched for
 dyn off and on (`bench/s54c_serve_logits.log`). Binary sha256
 `bed9e53e43b1c768d8e3057136b8a151b4292d09e3f67ae71e3c4771b9fb4862`.
+
+## Step 55: cooled clock cap sessions and hot-charge cost (2027-01-01)
+
+The earlier clock-cap test was never finished with controlled conditions. This
+step runs four cooled 10-turn sessions, all with the same binary
+(`5ef24026a52d960b207d970826a19faea077ec8dd9244a0bf0ef5c074fd998ef`), the same
+server env (no `Q4_THREADS`, so 7 prefill / 5 decode threads), fresh KV on the
+spare server `:18081`, session tag `clock_stock`, and the same 10 prompt targets
+(`500,1300,2200,3100,4000,4900,5800,6700,7400,7900`). Every session replied with
+266 tokens total. Before each run the phone was cooled to 29-30 C with
+`charge_control_limit 0` and re-applied every 5 s during cooling. Harness:
+`bench/clock_session.py`; raw results and logs: `bench/q4clock/`.
+
+Kernel frequency tables round requested caps down: cpu7 2592 stays 2592, cpu7
+2400 becomes 2342.4, mid 2600 stays 2592, mid 2400 becomes 2323.2, cpu7 2208
+becomes 2092.8 MHz. Actual caps at session start and end are from sysfs rows in
+the JSON/CSV.
+
+| Setting (requested caps; actual start little/mid/cpu7 MHz) | Batt start -> end C | Session total s | Median turn s | Prefill sum s | Decode sum s | Last 2 turns throttle loss s (prefill / decode) |
+|---|---:|---:|---:|---:|---:|---:|
+| Stock (2016/2803.2/3187.2; 2016/2803.2/3187.2) | 29 -> 37 | 519.579 | 55.067 | 430.116 | 85.301 | 33.2 (22.9 / 10.3) |
+| CPU7 2592 (2016/2803.2/2592; 2016/2803.2/2592) | 30 -> 38 | 522.498 (+2.919) | 55.422 | 431.701 | 87.189 | 32.7 (22.4 / 10.2) |
+| CPU7 2400 / mid 2600 (2016/2600/2400; 2016/2592/2342.4) | 30 -> 38 | 522.872 (+3.293) | 56.059 | 428.779 | 90.170 | 35.0 (22.2 / 12.7) |
+| CPU7 2208 / mid 2400 (2016/2400/2208; 2016/2323.2/2092.8) | 30 -> 38 | 518.174 (-1.405) | 55.066 | 428.870 | 85.598 | 33.9 (23.2 / 10.7) |
+
+All four ended at the same thermal caps (mid 1785.6 MHz, cpu7 1593.6 MHz) and
+lost 32.7-35.0 s in turns 9-10 to throttling. Throttle loss is the actual
+prefill+decode time of turns 9-10 minus their time at the early cool-turn
+(turns 1-2) rates (prefill ms per new token and decode ms per token). The caps
+did not prevent the late-session thermal fall, and lower caps gave no large
+heat reduction: end battery temperature was 37-38 C in every run.
+
+Per-turn battery temperature (start -> end C):
+
+| Setting | T1 | T2 | T3 | T4 | T5 | T6 | T7 | T8 | T9 | T10 |
+|---|---|---|---|---|---|---|---|---|---|---|
+| Stock | 29->30 | 30->30 | 30->31 | 31->33 | 33->33 | 33->35 | 35->36 | 36->36 | 36->37 | 37->37 |
+| CPU7 2592 | 30->30 | 30->31 | 31->32 | 32->33 | 33->35 | 35->35 | 35->36 | 36->37 | 37->37 | 37->38 |
+| CPU7 2400 / mid 2600 | 30->30 | 30->31 | 31->32 | 32->33 | 33->35 | 35->35 | 35->36 | 36->37 | 37->38 | 38->38 |
+| CPU7 2208 / mid 2400 | 30->30 | 30->31 | 31->32 | 32->33 | 33->35 | 35->35 | 35->36 | 36->37 | 37->37 | 37->38 |
+
+Per-turn walls (s, turns 1-10): stock `34.757, 40.142, 50.023, 57.151,
+55.044, 57.536, 60.365, 63.493, 55.091, 45.977`; CPU7 2592 `34.150, 41.025,
+50.078, 56.913, 55.412, 58.382, 61.129, 64.514, 55.432, 45.463`; CPU7 2400/mid
+2600 `33.969, 40.345, 49.816, 57.191, 56.105, 57.273, 60.926, 65.155, 56.013,
+46.079`; CPU7 2208/mid 2400 `35.160, 39.221, 49.460, 55.015, 55.116, 55.503,
+62.396, 64.725, 55.193, 46.385`.
+
+Result: the earlier cap win (-8.84%, cap run started at 25 C vs stock at 32 C)
+does not reproduce when all runs start cooled at 29-30 C. CPU7 2592 and CPU7
+2400/mid 2600 are slower than stock by 2.9-3.3 s (0.56-0.63%). CPU7 2208/mid
+2400 is 1.405 s (0.27%) faster in session total than stock, but its median turn
+is tied (55.066 vs 55.067 s) and it started 1 C warmer (30 vs 29 C). That is not
+a win beyond run noise. The fastest cooled setting is therefore effectively a
+tie with stock, and stock remains the safe default. No clock cap was made the
+default in `tools/qwen4-chat/start.sh`; no cap is shipped.
+
+### Hot-charge cost (stock setting, charge limit 4)
+
+Stock caps were requested and charge limit was set to 4. The phone started warm
+at 38 C right after the cooled CPU7 2208/mid 2400 session, with no cooling,
+status `Charging`, current +794 mA. Thermal caps already clamped the start to
+little 1670.4 / mid 1785.6 / cpu7 1593.6 MHz; by the end they were 1536 / 1248
+MHz on mid/cpu7. Total 611.825 s, median turn 63.823 s, prefill 493.543 s,
+decode 113.955 s, last-2-turn throttle loss 36.1 s (25.3 s prefill / 10.9 s
+decode). Temperature start->end per turn: `38->38, 38->38, 38->39, 39->39,
+39->39, 39->40, 40->40, 40->40, 40->40, 40->40`. Walls: `42.793, 45.465,
+60.928, 71.475, 65.739, 67.196, 70.549, 72.196, 61.906, 53.578`.
+
+Against cooled stock (519.579 s), warm charging costs +92.246 s (+17.75%) total,
++8.756 s (+15.9%) median turn, +63.427 s (+14.75%) prefill and +28.654 s
+(+33.6%) decode. This is the normal warm-charging user cost with the default
+setting.
+
+A second hot run with CPU7 2208/mid 2400 was also recorded
+(`session_cpu7_2208_mid2400_hot_charge.json`): it started at 40 C with lower
+thermal caps (mid 1536 / cpu7 1248 MHz) and Android showed charge limit 6, so it
+is not a fair comparison with the 38 C stock hot run; it reached 627.365 s total
+(median 64.460 s, prefill 502.863 s, decode 120.289 s).
+
+### Final live state after cleanup (2026-01-01 03:26 local)
+
+Stock clocks restored and read back: `caps=2016000,2803200,3187200`.
+`charge_control_limit=4`, battery 33 C, status `Full`, capacity 100%. The root
+helper was stopped (`quit` ack) and `/data/local/tmp/q4clock` was removed. Only
+the production server runs on `:8090` (pids 2104/2114), `/healthz` returned `ok`,
+and `/data/local/tmp/qwen4_stack_16k_cache` sha256 is
+`5ef24026a52d960b207d970826a19faea077ec8dd9244a0bf0ef5c074fd998ef`.
+`/data/local/tmp/qwen4chat/kv_final_s54` still has its 4 `.kv` files
+(`55443a69401aab15.kv`, `966be2449f8c9df1.kv`, `9a5a116722dde56c.kv`,
+`fd69fa573c36e783.kv`).
+
