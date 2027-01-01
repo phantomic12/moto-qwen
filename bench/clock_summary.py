@@ -53,6 +53,8 @@ def summarize(path):
         "reply_tokens": sum(int(r["reply_tokens"]) for r in rows),
         "batt_start_c": rows[0].get("batt_temp_start_c"),
         "batt_end_c": rows[-1].get("batt_temp_end_c"),
+        "batt_capacity_start_pct": rows[0].get("batt_capacity_start_pct"),
+        "batt_capacity_end_pct": rows[-1].get("batt_capacity_end_pct"),
         "turn_wall_s": [round(w, 3) for w in walls],
         "turn_prefill_ms": [round(float(r["prefill_ms"]), 3) for r in rows],
         "turn_decode_ms_per_token": [r["decode_ms_per_token"] for r in rows],

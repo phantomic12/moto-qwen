@@ -1,0 +1,38 @@
+=== clean prepare 2027-01-01T04:11:33-05:00 ===
+tools/qwen4-chat/start.sh: 1 file pushed, 0 skipped. 34.3 MB/s (9770 bytes in 0.000s)
+tools/qwen4-chat/stop.sh: 1 file pushed, 0 skipped. 4.9 MB/s (1646 bytes in 0.000s)
+started pid=22239 listen=127.0.0.1:18081 blood=/data/local/tmp/qwen4_stack_16k_cache ctx=16384 kv=q8_0 log=/data/local/tmp/q4cooltest/qwen4-chat.log cool=off
+warm req 1 before: 360 100 Charging 391000 3 2027-01-01T04:11:36-05:00
+warm_request_done tokens= 24 ms= 144982.712
+warm req 1 after: 370 100 Charging 787000 5 2027-01-01T04:14:03-05:00
+warm req 2 before: 370 100 Charging 787000 5 2027-01-01T04:14:04-05:00
+warm_request_done tokens= 24 ms= 8887.506
+warm req 2 after: 370 100 Charging 771000 5 2027-01-01T04:14:15-05:00
+warm req 3 before: 370 100 Charging 771000 5 2027-01-01T04:14:15-05:00
+warm_request_done tokens= 24 ms= 5439.533
+warm req 3 after: 370 100 Charging 862000 5 2027-01-01T04:14:23-05:00
+warm req 4 before: 370 100 Charging 862000 5 2027-01-01T04:14:23-05:00
+warm_request_done tokens= 24 ms= 6113.808
+warm req 4 after: 370 100 Charging 801000 5 2027-01-01T04:14:32-05:00
+stopped pid=22239
+afterwarm: 370 100 Charging 379000 5 2027-01-01T04:14:34-05:00
+/data/local/tmp/q4cooltest/stop.sh[43]: can't create /sys/class/power_supply/battery/charge_control_limit: Permission denied
+not running (no pidfile)
+before meas force4: 370 100 Charging 412000 4 2027-01-01T04:14:35-05:00
+started pid=24839 listen=127.0.0.1:18081 blood=/data/local/tmp/qwen4_stack_16k_cache ctx=16384 kv=q8_0 log=/data/local/tmp/q4cooltest/qwen4-chat.log cool=on cool_log=/data/local/tmp/q4cooltest/qwen4-cool.log
+meas start: 370 100 Charging 402000 0 2027-01-01T04:14:41-05:00
+session start tag=stock_hot_coolserve_r2 setting=stock_coolserve caps=2016000,2803200,3187200 charge=0 env={'batt_c': 37.0, 'cur_ua': 402000, 'status': 'Charging', 'charge_limit': '0', 'little_max': '1670400', 'mid_max': '1785600', 'cpu7_max': '1593600', 'capacity': 100}
+turn 1 prompt=586 new=586 prefill=30925.294ms dec_ms_tok=276.245 tok=36 wall=41.162s temp=37.0->37.0C cpu7max=1593600->1593600 add(17,25)=42
+turn 2 prompt=1303 new=717 prefill=36900.808ms dec_ms_tok=288.348 tok=24 wall=44.339s temp=37.0->37.0C cpu7max=1593600->1593600 
+turn 3 prompt=2196 new=893 prefill=46560.754ms dec_ms_tok=312.218 tok=24 wall=54.466s temp=37.0->37.0C cpu7max=1593600->1593600 
+turn 4 prompt=3111 new=915 prefill=48978.987ms dec_ms_tok=352.288 tok=38 wall=62.67s temp=37.0->38.0C cpu7max=1593600->1593600 add(123,456)=579
+turn 5 prompt=4006 new=895 prefill=49171.327ms dec_ms_tok=396.975 tok=24 wall=59.287s temp=38.0->38.0C cpu7max=1593600->1593600 
+turn 6 prompt=4896 new=890 prefill=53126.026ms dec_ms_tok=428.014 tok=24 wall=63.836s temp=38.0->38.0C cpu7max=1593600->1248000 
+turn 7 prompt=5796 new=900 prefill=58412.583ms dec_ms_tok=472.762 tok=24 wall=70.143s temp=38.0->39.0C cpu7max=1248000->1248000 
+turn 8 prompt=6696 new=900 prefill=59577.629ms dec_ms_tok=522.472 tok=24 wall=72.499s temp=39.0->39.0C cpu7max=1248000->1248000 
+turn 9 prompt=7396 new=700 prefill=49335.156ms dec_ms_tok=502.236 tok=24 wall=61.843s temp=39.0->39.0C cpu7max=1248000->1248000 
+turn 10 prompt=7897 new=501 prefill=39007.64ms dec_ms_tok=502.708 tok=24 wall=51.711s temp=39.0->38.0C cpu7max=1248000->1248000 
+session rc=0 2027-01-01T04:24:37-05:00
+stopped pid=24839
+afterstop: 380 100 Charging 815000 6 2027-01-01T04:24:41-05:00
+=== CLEAN DONE rc=0 2027-01-01T04:24:41-05:00 ===

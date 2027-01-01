@@ -2842,3 +2842,83 @@ and `/data/local/tmp/qwen4_stack_16k_cache` sha256 is
 (`55443a69401aab15.kv`, `966be2449f8c9df1.kv`, `9a5a116722dde56c.kv`,
 `fd69fa573c36e783.kv`).
 
+## Step 56: cool-serve mode and default-off decision (2027-01-01)
+
+The Step 55 hot-charge stock run cost +92.246 s against cooled stock. To attack
+that heat, `tools/qwen4-chat/start.sh` now has an optional cool-serve monitor
+(default OFF). Enable it with `Q4_COOL_SERVE=1` or `start.sh --cool`; disable or
+restore with `--no-cool` or `Q4_COOL_SERVE=0`.
+
+How it works:
+
+- While the server runs and USB is online (`/sys/class/power_supply/usb/online`
+  is 1), a background monitor tied to the server pid writes
+  `charge_control_limit=0` to pause charging.
+- It saves the previous limit and restores it on normal stop, on server crash,
+  on monitor TERM/INT/HUP, and on `--no-cool`.
+- Battery guard: below 25% it restores charging; above 35% it pauses again, so a
+  long session cannot drain the phone.
+- Each switch is logged to `$DIR/qwen4-cool.log` with timestamp, event, battery
+  %, and battery temperature C (for example `event=pause limit=0 prev_limit=4
+  battery=100% temp=37.0C`).
+- The read side uses plain shell-readable sysfs files and needs no root. Writes
+  try sysfs directly and then `su -c`; if the file is not writable the monitor
+  logs `event=unwritable` and exits quietly, leaving the old charging behavior.
+- `stop.sh` receives the same `QWEN4_CHAT_DIR` override and stops/restores the
+  monitor cleanly. `start.sh` also uses `QWEN4_CHAT_DIR` and `--cool-monitor`
+  internally for bench sessions.
+
+Verified on the phone with fake sysfs files and a test server: read side works
+as shell; guard 30% -> pause limit 0, 24% -> resume limit 4, 36% -> re-pause
+limit 0, USB unplug -> restore limit 4, all logged with battery % and temp;
+unwritable file with no `su` path left limit 4, logged `event=unwritable`, and
+exited; `kill -9` of the server restored limit 4 and logged restore; `--no-cool`
+started with `cool=off` and no monitor; `stop.sh` restored limit 4.
+
+### Cool-serve hot measurement (stock clocks)
+
+Clean 10-turn run with stock clocks, same production env (16384 ctx,
+`Q4_ACCEL=off`, 7/5 prefill/decode threads, `clock_stock` tag, fresh KV),
+`start.sh` cool-serve on, started warm at **37.0 C** (1.0 C cooler than the
+38.0 C baseline start), capacity 100%, previous limit 4 restored before start.
+The monitor logged `event=pause limit=0 prev_limit=4 battery=100% temp=37.0C`
+at start and `event=restore limit=4 battery=100% temp=38.0C` at stop. Start
+thermal caps were little 1670.4 / mid 1785.6 / cpu7 1593.6 MHz, same as the
+baseline start; cpu7 stayed at 1593.6 MHz through turn 6 and dropped to 1248
+MHz after turn 6 (baseline dropped to 1248 at turn 4). Raw files:
+`bench/q4cool/session_stock_hot_coolserve_r2.*`, run log
+`bench/q4cool/run_clean.log`.
+
+| Metric | Cool-serve on | Hot baseline (limit 4) | Delta |
+|---|---:|---:|---:|
+| Session total s | 581.956 | 611.825 | -29.869 (-4.88%) |
+| Median turn s | 60.565 | 63.823 | -3.258 |
+| Prefill sum s | 471.996 | 493.543 | -21.547 |
+| Decode sum s | 105.549 | 113.955 | -8.406 |
+| Start -> end battery C | 37 -> 38 | 38 -> 40 | -1 / -2 C |
+| Battery capacity | 100% -> 100% | not recorded | 0% |
+
+Per-turn walls (s, turns 1-10): `41.162, 44.339, 54.466, 62.670, 59.287,
+63.836, 70.143, 72.499, 61.843, 51.711`. Per-turn battery temperature
+(start -> end C): `37->37, 37->37, 37->37, 37->38, 38->38, 38->38, 38->39,
+39->39, 39->39, 39->38`. End caps mid 1536 / cpu7 1248 MHz. Charge current
+read +402 mA at start and +557 mA at end while capacity stayed 100% (Android's
+battery gauge did not move during the run; battery change is 0%).
+
+The run recovers **29.869 s of the 92.246 s gap (32.4%)**, less than half
+(46.123 s). It kept the phone 1-2 C cooler and held the 1593.6 MHz cpu7 step
+longer, but not enough to meet the half-recovery bar. Therefore cool-serve
+stays **off by default**; use `Q4_COOL_SERVE=1` or `start.sh --cool` to opt in.
+
+### Final live state after cool-serve cleanup (2026-01-01 04:33 local)
+
+Stock clocks read back: `caps=2016000,2803200,3187200`. `charge_control_limit=4`,
+battery 31 C, status `Full`, current 0, capacity 100%. `/data/local/tmp/q4cooltest`
+was removed; no test server or cool monitor remains. Only production pids
+2104/2114 run on `:8090`; `/healthz` returned `ok`; live binary sha256 is
+`5ef24026a52d960b207d970826a19faea077ec8dd9244a0bf0ef5c074fd998ef`;
+`kv_final_s54` still has its 4 `.kv` files. Updated `start.sh` (default cool-serve
+off, no `Q4_THREADS` line on the phone copy, preserving production 7/5 thread
+defaults) and `stop.sh` were pushed to `/data/local/tmp/qwen4chat/`; the running
+production process was not restarted.
+

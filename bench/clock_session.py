@@ -58,9 +58,10 @@ def read_env():
            "m0=$(cat /sys/devices/system/cpu/cpu0/cpufreq/scaling_max_freq 2>/dev/null); "
            "m3=$(cat /sys/devices/system/cpu/cpu3/cpufreq/scaling_max_freq 2>/dev/null); "
            "m7=$(cat /sys/devices/system/cpu/cpu7/cpufreq/scaling_max_freq 2>/dev/null); "
-           "echo \"$t $c $s $cl $m0 $m3 $m7\"")
+           "cap=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null); "
+           "echo \"$t $c $s $cl $m0 $m3 $m7 $cap\"")
     out = adb_shell(cmd, timeout=10).stdout.strip().split()
-    if len(out) < 7:
+    if len(out) < 8:
         raise RuntimeError("read_env failed: " + repr(out))
     try:
         batt_c = int(out[0]) / 10.0
@@ -70,8 +71,13 @@ def read_env():
         cur = int(out[1])
     except ValueError:
         cur = None
+    try:
+        cap = int(out[7])
+    except ValueError:
+        cap = None
     return {"batt_c": batt_c, "cur_ua": cur, "status": out[2],
-            "charge_limit": out[3], "little_max": out[4], "mid_max": out[5], "cpu7_max": out[6]}
+            "charge_limit": out[3], "little_max": out[4], "mid_max": out[5], "cpu7_max": out[6],
+            "capacity": cap}
 
 
 def root_req(little, mid, cpu7, charge, timeout=30):
@@ -218,10 +224,20 @@ def run_session(a):
     outdir = a.outdir
     os.makedirs(outdir, exist_ok=True)
     base = os.path.join(outdir, f"session_{tag}")
-    root_req(little, mid, cpu7, a.charge)
-    kvdir, log, pidf = start_server(tag, a.port)
+    if not a.external_server:
+        root_req(little, mid, cpu7, a.charge)
+        kvdir, log, pidf = start_server(tag, a.port)
+    else:
+        kvdir = None
+        log = a.server_log
+        if not log:
+            raise RuntimeError("--external-server needs --server-log")
+        subprocess.run(ADB + ["forward", f"tcp:{a.port}", "tcp:18081"], capture_output=True, env=ENV)
     try:
-        if not a.no_cool:
+        if a.external_server:
+            time.sleep(1.0)
+            start_env = read_env()
+        elif not a.no_cool:
             start_env = wait_cool(a.cool_to, a.charge, little, mid, cpu7, expect=expect)
         else:
             time.sleep(2.0)
@@ -245,7 +261,8 @@ def run_session(a):
                   "reply_tokens", "min_memavailable_mib", "tool_call", "reply_head",
                   "batt_temp_start_c", "batt_temp_end_c", "cpu7_max_start_khz", "cpu7_max_end_khz",
                   "mid_max_start_khz", "mid_max_end_khz", "batt_current_start_ua", "batt_current_end_ua",
-                  "batt_status_start", "batt_status_end"]
+                  "batt_status_start", "batt_status_end",
+                  "batt_capacity_start_pct", "batt_capacity_end_pct"]
         with open(base + ".csv", "w", newline="") as f:
             w = csv.DictWriter(f, fieldnames=fields)
             w.writeheader()
@@ -324,6 +341,8 @@ def run_session(a):
                         "mid_max_start_khz": env_start["mid_max"], "mid_max_end_khz": env_end["mid_max"],
                         "batt_current_start_ua": env_start["cur_ua"], "batt_current_end_ua": env_end["cur_ua"],
                         "batt_status_start": env_start["status"], "batt_status_end": env_end["status"],
+                        "batt_capacity_start_pct": env_start.get("capacity"),
+                        "batt_capacity_end_pct": env_end.get("capacity"),
                     })
                     prev_reply = reply
                     prev_prompt_tokens = pt
@@ -356,8 +375,11 @@ def run_session(a):
         if stopped:
             raise SystemExit(2)
     finally:
-        stop_server(a.port)
-        adb_shell(f"rm -rf {shlex.quote(kvdir)}")
+        if not a.external_server:
+            stop_server(a.port)
+            adb_shell(f"rm -rf {shlex.quote(kvdir)}")
+        else:
+            subprocess.run(ADB + ["forward", "--remove", f"tcp:{a.port}"], capture_output=True, env=ENV)
 
 
 def main():
@@ -373,6 +395,8 @@ def main():
     ap.add_argument("--targets", default=",".join(str(x) for x in DEFAULT_TARGETS))
     ap.add_argument("--port", type=int, default=18091)
     ap.add_argument("--outdir", default="bench/q4clock")
+    ap.add_argument("--external-server", action="store_true", help="use an already running server (cool-serve test)")
+    ap.add_argument("--server-log", default="", help="phone path of the external server log")
     a = ap.parse_args()
     run_session(a)
 
