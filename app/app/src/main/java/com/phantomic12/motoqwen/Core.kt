@@ -100,6 +100,12 @@ object Core {
     const val LOG_FILE = "/data/local/tmp/qwen4/app-server.log"
     const val PID_FILE = "/data/local/tmp/qwen4/app-server.pid"
 
+    // Blood chat server (tools/qwen4-chat): POST /chat and GET /healthz only.
+    const val CHAT_DIR = "/data/local/tmp/qwen4chat"
+    const val CHAT_LOG = "/data/local/tmp/qwen4chat/qwen4-chat.log"
+    const val CHAT_PID_FILE = "/data/local/tmp/qwen4chat/qwen4-chat.pid"
+    const val BLOOD_PORT = 8090
+
     const val DEFAULT_PORT = 8080
     const val DEFAULT_CTX = 8192
     const val DEFAULT_THREADS = 4

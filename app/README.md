@@ -135,11 +135,22 @@ time. Copy or share the last reply. The transcript saves automatically to
 `filesDir/chat-history.json` and loads again on open; New chat clears it.
 Labels under the buttons say "Copy last reply" and "Share last reply".
 
+Blood chat server: when the production `qwen4-chat-server` answers `GET /healthz`
+on port 8090 and nothing answers on the saved port (default 8080), Chat and the
+benchmark use `POST /chat` with `{"prompt":..., "max_tokens":N}` instead. That
+engine has no `/v1` API, no `/metrics` and no streaming, so the reply rates
+(`tokens_per_s`, `prefill_tokens_per_s`) show after the reply and live counters
+are not shown. Chat history is sent as a plain `User:` / `Assistant:` transcript.
+
 ### Server
 
 Shows the LAN URL (`http://<phone-ip>:<port>/v1`), copies the URL and API key,
-and runs the `/v1/models` check that shows the HTTP answer or the error. The
-server binds `0.0.0.0` so it is reachable on the home network.
+and runs the `/v1/models` check that shows the HTTP answer or the error (with the
+Blood chat server it reports `/healthz ok` and the `/chat` endpoint instead). The
+Engine line names the server that answers now. The log viewer shows
+`/data/local/tmp/qwen4/app-server.log` when it is not empty, else
+`/data/local/tmp/qwen4chat/qwen4-chat.log`. The server binds `0.0.0.0` so it is
+reachable on the home network.
 
 API key: the app generates a random 32-hex key on first run and passes it to
 llama-server as `--api-key`, so clients must send
@@ -201,8 +212,8 @@ the APK, verifies its SHA256 against the GitHub asset `digest` field when the
 API provides one (and says so plainly if it does not), then installs through
 Android's `PackageInstaller` (system confirmation dialog). Release `v0.1.2` has
 asset `motoqwen-0.1.2.apk` (previous assets are `motoqwen-0.1.1.apk` and
-`motoqwen-0.1.0.apk`). v0.1.3 is the current build; it has not been published yet
-at the time of writing.
+`motoqwen-0.1.0.apk`). v0.1.3 is the current build and its release asset is
+`motoqwen-0.1.3.apk`.
 If the repo has no release, the screen says HTTP 404.
 
 ## Phone test status (v0.1.1 on rtwo)
@@ -226,6 +237,31 @@ cast, model not selected after scan, blank Stats screen, cleartext HTTP blocked
 by Android, poller not restarted when the server already runs, poll wakeup
 stopping the service loop, duplicate view crash on repo file list, missing
 Updates status view, and wrong Requests fallback.
+
+## Phone test status (v0.1.3 on rtwo)
+
+Tested on rtwo (Android 16, Magisk root) with the Blood chat server
+(`qwen4-chat-server`, pid 2104) as production on port 8090:
+
+- Install over v0.1.2, launch, no crash with a server running, no crash after
+  rotation.
+- Chat: prompt "Say hi in three words" returned "Hey there, friend!" with
+  prompt 4.63 tok/s (29 tok), generation 0.64 tok/s (5 tok), wall 7.8 s; history
+  reloaded after app restart; Share opened the Android chooser; New chat cleared
+  the saved transcript.
+- Server tab: Engine line showed the Blood chat server on port 8090; the log
+  viewer and auto-refresh showed `qwen4-chat.log`.
+- Library: Server quick state showed the Blood engine; tag filter "Tarkh"
+  showed 2 models; Stop returned "not running" (the app PID file is absent) and
+  the production engine stayed up.
+- Model: the four presets filled the fields; the Long context preset turned on
+  all three switches and lowered the KV estimate; the Measured preset turned
+  them off again.
+- Stats: benchmark ran on the Blood engine and recorded a run (prompt 6.41 tok/s,
+  gen 2.79 tok/s, 36/58 tokens, wall 20.8 s).
+- Not tested on the phone: Start, Stop and Use via the app on the pager path,
+  because production now uses the Blood engine and starting the pager would
+  launch a second engine.
 
 Still not phone-tested: Qwen4 pager start with the full 21 GB model, end-of-run
 pager summary parsing, the `[pager-ids]` patch line, and completing the

@@ -82,8 +82,87 @@ object ServerManager {
 
     fun runningPid(): Int? {
         val r = Root.run("if [ -f ${Core.PID_FILE} ]; then P=\$(cat ${Core.PID_FILE}); " +
+            "if [ -n \"\$P\" ] && kill -0 \$P 2>/dev/null; then echo \$P; fi; fi; " +
+            "if [ -f ${Core.CHAT_PID_FILE} ]; then P=\$(cat ${Core.CHAT_PID_FILE}); " +
             "if [ -n \"\$P\" ] && kill -0 \$P 2>/dev/null; then echo \$P; fi; fi")
         return r.out.trim().split(Regex("\\s+")).firstOrNull()?.toIntOrNull()
+    }
+
+    /** True when the Blood chat server answers GET /healthz on this port. */
+    fun bloodHealthy(port: Int): Boolean {
+        val (code, body) = httpGet("http://127.0.0.1:$port/healthz", "", 800)
+        return code == 200 && body.trim().startsWith("ok")
+    }
+
+    /** Use the configured port when a server answers there, else fall back to the Blood server on 8090. */
+    fun resolvePort(configured: Int): Int {
+        if (bloodHealthy(configured)) return configured
+        val (mc, _) = httpGet("http://127.0.0.1:$configured/metrics", "", 800)
+        if (mc == 200 || mc == 401) return configured
+        if (configured != Core.BLOOD_PORT && bloodHealthy(Core.BLOOD_PORT)) return Core.BLOOD_PORT
+        return configured
+    }
+
+    private fun bloodPrompt(messages: List<Pair<String, String>>): String {
+        if (messages.size == 1) return messages[0].second
+        val sb = StringBuilder()
+        for ((role, content) in messages) {
+            when (role) {
+                "assistant" -> sb.append("Assistant: ")
+                "system" -> sb.append("System: ")
+                else -> sb.append("User: ")
+            }
+            sb.append(content).append("\n\n")
+        }
+        sb.append("Assistant:")
+        return sb.toString()
+    }
+
+    private fun chatBlood(
+        port: Int,
+        messages: List<Pair<String, String>>,
+        maxTokens: Int?,
+        startMs: Long
+    ): ChatResult {
+        try {
+            val req = org.json.JSONObject()
+                .put("prompt", bloodPrompt(messages))
+                .put("max_tokens", maxTokens ?: 128)
+            val c = URL("http://127.0.0.1:$port/chat").openConnection() as HttpURLConnection
+            c.connectTimeout = 10000
+            c.readTimeout = 600_000
+            c.requestMethod = "POST"
+            c.doOutput = true
+            c.setRequestProperty("Content-Type", "application/json")
+            c.outputStream.use { it.write(req.toString().toByteArray(Charsets.UTF_8)) }
+            val code = c.responseCode
+            val stream = if (code in 200..299) c.inputStream else c.errorStream
+            val body = stream?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
+            c.disconnect()
+            val wall = (System.currentTimeMillis() - startMs) / 1000.0
+            if (code != 200) {
+                return ChatResult(false, "", "HTTP $code: ${body.take(300)}", wallSec = wall)
+            }
+            val o = org.json.JSONObject(body)
+            val reply = o.optString("reply", "")
+            val tokens = o.optLong("tokens", 0L)
+            val promptTokens = o.optLong("prompt_tokens", 0L)
+            val tps = o.optDouble("tokens_per_s", Double.NaN).takeUnless { it.isNaN() }
+            val pps = o.optDouble("prefill_tokens_per_s", Double.NaN).takeUnless { it.isNaN() }
+            val ms = o.optDouble("ms", 0.0)
+            return ChatResult(
+                ok = true,
+                reply = reply,
+                promptPerSec = pps,
+                genPerSec = tps,
+                promptTokens = promptTokens,
+                genTokens = tokens,
+                wallSec = if (ms > 0.0) ms / 1000.0 else wall
+            )
+        } catch (e: Exception) {
+            val wall = (System.currentTimeMillis() - startMs) / 1000.0
+            return ChatResult(false, "", e.javaClass.simpleName + ": " + (e.message ?: ""), wallSec = wall)
+        }
     }
 
     fun start(
@@ -148,7 +227,8 @@ object ServerManager {
 
     fun readLogTail(lines: Int = 300): String {
         val q: (String) -> String = { Core.shellQuote(it) }
-        val r = Root.run("if [ -f ${q(Core.LOG_FILE)} ]; then tail -n $lines ${q(Core.LOG_FILE)}; fi")
+        val r = Root.run("if [ -s ${q(Core.LOG_FILE)} ]; then tail -n $lines ${q(Core.LOG_FILE)}; " +
+            "elif [ -f ${q(Core.CHAT_LOG)} ]; then tail -n $lines ${q(Core.CHAT_LOG)}; fi")
         return r.out
     }
 
@@ -170,9 +250,13 @@ object ServerManager {
     }
 
     fun checkModels(port: Int, apiKey: String): Pair<Boolean, String> {
-        val (code, body) = httpGet("http://127.0.0.1:$port/v1/models", apiKey)
+        val p = resolvePort(port)
+        val (code, body) = httpGet("http://127.0.0.1:$p/v1/models", apiKey)
         if (code == 200) return true to body.take(400)
         if (code == 401) return false to "HTTP 401: API key missing or wrong"
+        if (bloodHealthy(p)) {
+            return true to "Blood chat server on port $p: /healthz ok. Use POST /chat with {\"prompt\":\"...\",\"max_tokens\":N}. No /v1 API."
+        }
         return false to "HTTP $code: ${body.take(300)}"
     }
 
@@ -195,7 +279,9 @@ object ServerManager {
 
     /** Local model id from /v1/models, or "local" when it cannot be read. */
     fun modelId(port: Int, apiKey: String): String {
-        val (code, body) = httpGet("http://127.0.0.1:$port/v1/models", apiKey)
+        val p = resolvePort(port)
+        if (bloodHealthy(p)) return "blood-qwen4"
+        val (code, body) = httpGet("http://127.0.0.1:$p/v1/models", apiKey)
         if (code == 200) {
             try {
                 val arr = org.json.JSONObject(body).optJSONArray("data")
@@ -218,6 +304,8 @@ object ServerManager {
         timeoutMs: Int = 600_000
     ): ChatResult {
         val startMs = System.currentTimeMillis()
+        val p = resolvePort(port)
+        if (bloodHealthy(p)) return chatBlood(p, messages, maxTokens, startMs)
         try {
             val arr = org.json.JSONArray()
             for ((role, content) in messages) {
@@ -230,7 +318,7 @@ object ServerManager {
                 .put("temperature", 0)
                 .put("seed", 1)
             if (maxTokens != null) req.put("max_tokens", maxTokens)
-            val c = URL("http://127.0.0.1:$port/v1/chat/completions").openConnection() as HttpURLConnection
+            val c = URL("http://127.0.0.1:$p/v1/chat/completions").openConnection() as HttpURLConnection
             c.connectTimeout = 10000
             c.readTimeout = timeoutMs
             c.requestMethod = "POST"
@@ -323,7 +411,22 @@ object ServerManager {
 
     /** One poll of everything. Called from the foreground service every ~2 s. */
     fun poll(port: Int, apiKey: String): Stats {
+        val effPort = resolvePort(port)
         val pid = runningPid()
+        if (bloodHealthy(effPort)) {
+            val mem = readMeminfo()
+            val temp = readTemperatures()
+            lastStats = Stats(
+                alive = true,
+                pid = pid,
+                memUsedMb = mem?.usedMb,
+                memFreeMb = mem?.availableMb,
+                swapUsedMb = mem?.swapUsedMb,
+                tempC = temp,
+                note = "Blood chat server on port $effPort. It has no /metrics, /slots or /props endpoints, so live token counters are not shown. Chat and benchmark work."
+            )
+            return lastStats
+        }
         if (pid == null) {
             resetRates()
             var summary: ServerSummary? = null
@@ -358,7 +461,7 @@ object ServerManager {
         var kvUsage: Double? = null
         var promptTps: Double? = null
         var genTps: Double? = null
-        val (mc, mbody) = httpGet("http://127.0.0.1:$port/metrics", apiKey)
+        val (mc, mbody) = httpGet("http://127.0.0.1:$effPort/metrics", apiKey)
         if (mc == 200) {
             val m = Core.parseMetrics(mbody)
             promptTokens = m.promptTokens
@@ -392,7 +495,7 @@ object ServerManager {
         val avgGen = if (elapsed > 0.5) (genTokens - baseGen) / elapsed else null
         val avgPrompt = if (elapsed > 0.5) (promptTokens - basePrompt) / elapsed else null
 
-        val (ctxTotal, ctxUsed) = readContext(port, apiKey)
+        val (ctxTotal, ctxUsed) = readContext(effPort, apiKey)
         val temp = readTemperatures()
 
         val log = readLogTail(250)

@@ -40,6 +40,7 @@ class MainActivity : Activity() {
     private var logRunnable: Runnable? = null
     private var chatMessages = ArrayList<ChatMessage>()
     private var chatBusy = false
+    @Volatile private var destroyed = false
     private var chatLiveRun = false
     private val prefs by lazy { getSharedPreferences("server", MODE_PRIVATE) }
     private val tabButtons = ArrayList<Button>()
@@ -84,14 +85,14 @@ class MainActivity : Activity() {
         if (Build.VERSION.SDK_INT >= 33) {
             requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 10)
         }
-        io.execute {
+        runIo {
             val ok = Root.rootOk()
             val pid = ServerManager.runningPid()
             ui.post {
                 rootTextView?.text = if (ok) "Root: ok (Magisk su)" else "Root: NOT available. Grant Shell root in Magisk (Superuser tab)."
                 rootTextView?.setTextColor(if (ok) Color.rgb(20, 120, 40) else Color.RED)
                 if (pid != null) {
-                    startService(Intent(this@MainActivity, ServerService::class.java).setAction(ServerService.ACTION_POLL))
+                    startServerService()
                 }
             }
         }
@@ -102,9 +103,21 @@ class MainActivity : Activity() {
         stopStatsRefresh()
         stopLogRefresh()
         chatLiveRun = false
+        destroyed = true
         io.shutdownNow()
         net.shutdownNow()
         super.onDestroy()
+    }
+
+    /** Run a background task, unless this activity is already destroyed. */
+    private fun runIo(task: () -> Unit) {
+        if (destroyed) return
+        try { io.execute(task) } catch (_: java.util.concurrent.RejectedExecutionException) {}
+    }
+
+    private fun runNet(task: () -> Unit) {
+        if (destroyed) return
+        try { net.execute(task) } catch (_: java.util.concurrent.RejectedExecutionException) {}
     }
 
     private fun ensureApiKey() {
@@ -148,7 +161,7 @@ class MainActivity : Activity() {
             return
         }
         status.text = "Stopping old server and starting ${model.name}..."
-        io.execute {
+        runIo {
             var resolved = model
             if (resolved.sizeBytes <= 0) {
                 val sz = Root.run("stat -c '%s' ${Core.shellQuote(model.path)} 2>/dev/null").out.trim().toLongOrNull() ?: 0L
@@ -161,7 +174,7 @@ class MainActivity : Activity() {
                     toast("Will not fit: ${b.totalMb} MB > ${b.availableMb} MB available")
                     onDone(false)
                 }
-                return@execute
+                return@runIo
             }
             prefs.edit().putString("model_path", resolved.path).apply()
             selectedModel = resolved
@@ -171,10 +184,19 @@ class MainActivity : Activity() {
             val summary = if (r.ok) "Started ${model.name}: ${r.out.trim().lines().lastOrNull()}" else "Start failed (${r.code}): ${r.err.trim().take(200)}"
             ui.post {
                 status.text = summary
-                if (r.ok) startService(Intent(this@MainActivity, ServerService::class.java).setAction(ServerService.ACTION_POLL))
+                if (r.ok) startServerService()
                 else toast(summary)
                 onDone(r.ok)
             }
+        }
+    }
+
+    /** Start the stats service. Android blocks this while the app is in the background, so ignore that case. */
+    private fun startServerService() {
+        try {
+            startService(Intent(this, ServerService::class.java).setAction(ServerService.ACTION_POLL))
+        } catch (e: Exception) {
+            // Background start is not allowed. The service starts the next time the app is in front.
         }
     }
 
@@ -386,7 +408,7 @@ class MainActivity : Activity() {
         }
 
         fun scanModels() {
-            io.execute {
+            runIo {
                 val cmd = Core.MODEL_DIRS.joinToString("; ") { d ->
                     "for f in \"$d\"/*.gguf \"$d\"/*/*.gguf; do [ -f \"\$f\" ] && stat -c '%s %n' \"\$f\"; done 2>/dev/null"
                 }
@@ -436,7 +458,7 @@ class MainActivity : Activity() {
                 .putInt("cache", cache).putInt("workers", workers).putInt("port", port)
                 .putBoolean("lfu", opts.lfu).putBoolean("k8v4", opts.k8v4).putBoolean("paged_kv", opts.pagedKv).apply()
             status.text = "Starting server..."
-            io.execute {
+            runIo {
                 val r = ServerManager.start(model, ctx, threads, cache, workers, port, prefs.getString("api_key", "") ?: "", opts)
                 val summary = if (r.ok) "Started: ${r.out.trim().lines().lastOrNull()}" else "Start failed (${r.code}): ${r.err.trim().take(200)} ${r.out.trim().take(100)}"
                 val log = ServerManager.readLogTail(3).trim()
@@ -444,7 +466,7 @@ class MainActivity : Activity() {
                     status.text = summary
                     logView.text = log
                     if (r.ok) {
-                        startService(Intent(this@MainActivity, ServerService::class.java).setAction(ServerService.ACTION_POLL))
+                        startServerService()
                     } else {
                         toast(summary)
                     }
@@ -453,7 +475,7 @@ class MainActivity : Activity() {
         }
         val stopBtn = button(root, "Stop server") {
             status.text = "Stopping..."
-            io.execute {
+            runIo {
                 val r = ServerManager.stop()
                 ui.post {
                     status.text = "Stopped: ${r.out.trim().take(100)}"
@@ -465,14 +487,16 @@ class MainActivity : Activity() {
         root.addView(logView)
 
         fun refreshStatus() {
-            io.execute {
+            runIo {
                 val pid = ServerManager.runningPid()
                 val bin = ServerManager.serverBinary()
                 val mem = ServerManager.readMeminfo()
+                val p = ServerManager.resolvePort(prefs.getInt("port", Core.DEFAULT_PORT))
+                val blood = ServerManager.bloodHealthy(p)
                 ui.post {
                     val sb = StringBuilder()
                     sb.append(if (pid != null) "Server: RUNNING pid $pid" else "Server: stopped")
-                    sb.append("\nBinary: $bin")
+                    sb.append(if (blood) "\nEngine: Blood chat server on port $p (use tools/qwen4-chat/start.sh and stop.sh to manage it)" else "\nBinary: $bin")
                     if (mem != null) sb.append("\nRAM: ${mem.usedMb} MB used / ${mem.availableMb} MB available, swap ${mem.swapUsedMb} MB")
                     status.text = sb.toString()
                 }
@@ -517,7 +541,7 @@ class MainActivity : Activity() {
         }
         val quickStop = button(root, "Stop server") {
             quickStatus.text = "Stopping..."
-            io.execute {
+            runIo {
                 val r = ServerManager.stop()
                 ui.post {
                     quickStatus.text = "Stopped: ${r.out.trim().take(100)}"
@@ -527,10 +551,16 @@ class MainActivity : Activity() {
         }
         buttonRow(root, quickStart, quickStop)
         val quickRefresh = button(root, "Refresh server state") {
-            io.execute {
+            runIo {
                 val pid = ServerManager.runningPid()
+                val p = ServerManager.resolvePort(prefs.getInt("port", Core.DEFAULT_PORT))
+                val blood = ServerManager.bloodHealthy(p)
                 ui.post {
-                    quickStatus.text = if (pid != null) "Server: RUNNING pid $pid (model: ${prefs.getString("model_path", "?")?.substringAfterLast('/')})" else "Server: stopped"
+                    quickStatus.text = when {
+                        pid != null && blood -> "Server: RUNNING pid $pid (Blood chat server, port $p)"
+                        pid != null -> "Server: RUNNING pid $pid (model: ${prefs.getString("model_path", "?")?.substringAfterLast('/')})"
+                        else -> "Server: stopped"
+                    }
                 }
             }
         }
@@ -574,11 +604,11 @@ class MainActivity : Activity() {
                 val dl = button(box, "Download into ${Core.QWEN_DIR}/models") {
                 val files = ArrayList<HfFile>()
                 status.text = "Checking repo ${m.repo}..."
-                io.execute {
+                runIo {
                     val (listed, err) = HuggingFace.listGguf(m.repo)
                     if (listed.isEmpty()) {
                         ui.post { status.text = "Repo lookup failed: $err" }
-                        return@execute
+                        return@runIo
                     }
                     val wanted = m.files.map { it.substringAfterLast('/') }
                     val chosen = listed.filter { f -> wanted.any { w -> f.path.endsWith(w) } }
@@ -598,7 +628,7 @@ class MainActivity : Activity() {
                         }
                         if (!ok) {
                             ui.post { status.text = "Download failed: $msg"; progress.visibility = View.GONE }
-                            return@execute
+                            return@runIo
                         }
                     }
                     ui.post {
@@ -633,7 +663,7 @@ class MainActivity : Activity() {
         fun showRepo(repo: String) {
             status.text = "Loading $repo ..."
             resultsBox.removeAllViews()
-            io.execute {
+            runIo {
                 val (files, err) = HuggingFace.listGguf(repo)
                 ui.post {
                     if (files.isEmpty()) {
@@ -656,7 +686,7 @@ class MainActivity : Activity() {
                             status.text = "Downloading ${f.path} ..."
                             progress.visibility = View.VISIBLE
                             progress.progress = 0
-                            io.execute {
+                            runIo {
                                 val (ok, msg) = HuggingFace.download(this@MainActivity, repo, f.path, f.sha256, Core.QWEN_DIR + "/models") { done, total, sha ->
                                     ui.post {
                                         if (total > 0) progress.progress = ((done * 1000) / total).toInt()
@@ -683,7 +713,7 @@ class MainActivity : Activity() {
                 showRepo(text)
             } else {
                 status.text = "Searching..."
-                io.execute {
+                runIo {
                     val (repos, err) = HuggingFace.searchRepos(text)
                     ui.post {
                         resultsBox.removeAllViews()
@@ -707,7 +737,7 @@ class MainActivity : Activity() {
         root.addView(installedBox)
 
         fun refreshInstalled() {
-            io.execute {
+            runIo {
                 val cmd = Core.MODEL_DIRS.joinToString("; ") { d ->
                     "for f in \"$d\"/*.gguf \"$d\"/*/*.gguf; do [ -f \"\$f\" ] && stat -c '%s %n' \"\$f\"; done 2>/dev/null"
                 }
@@ -731,7 +761,7 @@ class MainActivity : Activity() {
                         }
                         use.textSize = 11f
                         val del = button(row, "Delete") {
-                            io.execute {
+                            runIo {
                                 val r = HuggingFace.deleteModel(m.path)
                                 ui.post {
                                     toast(if (r.ok) "Deleted ${m.name}" else "Delete failed: ${r.err.take(120)}")
@@ -808,7 +838,7 @@ class MainActivity : Activity() {
             val r = object : Runnable {
                 override fun run() {
                     if (!chatLiveRun || currentTab != 2) return
-                    io.execute {
+                    runIo {
                         val c = ServerManager.readCounters(port, key)
                         ui.post {
                             if (!chatLiveRun) return@post
@@ -847,12 +877,16 @@ class MainActivity : Activity() {
             render()
             ChatStore.save(this, chatMessages)
             val payload = chatMessages.map { it.role to it.text }
-            val port = prefs.getInt("port", Core.DEFAULT_PORT)
+            val port = ServerManager.resolvePort(prefs.getInt("port", Core.DEFAULT_PORT))
             val key = prefs.getString("api_key", "") ?: ""
             chatBusy = true
-            live.text = "Waiting for server (prompt processing)..."
-            startLive(port, key, live)
-            net.execute {
+            if (ServerManager.bloodHealthy(port)) {
+                live.text = "Waiting for Blood chat server on port $port..."
+            } else {
+                live.text = "Waiting for server (prompt processing)..."
+                startLive(port, key, live)
+            }
+            runNet {
                 val modelId = ServerManager.modelId(port, key)
                 val res = ServerManager.chatComplete(port, key, modelId, payload)
                 ui.post {
@@ -902,11 +936,13 @@ class MainActivity : Activity() {
             live.text = "Loaded ${chatMessages.size} message(s) from saved chat."
         }
         loadBtn.textSize = 12f
-        io.execute {
+        runIo {
             val pid = ServerManager.runningPid()
+            val p = ServerManager.resolvePort(prefs.getInt("port", Core.DEFAULT_PORT))
+            val engine = if (ServerManager.bloodHealthy(p)) "Blood chat server" else "llama-server"
             ui.post {
                 if (currentTab == 2) {
-                    live.text = if (pid != null) "Server: RUNNING pid $pid" else "Server: not running. Start it on the Model tab or Library tab."
+                    live.text = if (pid != null) "Server: RUNNING pid $pid ($engine, port $p)" else "Server: not running. Start it on the Model tab or Library tab."
                 }
             }
         }
@@ -925,6 +961,21 @@ class MainActivity : Activity() {
         info.textSize = 14f
         info.text = "API URL: $apiUrl\nLocal check URL: http://127.0.0.1:$port/v1\nBind address: 0.0.0.0 (reachable on the home LAN)\nEndpoint for clients: ${baseUrl}/v1/chat/completions"
         root.addView(info)
+        val engineLine = label(root, "Engine: checking...")
+        runIo {
+            val p = ServerManager.resolvePort(prefs.getInt("port", Core.DEFAULT_PORT))
+            val blood = ServerManager.bloodHealthy(p)
+            val pid = ServerManager.runningPid()
+            ui.post {
+                if (currentTab == 3) {
+                    engineLine.text = when {
+                        blood -> "Engine: Blood chat server on port $p (pid ${pid ?: "?"}). Endpoint: POST /chat with {\"prompt\":\"...\",\"max_tokens\":N}. It has no /v1 API and no /metrics."
+                        pid != null -> "Engine: llama-server-style server on port $p (pid $pid)."
+                        else -> "Engine: no server found on port $p or port ${Core.BLOOD_PORT}."
+                    }
+                }
+            }
+        }
 
         val key = prefs.getString("api_key", "") ?: ""
         val keyField = field(root, "API key (sent to llama-server as --api-key)", key, numeric = false)
@@ -953,13 +1004,13 @@ class MainActivity : Activity() {
             val k = keyField.text.toString().trim()
             val p = prefs.getInt("port", Core.DEFAULT_PORT)
             result.text = "Checking http://127.0.0.1:$p/v1/models ..."
-            io.execute {
+            runIo {
                 val (ok, body) = ServerManager.checkModels(p, k)
                 ui.post { result.text = if (ok) "OK /v1/models answered:\n${body.take(300)}" else "FAILED: $body" }
             }
         }
         button(root, "Show status and log") {
-            io.execute {
+            runIo {
                 val pid = ServerManager.runningPid()
                 val log = ServerManager.readLogTail(120)
                 ui.post {
@@ -979,11 +1030,11 @@ class MainActivity : Activity() {
         root.addView(logView)
 
         fun loadLog() {
-            io.execute {
+            runIo {
                 val log = ServerManager.readLogTail(120)
                 ui.post {
                     if (currentTab == 3) {
-                        logView.text = if (log.isBlank()) "(log is empty or missing: ${Core.LOG_FILE})" else log.takeLast(8000)
+                        logView.text = if (log.isBlank()) "(log is empty or missing: ${Core.LOG_FILE} or ${Core.CHAT_LOG})" else log.takeLast(8000)
                     }
                 }
             }
@@ -1043,10 +1094,10 @@ class MainActivity : Activity() {
         button(root, "Run benchmark now") {
             if (benchStatus.text == "Running benchmark...") return@button
             benchStatus.text = "Running benchmark..."
-            val port = prefs.getInt("port", Core.DEFAULT_PORT)
+            val port = ServerManager.resolvePort(prefs.getInt("port", Core.DEFAULT_PORT))
             val key = prefs.getString("api_key", "") ?: ""
             val prompt = "Explain in three short sentences why the sky is blue."
-            net.execute {
+            runNet {
                 val modelId = ServerManager.modelId(port, key)
                 val res = ServerManager.chatComplete(port, key, modelId, listOf("user" to prompt), maxTokens = 64)
                 ui.post {
@@ -1159,7 +1210,7 @@ class MainActivity : Activity() {
 
         button(root, "Check GitHub releases") {
             status.text = "Checking ${Updater.API_LATEST} ..."
-            io.execute {
+            runIo {
                 val (infoRel, err) = Updater.latest()
                 ui.post {
                     if (infoRel == null) {
@@ -1193,7 +1244,7 @@ class MainActivity : Activity() {
             status.text = "Downloading ${rel.apkName} ..."
             progress.visibility = View.VISIBLE
             progress.progress = 0
-            io.execute {
+            runIo {
                 val (file, msg) = Updater.download(this, rel) { done, total ->
                     ui.post {
                         if (total > 0) progress.progress = ((done * 1000) / total).toInt()
