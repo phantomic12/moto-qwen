@@ -79,6 +79,11 @@ static uint64_t g_q4_matvec_ns = 0;
 static uint64_t g_q4_matvec_calls = 0;
 static uint64_t g_q4_matvec_bytes = 0;
 static uint64_t g_q4_barriers = 0;
+typedef struct { uint64_t off, rows, cols, rb, calls, bytes; int op, used; } Q4TpEnt;
+#define Q4_TP_MAX 2048
+static Q4TpEnt g_tp[Q4_TP_MAX];
+static int g_tp_n = 0;
+static int g_tp_on = 0;
 static uint64_t g_q4_barrier_spin_ns = 0;
 static uint64_t g_q4_futex_sleeps = 0;
 static uint64_t g_q4_futex_wakes = 0;
@@ -534,7 +539,27 @@ Q4_TARGET Q4_DOT4_TARGET static float q4_dot_iq2xs_q8_row(const uint8_t *w, uint
 
 Q4_TARGET Q4_DOT4_TARGET static void q4_run_row(void *vc, uint64_t r) {
     Q4Ctx *c = (Q4Ctx *)vc;
-    if (r == 0u) __atomic_fetch_add(&g_q4_matvec_bytes, c->rows * c->rb, __ATOMIC_RELAXED);
+    if (r == 0u) {
+        __atomic_fetch_add(&g_q4_matvec_bytes, c->rows * c->rb, __ATOMIC_RELAXED);
+        if (g_tp_on) {
+            int found = -1;
+            for (int ti = 0; ti < g_tp_n; ++ti) {
+                if (g_tp[ti].off == c->abs_off && g_tp[ti].rows == c->rows &&
+                    g_tp[ti].cols == c->cols && g_tp[ti].op == c->op) { found = ti; break; }
+            }
+            if (found < 0 && g_tp_n < Q4_TP_MAX) {
+                found = g_tp_n++;
+                g_tp[found].off = c->abs_off; g_tp[found].rows = c->rows;
+                g_tp[found].cols = c->cols; g_tp[found].rb = c->rb;
+                g_tp[found].op = c->op; g_tp[found].calls = 0; g_tp[found].bytes = 0;
+                g_tp[found].used = 1;
+            }
+            if (found >= 0) {
+                g_tp[found].calls += 1;
+                g_tp[found].bytes += c->rows * c->rb;
+            }
+        }
+    }
     uint64_t off = c->abs_off + r * c->rb;
     float v = 0.0f;
     switch (c->op) {
@@ -637,6 +662,7 @@ struct Q4EioState {
     int enabled;
     int pool_started;
     int nworkers, reader_little;
+    unsigned long pin_mask;
     uint8_t *buf;
     size_t buf_cap;
     Q4EioItem items[Q4_EIO_MAX_ITEMS];
@@ -685,7 +711,9 @@ static void *q4_eio_worker_main(void *arg) {
     cpu_set_t set;
     CPU_ZERO(&set);
     if (s->reader_little) CPU_SET(wa->idx % 3, &set);
-    else for (int c = 3; c < 8; ++c) CPU_SET(c, &set);
+    else if (s->pin_mask) {
+        for (int c = 0; c < 64; ++c) if (s->pin_mask & (1UL << c)) CPU_SET(c, &set);
+    } else for (int c = 3; c < 8; ++c) CPU_SET(c, &set);
     syscall(SYS_sched_setaffinity, 0, sizeof(set), &set);
 #endif
     for (;;) {
@@ -748,6 +776,13 @@ static void q4_eio_init(void) {
     }
     e = getenv("Q4_EXPERT_READER_BIG");
     if (e && e[0] == '1') g_eio.reader_little = 0;
+    g_eio.pin_mask = 0UL;
+    e = getenv("Q4_EXPERT_PIN_CPUS");
+    if (e && *e && strcmp(e, "off") != 0) {
+        char *pe = NULL;
+        unsigned long pm = strtoul(e, &pe, 16);
+        if (pe != e) g_eio.pin_mask = pm;
+    }
     pthread_mutex_init(&g_eio.mu, NULL);
     pthread_cond_init(&g_eio.cv, NULL);
 }
@@ -2590,6 +2625,7 @@ static int g_decode_prof_on = 0;
 static int g_decode_prof_limit = 20;
 static int g_decode_prof_steps = 0;
 static uint64_t g_decode_prof_total_ns = 0;
+static uint64_t g_prof_matvec_bytes0 = 0;
 static int g_decode_prof_cat = 99;
 static uint64_t g_dprof_calls[40];
 static uint64_t g_dprof_serial[40];
@@ -2607,6 +2643,9 @@ void q4_prof_reset(void) {
     g_decode_prof_limit = 20;
     g_decode_prof_steps = 0;
     g_decode_prof_total_ns = 0;
+    g_prof_matvec_bytes0 = g_q4_matvec_bytes;
+    g_tp_n = 0;
+    g_tp_on = 1;
     g_decode_prof_cat = 99;
     memset(g_dprof_calls, 0, sizeof g_dprof_calls);
     memset(g_dprof_serial, 0, sizeof g_dprof_serial);
@@ -2744,6 +2783,32 @@ void q4_prof_report(uint64_t tokens) {
         fprintf(stderr, "decode_profile_table tokens=%llu steps_done=%d limit=%d total_ms_per_token=%.3f expert_io_worker_read_ms_per_token=%.3f expert_io_block_ms_per_token=%.3f\n",
                 (unsigned long long)n, g_decode_prof_steps, g_decode_prof_limit,
                 total_ms, io_read_ms, io_wait_ms);
+        {
+            double expert_b = (double)g_eio.bytes_total / tk;
+            double dense_b = (double)(g_q4_matvec_bytes - g_prof_matvec_bytes0) / tk;
+            fprintf(stderr, "decode_profile_bytes tokens=%llu expert_read_bytes_per_token=%.0f dense_matvec_bytes_per_token=%.0f total_bytes_per_token=%.0f\n",
+                    (unsigned long long)n, expert_b, dense_b, expert_b + dense_b);
+        }
+        if (getenv("Q4_TENSOR_PROFILE")) {
+            int ord[1024];
+            int topn = g_tp_n < 1024 ? g_tp_n : 1024;
+            for (int i = 0; i < topn; ++i) ord[i] = i;
+            for (int i = 0; i < topn; ++i) {
+                int best = i;
+                for (int j = i + 1; j < topn; ++j)
+                    if (g_tp[ord[j]].bytes > g_tp[ord[best]].bytes) best = j;
+                int t = ord[i]; ord[i] = ord[best]; ord[best] = t;
+            }
+            fprintf(stderr, "tensor_profile_totals entries=%d tokens=%llu\n", g_tp_n, (unsigned long long)n);
+            for (int i = 0; i < topn; ++i) {
+                Q4TpEnt *e = &g_tp[ord[i]];
+                fprintf(stderr, "tensor_profile rank=%d off=%llu rows=%llu cols=%llu op=%d calls=%llu calls_per_token=%.2f bytes=%llu bytes_per_token=%.0f\n",
+                        i, (unsigned long long)e->off, (unsigned long long)e->rows,
+                        (unsigned long long)e->cols, e->op,
+                        (unsigned long long)e->calls, (double)e->calls / tk,
+                        (unsigned long long)e->bytes, (double)e->bytes / tk);
+            }
+        }
         for (size_t i = 0; i < sizeof(rows) / sizeof(rows[0]); ++i) {
             fprintf(stderr, "decode_profile_table item=%-18s ms_per_token=%.3f share_pct=%.2f\n",
                     rows[i].name, (double)rows[i].ns / 1e6 / tk,

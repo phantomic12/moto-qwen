@@ -45,7 +45,7 @@ fn ib_maddubs(
     std.simd.f64x2.store(vb, mut wbuf, 16u64)
     let wv = std.simd.u8x32.wrapping_add(std.simd.u8x32.load(wbuf, 0u64), ones)
     let q8v = std.simd.i8x32.load_slice(q8i, q8base + ib * 32u64)
-    let pairs = bl.compat.maddubs32(wv, q8v)
+    let pairs = std.simd.u8x32.maddubs(wv, q8v)
     let p = std.simd.i16x16.madd(pairs, std.simd.i16x16.splat(ls.to_i16()))
     let bsum = bsblk[ib]
     (p, ls * bsum, ls * delta * bsum)

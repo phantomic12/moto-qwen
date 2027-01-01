@@ -454,7 +454,7 @@ pub fn dot_row_v9_maddubs(iq: [u8], q8: [u8], row_off: u64, blocks: u64) -> f32 
             std.simd.f64x2.store(vb, mut wbuf, 16u64)
             let wv = std.simd.u8x32.wrapping_add(std.simd.u8x32.load(wbuf, 0u64), ones)
             let qv = std.simd.i8x32.load(q8, q8qs + ib * 32u64)
-            let pairs = bl.compat.maddubs32(wv, qv)
+            let pairs = std.simd.u8x32.maddubs(wv, qv)
             let p = std.simd.i16x16.madd(pairs, std.simd.i16x16.splat(ls.to_i16()))
             sumi = std.simd.i32x8.wrapping_add(sumi, p)
             let bs0: i32 = std.bytes.load_u16_le(q8, bsums_off + 4u64 * ib).to_i16().to_i32()
