@@ -2583,9 +2583,85 @@ uint64_t q4_gpu_gemm_async(const uint8_t *w, size_t wlen, uint64_t abs_off,
 }
 
 /* Score a batch of final hidden states against target token ids.
- * Uses the batched GPU gemm in chunks of 8 to keep the output buffer small. */
+ * Q5_K uses the CPU batch kernel over the whole token chunk and row bands,
+ * so each 176-byte Q5_K block is decoded once for up to 256 tokens.  Other
+ * types keep the batched GPU/cpu fallback in chunks of 8. */
 extern void q4_chunk_prof_add(uint64_t slot, uint64_t ns);
 extern uint64_t q4_chunk_prof_enabled(void);
+
+static double q4_prefill_ppl_score_q5k(uint64_t B, const float *x,
+                                       const uint8_t *w, size_t wlen,
+                                       uint64_t abs_off, uint64_t rows,
+                                       uint64_t cols, const uint32_t *targets,
+                                       uint64_t cp_on, uint64_t *lm_ns_out,
+                                       uint64_t *sm_ns_out) {
+    const uint64_t blocks = cols / 256u;
+    const uint64_t rb = blocks * 176u;
+    const uint64_t band = 8192u;
+    const uint64_t tmax = 256u;
+    int8_t *aq = (int8_t *)malloc((size_t)tmax * (size_t)cols);
+    float *qd = (float *)malloc((size_t)tmax * (size_t)blocks * sizeof(float));
+    int16_t *bs = (int16_t *)malloc((size_t)tmax * (size_t)blocks * 16u * sizeof(int16_t));
+    float *ybuf = (float *)malloc((size_t)band * (size_t)tmax * sizeof(float));
+    float *mx = (float *)malloc((size_t)tmax * sizeof(float));
+    double *se = (double *)malloc((size_t)tmax * sizeof(double));
+    float *tlog = (float *)malloc((size_t)tmax * sizeof(float));
+    if (!aq || !qd || !bs || !ybuf || !mx || !se || !tlog) {
+        free(aq); free(qd); free(bs); free(ybuf); free(mx); free(se); free(tlog);
+        return 0.0;
+    }
+    double sum = 0.0;
+    for (uint64_t base = 0; base < B; base += tmax) {
+        uint64_t tc = B - base < tmax ? B - base : tmax;
+        for (uint64_t t = 0; t < tc; ++t) {
+            gpu_quant_q8k(x + (base + t) * cols, cols,
+                          aq + t * cols, qd + t * blocks, bs + t * blocks * 16u);
+        }
+        for (uint64_t t = 0; t < tc; ++t) {
+            mx[t] = 0.0f;
+            se[t] = 0.0;
+            tlog[t] = 0.0f;
+        }
+        for (uint64_t r0 = 0; r0 < rows; r0 += band) {
+            uint64_t k = rows - r0 < band ? rows - r0 : band;
+            double tg0 = cp_on ? gpu_now_ns() : 0.0;
+            q4_matvec_batch_q5k_q8_fast(w, wlen, abs_off + r0 * rb, k, cols,
+                                        aq, qd, bs, tc, ybuf);
+            double tg1 = cp_on ? gpu_now_ns() : 0.0;
+            if (cp_on) *lm_ns_out += (uint64_t)(tg1 - tg0);
+            double ts0 = cp_on ? gpu_now_ns() : 0.0;
+            for (uint64_t t = 0; t < tc; ++t) {
+                const float *lg = ybuf + t * k;
+                float bmx = lg[0];
+                for (uint64_t r = 1; r < k; ++r) if (lg[r] > bmx) bmx = lg[r];
+                double bse = 0.0;
+                for (uint64_t r = 0; r < k; ++r)
+                    bse += q4_exp_d((double)lg[r] - (double)bmx);
+                if (r0 == 0u) {
+                    mx[t] = bmx;
+                    se[t] = bse;
+                } else if ((double)bmx > (double)mx[t]) {
+                    se[t] = se[t] * q4_exp_d((double)mx[t] - (double)bmx) + bse;
+                    mx[t] = bmx;
+                } else {
+                    se[t] += bse * q4_exp_d((double)bmx - (double)mx[t]);
+                }
+                uint32_t tgt = targets[base + t];
+                if ((uint64_t)tgt >= r0 && (uint64_t)tgt < r0 + k)
+                    tlog[t] = lg[(uint64_t)tgt - r0];
+            }
+            double ts1 = cp_on ? gpu_now_ns() : 0.0;
+            if (cp_on) *sm_ns_out += (uint64_t)(ts1 - ts0);
+        }
+        for (uint64_t t = 0; t < tc; ++t) {
+            uint32_t tgt = targets[base + t];
+            double tl = (uint64_t)tgt < rows ? (double)tlog[t] : (double)mx[t];
+            sum += (double)mx[t] + q4_log_d(se[t]) - tl;
+        }
+    }
+    free(aq); free(qd); free(bs); free(ybuf); free(mx); free(se); free(tlog);
+    return sum;
+}
 
 double q4_prefill_ppl_score(uint64_t B, const float *x, size_t xlen,
                             const uint8_t *w, size_t wlen, uint64_t abs_off,
@@ -2593,38 +2669,43 @@ double q4_prefill_ppl_score(uint64_t B, const float *x, size_t xlen,
                             const uint32_t *targets, size_t targets_len) {
     if (B == 0 || cols == 0 || rows == 0 || targets_len < B) return 0.0;
     if (xlen < B * cols) return 0.0;
-    float *ybuf = (float *)malloc((size_t)rows * 8u * sizeof(float));
-    if (!ybuf) return 0.0;
     uint64_t cp_on = q4_chunk_prof_enabled();
     uint64_t lm_ns = 0u, sm_ns = 0u;
     double sum = 0.0;
-    for (uint64_t base = 0; base < B; base += 8u) {
-        uint64_t k = B - base < 8u ? B - base : 8u;
-        double tg0 = cp_on ? gpu_now_ns() : 0.0;
-        q4_gpu_gemm_f32(w, wlen, abs_off, rows, cols, type,
-                        x + base * cols, (size_t)(k * cols), k,
-                        ybuf, (size_t)(k * rows));
-        double tg1 = cp_on ? gpu_now_ns() : 0.0;
-        if (cp_on) lm_ns += (uint64_t)(tg1 - tg0);
-        double ts0 = cp_on ? gpu_now_ns() : 0.0;
-        for (uint64_t j = 0; j < k; ++j) {
-            const float *lg = ybuf + j * rows;
-            float mx = lg[0];
-            for (uint64_t v = 1; v < rows; ++v) if (lg[v] > mx) mx = lg[v];
-            double se = 0.0;
-            for (uint64_t v = 0; v < rows; ++v) se += q4_exp_d((double)lg[v] - (double)mx);
-            uint32_t tgt = targets[base + j];
-            double nll = (double)mx + q4_log_d(se) - (double)(tgt < rows ? lg[tgt] : mx);
-            sum += nll;
+    if (type == T_Q5_K && cols >= 256u && (cols & 255u) == 0u) {
+        sum = q4_prefill_ppl_score_q5k(B, x, w, wlen, abs_off, rows, cols,
+                                       targets, cp_on, &lm_ns, &sm_ns);
+    } else {
+        float *ybuf = (float *)malloc((size_t)rows * 8u * sizeof(float));
+        if (!ybuf) return 0.0;
+        for (uint64_t base = 0; base < B; base += 8u) {
+            uint64_t k = B - base < 8u ? B - base : 8u;
+            double tg0 = cp_on ? gpu_now_ns() : 0.0;
+            q4_gpu_gemm_f32(w, wlen, abs_off, rows, cols, type,
+                            x + base * cols, (size_t)(k * cols), k,
+                            ybuf, (size_t)(k * rows));
+            double tg1 = cp_on ? gpu_now_ns() : 0.0;
+            if (cp_on) lm_ns += (uint64_t)(tg1 - tg0);
+            double ts0 = cp_on ? gpu_now_ns() : 0.0;
+            for (uint64_t j = 0; j < k; ++j) {
+                const float *lg = ybuf + j * rows;
+                float mx = lg[0];
+                for (uint64_t v = 1; v < rows; ++v) if (lg[v] > mx) mx = lg[v];
+                double se = 0.0;
+                for (uint64_t v = 0; v < rows; ++v) se += q4_exp_d((double)lg[v] - (double)mx);
+                uint32_t tgt = targets[base + j];
+                double nll = (double)mx + q4_log_d(se) - (double)(tgt < rows ? lg[tgt] : mx);
+                sum += nll;
+            }
+            double ts1 = cp_on ? gpu_now_ns() : 0.0;
+            if (cp_on) sm_ns += (uint64_t)(ts1 - ts0);
         }
-        double ts1 = cp_on ? gpu_now_ns() : 0.0;
-        if (cp_on) sm_ns += (uint64_t)(ts1 - ts0);
+        free(ybuf);
     }
     if (cp_on) {
         q4_chunk_prof_add(15u, lm_ns);
         q4_chunk_prof_add(16u, sm_ns);
     }
-    free(ybuf);
     return sum;
 }
 

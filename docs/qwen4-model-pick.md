@@ -116,6 +116,25 @@ paths, and **A is the Blood default on production port 8090** (switched
   Q5_K block once for the whole B-token chunk (or tiles rows and tokens),
   which should cut the 4.48 s substantially without touching MoE.
 
+### Optimization round 3: batched lm_head Q5_K (change 1)
+
+- `q4_prefill_ppl_score_q5k` in `blood/src/qwen4_gpu.c` scores the whole
+  Q5_K head chunk with `q4_matvec_batch_q5k_q8_fast` over 8192-row bands so
+  each Q5_K block is decoded once for up to 256 tokens; single-token decode
+  is unchanged. Other head types keep the old chunk-8 path.
+- 256-token PPL (NPU flags on, phone 30 °C): `sum_nll=679.731818901628`,
+  exact match with baseline `679.7318189016244` (drift +3.6e-12); gate
+  `count=31 sum_nll=139.1996292225017` vs `139.19962922250158` (drift
+  +1e-13, still below 139.2).
+- 256-token profile at 30 °C: total prefill 37.266 s -> **31.963 s**
+  (6.87 -> 8.01 tok/s). `lm_head_sampling` 5.323 s -> **3.337 s**;
+  `ppl_head_matmul` 4.480 s -> **2.527 s** (29.0 -> 51.5 gmac/s), prep
+  0.361 -> 0.339 s, softmax 0.365 -> 0.353 s. MoE also reads lower in this
+  run (20.15 -> 18.14 s) because the phone was 30 °C vs 33 °C for the old
+  profile; compare the head numbers directly. Logs:
+  `bench/q4pick/gate_a_head1_npu_count31.log`,
+  `bench/q4pick/profile_a_head1_256.log`.
+
 ### Production switch
 
 - A is now the Blood default on `0.0.0.0:8090` (pid file
@@ -146,7 +165,9 @@ paths, and **A is the Blood default on production port 8090** (switched
   `bench/q4pick/gate_a_simd2b_count31.log`,
   `bench/q4pick/gate_a_simd2c_masks.log`,
   `bench/q4pick/profile_a_simd3_256.log`,
-  `bench/q4pick/gate_a_simd3_count31.log`.
+  `bench/q4pick/gate_a_simd3_count31.log`,
+  `bench/q4pick/gate_a_head1_npu_count31.log`,
+  `bench/q4pick/profile_a_head1_256.log`.
 
 ## Multi-threaded phone transfer
 

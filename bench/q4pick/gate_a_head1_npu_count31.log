@@ -1,0 +1,259 @@
+q4_phase: phase=prefill threads=4 mask=0xff
+qkv_npu: loaded il=0 bin=/data/local/tmp/npu-dense/ctx/qkv_l0_b1024_a16.htp.bin graph=qkv_l0_b1024_a16 in_scale=0.000813949096 out_scale=0.00373989507 load_ms=164.1
+qkv_npu: il=0 B=31 npu_ms=372.020 cpu_work_ms=5.830 overlap_ms=5.544 block_ms=373.094 quant_ms=0.000 dequant_ms=0.000 wall_ms=373.094 hc_gate_wall_ms=2.537 hc_quant_work_ms=0.545
+attn_npu: loaded il=0 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l0_b1024_a16.htp.bin graph=attn_out_tree_l0_b1024_a16 in_scale=0.000164706827 out_scale=0.000155487374 load_ms=218.1
+attn_npu: il=0 B=31 npu_ms=47.927 cpu_work_ms=0.009 overlap_ms=0.000 block_ms=48.923 critical_without_overlap_ms=47.936 quant_ms=0.000 dequant_ms=0.000 wall_ms=48.923
+ffn_npu: loaded il=0 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l0_b1024_a16.htp.bin graph=ffn_shx_tree_l0_b1024_a16 in_scale=7.83025753e-05 out_scale=8.36021864e-05 load_ms=75.8
+qkv_npu: loaded il=1 bin=/data/local/tmp/npu-dense/ctx/qkv_l1_b1024_a16.htp.bin graph=qkv_l1_b1024_a16 in_scale=0.000169621635 out_scale=0.000329483766 load_ms=385.2
+ffn_npu: il=0 B=31 npu_ms=35.228 cpu_work_ms=4.822 overlap_ms=4.822 block_ms=39.246 critical_without_overlap_ms=35.228 quant_ms=0.000 dequant_ms=0.000 wall_ms=39.246
+attn_npu: loaded il=1 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l1_b1024_a16.htp.bin graph=attn_out_tree_l1_b1024_a16 in_scale=0.000177929294 out_scale=0.000181073687 load_ms=168.1
+ffn_npu: loaded il=1 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l1_b1024_a16.htp.bin graph=ffn_shx_tree_l1_b1024_a16 in_scale=0.000136162562 out_scale=0.000203013959 load_ms=101.7
+moe_npu_stream: blk=0 B=31 experts=116 passes=116 bg=64 total_ms=282.3 setup_ms=66.3 wait_copy_ms=81.6 wait_acc_ms=0.0 exec_ms=119.5 copy_ms=0.0 pread_ms=799.9 memcpy_ms=45.4 rd_span_ms=203.9 d0_ms=200.8 d1_ms=203.0 prep_ms=1.8 acc_ms=1.6 calls=116 rss_kb=151772 ring=4 rd_qwait_ms=0.0 copy_wait_rd_ms=173.6 copy_wait_ctx_ms=188.8 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+qkv_npu: il=1 B=31 npu_ms=335.805 cpu_work_ms=0.715 overlap_ms=0.398 block_ms=337.310 quant_ms=0.000 dequant_ms=0.000 wall_ms=337.311 hc_gate_wall_ms=0.655 hc_quant_work_ms=0.140
+attn_npu: il=1 B=31 npu_ms=24.728 cpu_work_ms=0.003 overlap_ms=0.000 block_ms=26.207 critical_without_overlap_ms=24.731 quant_ms=0.000 dequant_ms=0.000 wall_ms=26.207
+ffn_npu: il=1 B=31 npu_ms=11.464 cpu_work_ms=9.119 overlap_ms=0.000 block_ms=21.506 critical_without_overlap_ms=20.584 quant_ms=0.000 dequant_ms=0.000 wall_ms=21.506
+ffn_npu: loaded il=2 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l2_b1024_a16.htp.bin graph=ffn_shx_tree_l2_b1024_a16 in_scale=7.98730762e-05 out_scale=7.16224022e-05 load_ms=106.8
+attn_npu: loaded il=2 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l2_b1024_a16.htp.bin graph=attn_out_tree_l2_b1024_a16 in_scale=0.000201154791 out_scale=0.000130872126 load_ms=197.8
+moe_npu_stream: blk=1 B=31 experts=85 passes=85 bg=64 total_ms=210.9 setup_ms=35.8 wait_copy_ms=6.9 wait_acc_ms=0.0 exec_ms=155.2 copy_ms=0.0 pread_ms=266.8 memcpy_ms=35.8 rd_span_ms=149.6 d0_ms=149.2 d1_ms=146.5 prep_ms=1.8 acc_ms=1.5 calls=85 rss_kb=251696 ring=4 rd_qwait_ms=320.4 copy_wait_rd_ms=15.6 copy_wait_ctx_ms=282.8 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+qkv_npu: loaded il=2 bin=/data/local/tmp/npu-dense/ctx/qkv_l2_b1024_a16.htp.bin graph=qkv_l2_b1024_a16 in_scale=0.000204783981 out_scale=0.000376666721 load_ms=409.3
+qkv_npu: il=2 B=31 npu_ms=67.843 cpu_work_ms=11.986 overlap_ms=10.886 block_ms=70.615 quant_ms=0.001 dequant_ms=0.000 wall_ms=70.616 hc_gate_wall_ms=7.578 hc_quant_work_ms=4.399
+attn_npu: il=2 B=31 npu_ms=25.899 cpu_work_ms=0.008 overlap_ms=0.000 block_ms=27.005 critical_without_overlap_ms=25.907 quant_ms=0.000 dequant_ms=0.000 wall_ms=27.005
+ffn_npu: il=2 B=31 npu_ms=10.672 cpu_work_ms=5.948 overlap_ms=2.829 block_ms=15.069 critical_without_overlap_ms=13.791 quant_ms=0.000 dequant_ms=0.000 wall_ms=15.069
+ffn_npu: loaded il=3 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l3_b1024_a16.htp.bin graph=ffn_shx_tree_l3_b1024_a16 in_scale=8.36577892e-05 out_scale=4.55760201e-05 load_ms=92.1
+attn_npu: loaded il=4 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l4_b1024_a16.htp.bin graph=attn_out_tree_l4_b1024_a16 in_scale=9.13786062e-05 out_scale=0.000129131309 load_ms=206.9
+moe_npu_stream: blk=2 B=31 experts=76 passes=76 bg=64 total_ms=198.8 setup_ms=38.5 wait_copy_ms=7.9 wait_acc_ms=0.0 exec_ms=140.1 copy_ms=0.0 pread_ms=222.5 memcpy_ms=34.6 rd_span_ms=136.7 d0_ms=132.3 d1_ms=132.5 prep_ms=1.6 acc_ms=1.4 calls=76 rss_kb=265280 ring=4 rd_qwait_ms=307.6 copy_wait_rd_ms=16.2 copy_wait_ctx_ms=252.8 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+qkv_npu: loaded il=4 bin=/data/local/tmp/npu-dense/ctx/qkv_l4_b1024_a16.htp.bin graph=qkv_l4_b1024_a16 in_scale=0.000165873294 out_scale=0.000382743194 load_ms=468.1
+ffn_npu: il=3 B=31 npu_ms=16.217 cpu_work_ms=4.431 overlap_ms=4.431 block_ms=22.436 critical_without_overlap_ms=16.217 quant_ms=0.000 dequant_ms=0.000 wall_ms=22.436
+ffn_npu: loaded il=4 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l4_b1024_a16.htp.bin graph=ffn_shx_tree_l4_b1024_a16 in_scale=8.79162326e-05 out_scale=6.86953426e-05 load_ms=75.6
+qkv_npu: il=4 B=31 npu_ms=69.820 cpu_work_ms=1.409 overlap_ms=1.294 block_ms=70.902 quant_ms=0.000 dequant_ms=0.000 wall_ms=70.903 hc_gate_wall_ms=0.586 hc_quant_work_ms=0.119
+attn_npu: il=4 B=31 npu_ms=24.297 cpu_work_ms=0.002 overlap_ms=0.000 block_ms=25.551 critical_without_overlap_ms=24.299 quant_ms=0.000 dequant_ms=0.000 wall_ms=25.551
+ffn_npu: il=4 B=31 npu_ms=12.212 cpu_work_ms=3.596 overlap_ms=3.596 block_ms=12.985 critical_without_overlap_ms=12.212 quant_ms=0.000 dequant_ms=0.000 wall_ms=12.985
+ffn_npu: loaded il=5 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l5_b1024_a16.htp.bin graph=ffn_shx_tree_l5_b1024_a16 in_scale=9.381993e-05 out_scale=6.40595827e-05 load_ms=82.6
+attn_npu: loaded il=5 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l5_b1024_a16.htp.bin graph=attn_out_tree_l5_b1024_a16 in_scale=0.000144667822 out_scale=0.000176295231 load_ms=169.4
+qkv_npu: loaded il=5 bin=/data/local/tmp/npu-dense/ctx/qkv_l5_b1024_a16.htp.bin graph=qkv_l5_b1024_a16 in_scale=0.000335114164 out_scale=0.000465651276 load_ms=365.3
+qkv_npu: il=5 B=31 npu_ms=65.041 cpu_work_ms=6.969 overlap_ms=6.150 block_ms=67.070 quant_ms=0.000 dequant_ms=0.000 wall_ms=67.070 hc_gate_wall_ms=1.342 hc_quant_work_ms=0.281
+attn_npu: il=5 B=31 npu_ms=24.185 cpu_work_ms=0.003 overlap_ms=0.000 block_ms=25.882 critical_without_overlap_ms=24.188 quant_ms=0.000 dequant_ms=0.000 wall_ms=25.882
+ffn_npu: il=5 B=31 npu_ms=11.311 cpu_work_ms=4.207 overlap_ms=4.207 block_ms=12.525 critical_without_overlap_ms=11.311 quant_ms=0.000 dequant_ms=0.000 wall_ms=12.525
+ffn_npu: loaded il=6 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l6_b1024_a16.htp.bin graph=ffn_shx_tree_l6_b1024_a16 in_scale=0.000158440744 out_scale=5.03150368e-05 load_ms=88.1
+attn_npu: loaded il=6 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l6_b1024_a16.htp.bin graph=attn_out_tree_l6_b1024_a16 in_scale=0.000227450844 out_scale=0.000310222211 load_ms=196.8
+moe_npu_stream: blk=5 B=31 experts=73 passes=73 bg=64 total_ms=221.5 setup_ms=37.9 wait_copy_ms=5.0 wait_acc_ms=0.0 exec_ms=167.3 copy_ms=0.0 pread_ms=216.3 memcpy_ms=31.9 rd_span_ms=151.3 d0_ms=151.3 d1_ms=148.2 prep_ms=1.6 acc_ms=1.8 calls=73 rss_kb=474704 ring=4 rd_qwait_ms=376.1 copy_wait_rd_ms=4.2 copy_wait_ctx_ms=303.9 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+qkv_npu: loaded il=6 bin=/data/local/tmp/npu-dense/ctx/qkv_l6_b1024_a16.htp.bin graph=qkv_l6_b1024_a16 in_scale=0.000599449326 out_scale=0.000630701776 load_ms=458.0
+qkv_npu: il=6 B=31 npu_ms=64.148 cpu_work_ms=4.856 overlap_ms=3.945 block_ms=65.913 quant_ms=0.000 dequant_ms=0.000 wall_ms=65.913 hc_gate_wall_ms=2.622 hc_quant_work_ms=1.392
+attn_npu: il=6 B=31 npu_ms=24.715 cpu_work_ms=0.007 overlap_ms=0.000 block_ms=25.773 critical_without_overlap_ms=24.722 quant_ms=0.000 dequant_ms=0.000 wall_ms=25.773
+ffn_npu: il=6 B=31 npu_ms=16.192 cpu_work_ms=4.609 overlap_ms=4.609 block_ms=19.047 critical_without_overlap_ms=16.192 quant_ms=0.000 dequant_ms=0.000 wall_ms=19.047
+ffn_npu: loaded il=7 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l7_b1024_a16.htp.bin graph=ffn_shx_tree_l7_b1024_a16 in_scale=0.000168717903 out_scale=0.000699715863 load_ms=87.5
+attn_npu: loaded il=8 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l8_b1024_a16.htp.bin graph=attn_out_tree_l8_b1024_a16 in_scale=0.000111106863 out_scale=0.000111792855 load_ms=180.1
+moe_npu_stream: blk=6 B=31 experts=62 passes=62 bg=64 total_ms=190.4 setup_ms=38.8 wait_copy_ms=6.9 wait_acc_ms=0.0 exec_ms=134.2 copy_ms=0.0 pread_ms=178.6 memcpy_ms=28.7 rd_span_ms=131.6 d0_ms=128.4 d1_ms=131.6 prep_ms=1.7 acc_ms=1.7 calls=62 rss_kb=487468 ring=4 rd_qwait_ms=329.6 copy_wait_rd_ms=10.7 copy_wait_ctx_ms=249.3 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+qkv_npu: loaded il=8 bin=/data/local/tmp/npu-dense/ctx/qkv_l8_b1024_a16.htp.bin graph=qkv_l8_b1024_a16 in_scale=0.000261680165 out_scale=0.000427519088 load_ms=384.3
+ffn_npu: il=7 B=31 npu_ms=10.676 cpu_work_ms=3.222 overlap_ms=3.222 block_ms=11.409 critical_without_overlap_ms=10.676 quant_ms=0.000 dequant_ms=0.000 wall_ms=11.409
+ffn_npu: loaded il=8 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l8_b1024_a16.htp.bin graph=ffn_shx_tree_l8_b1024_a16 in_scale=9.45011634e-05 out_scale=0.000196330526 load_ms=71.6
+moe_npu_stream: blk=7 B=31 experts=78 passes=78 bg=64 total_ms=138.6 setup_ms=28.9 wait_copy_ms=12.5 wait_acc_ms=0.4 exec_ms=85.7 copy_ms=0.0 pread_ms=288.4 memcpy_ms=35.8 rd_span_ms=92.5 d0_ms=92.2 d1_ms=92.5 prep_ms=1.5 acc_ms=1.4 calls=78 rss_kb=473972 ring=4 rd_qwait_ms=66.2 copy_wait_rd_ms=10.2 copy_wait_ctx_ms=159.5 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+qkv_npu: il=8 B=31 npu_ms=71.456 cpu_work_ms=3.368 overlap_ms=2.923 block_ms=73.190 quant_ms=0.000 dequant_ms=0.000 wall_ms=73.190 hc_gate_wall_ms=3.821 hc_quant_work_ms=1.680
+attn_npu: il=8 B=31 npu_ms=24.119 cpu_work_ms=0.007 overlap_ms=0.000 block_ms=24.940 critical_without_overlap_ms=24.125 quant_ms=0.000 dequant_ms=0.000 wall_ms=24.940
+ffn_npu: il=8 B=31 npu_ms=20.085 cpu_work_ms=3.999 overlap_ms=3.999 block_ms=21.617 critical_without_overlap_ms=20.085 quant_ms=0.000 dequant_ms=0.000 wall_ms=21.617
+ffn_npu: loaded il=9 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l9_b1024_a16.htp.bin graph=ffn_shx_tree_l9_b1024_a16 in_scale=8.43157904e-05 out_scale=2.90940807e-05 load_ms=81.6
+attn_npu: loaded il=9 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l9_b1024_a16.htp.bin graph=attn_out_tree_l9_b1024_a16 in_scale=7.84929362e-05 out_scale=4.94100168e-05 load_ms=182.1
+qkv_npu: loaded il=9 bin=/data/local/tmp/npu-dense/ctx/qkv_l9_b1024_a16.htp.bin graph=qkv_l9_b1024_a16 in_scale=0.000159379197 out_scale=0.000396898569 load_ms=389.5
+qkv_npu: il=9 B=31 npu_ms=68.615 cpu_work_ms=4.367 overlap_ms=3.958 block_ms=69.869 quant_ms=0.000 dequant_ms=0.000 wall_ms=69.869 hc_gate_wall_ms=1.081 hc_quant_work_ms=0.230
+attn_npu: il=9 B=31 npu_ms=24.467 cpu_work_ms=0.003 overlap_ms=0.000 block_ms=25.440 critical_without_overlap_ms=24.470 quant_ms=0.000 dequant_ms=0.000 wall_ms=25.440
+ffn_npu: il=9 B=31 npu_ms=12.147 cpu_work_ms=5.333 overlap_ms=5.333 block_ms=12.871 critical_without_overlap_ms=12.147 quant_ms=0.000 dequant_ms=0.000 wall_ms=12.871
+ffn_npu: loaded il=10 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l10_b1024_a16.htp.bin graph=ffn_shx_tree_l10_b1024_a16 in_scale=0.000130680972 out_scale=5.83228139e-05 load_ms=94.1
+attn_npu: loaded il=10 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l10_b1024_a16.htp.bin graph=attn_out_tree_l10_b1024_a16 in_scale=0.000173933644 out_scale=0.000237582412 load_ms=206.2
+moe_npu_stream: blk=9 B=31 experts=64 passes=64 bg=64 total_ms=185.7 setup_ms=30.8 wait_copy_ms=3.9 wait_acc_ms=7.3 exec_ms=133.3 copy_ms=0.0 pread_ms=185.5 memcpy_ms=31.0 rd_span_ms=131.6 d0_ms=128.0 d1_ms=130.9 prep_ms=1.5 acc_ms=2.0 calls=64 rss_kb=632956 ring=4 rd_qwait_ms=327.3 copy_wait_rd_ms=12.9 copy_wait_ctx_ms=247.9 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+qkv_npu: loaded il=10 bin=/data/local/tmp/npu-dense/ctx/qkv_l10_b1024_a16.htp.bin graph=qkv_l10_b1024_a16 in_scale=0.000439288066 out_scale=0.00068627618 load_ms=446.4
+qkv_npu: il=10 B=31 npu_ms=73.478 cpu_work_ms=6.808 overlap_ms=6.304 block_ms=75.492 quant_ms=0.001 dequant_ms=0.000 wall_ms=75.493 hc_gate_wall_ms=2.118 hc_quant_work_ms=0.441
+attn_npu: il=10 B=31 npu_ms=29.213 cpu_work_ms=0.006 overlap_ms=0.000 block_ms=30.381 critical_without_overlap_ms=29.220 quant_ms=0.000 dequant_ms=0.000 wall_ms=30.381
+ffn_npu: il=10 B=31 npu_ms=12.800 cpu_work_ms=10.396 overlap_ms=1.052 block_ms=22.935 critical_without_overlap_ms=22.145 quant_ms=0.000 dequant_ms=0.000 wall_ms=22.935
+ffn_npu: loaded il=11 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l11_b1024_a16.htp.bin graph=ffn_shx_tree_l11_b1024_a16 in_scale=0.000131159555 out_scale=2.40212266e-05 load_ms=95.4
+attn_npu: loaded il=12 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l12_b1024_a16.htp.bin graph=attn_out_tree_l12_b1024_a16 in_scale=7.38345407e-05 out_scale=3.8615879e-05 load_ms=161.3
+ffn_npu: il=11 B=31 npu_ms=15.042 cpu_work_ms=3.231 overlap_ms=3.231 block_ms=15.650 critical_without_overlap_ms=15.042 quant_ms=0.000 dequant_ms=0.000 wall_ms=15.650
+qkv_npu: loaded il=12 bin=/data/local/tmp/npu-dense/ctx/qkv_l12_b1024_a16.htp.bin graph=qkv_l12_b1024_a16 in_scale=0.000169900508 out_scale=0.000406592764 load_ms=428.4
+ffn_npu: loaded il=12 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l12_b1024_a16.htp.bin graph=ffn_shx_tree_l12_b1024_a16 in_scale=0.000102200611 out_scale=1.77263246e-05 load_ms=88.6
+moe_npu_stream: blk=11 B=31 experts=56 passes=56 bg=64 total_ms=110.9 setup_ms=26.8 wait_copy_ms=12.4 wait_acc_ms=1.3 exec_ms=63.7 copy_ms=0.0 pread_ms=227.7 memcpy_ms=23.3 rd_span_ms=65.2 d0_ms=62.6 d1_ms=62.9 prep_ms=1.1 acc_ms=1.1 calls=56 rss_kb=702944 ring=4 rd_qwait_ms=22.0 copy_wait_rd_ms=17.2 copy_wait_ctx_ms=115.4 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+qkv_npu: il=12 B=31 npu_ms=69.835 cpu_work_ms=2.189 overlap_ms=1.781 block_ms=71.638 quant_ms=0.000 dequant_ms=0.000 wall_ms=71.638 hc_gate_wall_ms=1.488 hc_quant_work_ms=0.309
+attn_npu: il=12 B=31 npu_ms=24.149 cpu_work_ms=0.002 overlap_ms=0.000 block_ms=25.183 critical_without_overlap_ms=24.151 quant_ms=0.000 dequant_ms=0.000 wall_ms=25.183
+ffn_npu: il=12 B=31 npu_ms=12.551 cpu_work_ms=4.614 overlap_ms=4.614 block_ms=13.157 critical_without_overlap_ms=12.551 quant_ms=0.000 dequant_ms=0.000 wall_ms=13.157
+ffn_npu: loaded il=13 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l13_b1024_a16.htp.bin graph=ffn_shx_tree_l13_b1024_a16 in_scale=8.47151896e-05 out_scale=2.58365944e-05 load_ms=79.0
+attn_npu: loaded il=13 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l13_b1024_a16.htp.bin graph=attn_out_tree_l13_b1024_a16 in_scale=4.53198518e-05 out_scale=2.10466023e-05 load_ms=179.3
+qkv_npu: loaded il=13 bin=/data/local/tmp/npu-dense/ctx/qkv_l13_b1024_a16.htp.bin graph=qkv_l13_b1024_a16 in_scale=0.00021739371 out_scale=0.000369397341 load_ms=393.4
+qkv_npu: il=13 B=31 npu_ms=70.246 cpu_work_ms=5.262 overlap_ms=3.978 block_ms=73.115 quant_ms=0.001 dequant_ms=0.000 wall_ms=73.116 hc_gate_wall_ms=2.514 hc_quant_work_ms=0.523
+attn_npu: il=13 B=31 npu_ms=25.321 cpu_work_ms=0.006 overlap_ms=0.000 block_ms=26.793 critical_without_overlap_ms=25.327 quant_ms=0.000 dequant_ms=0.000 wall_ms=26.793
+ffn_npu: il=13 B=31 npu_ms=12.164 cpu_work_ms=7.749 overlap_ms=0.000 block_ms=21.906 critical_without_overlap_ms=19.914 quant_ms=0.000 dequant_ms=0.000 wall_ms=21.906
+ffn_npu: loaded il=14 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l14_b1024_a16.htp.bin graph=ffn_shx_tree_l14_b1024_a16 in_scale=0.000117924064 out_scale=0.000159390678 load_ms=84.7
+attn_npu: loaded il=14 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l14_b1024_a16.htp.bin graph=attn_out_tree_l14_b1024_a16 in_scale=5.39718603e-05 out_scale=4.4822249e-05 load_ms=192.4
+moe_npu_stream: blk=13 B=31 experts=65 passes=65 bg=64 total_ms=192.2 setup_ms=33.4 wait_copy_ms=14.5 wait_acc_ms=0.0 exec_ms=126.1 copy_ms=0.0 pread_ms=266.4 memcpy_ms=39.8 rd_span_ms=140.0 d0_ms=140.0 d1_ms=136.2 prep_ms=2.4 acc_ms=2.1 calls=65 rss_kb=838588 ring=4 rd_qwait_ms=274.0 copy_wait_rd_ms=38.8 copy_wait_ctx_ms=222.5 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+qkv_npu: loaded il=14 bin=/data/local/tmp/npu-dense/ctx/qkv_l14_b1024_a16.htp.bin graph=qkv_l14_b1024_a16 in_scale=0.000356984267 out_scale=0.000453275687 load_ms=487.8
+qkv_npu: il=14 B=31 npu_ms=71.349 cpu_work_ms=6.829 overlap_ms=5.710 block_ms=73.803 quant_ms=0.001 dequant_ms=0.000 wall_ms=73.803 hc_gate_wall_ms=8.036 hc_quant_work_ms=4.667
+attn_npu: il=14 B=31 npu_ms=25.183 cpu_work_ms=0.007 overlap_ms=0.000 block_ms=26.288 critical_without_overlap_ms=25.190 quant_ms=0.000 dequant_ms=0.000 wall_ms=26.288
+ffn_npu: il=14 B=31 npu_ms=10.896 cpu_work_ms=4.925 overlap_ms=2.830 block_ms=13.382 critical_without_overlap_ms=12.991 quant_ms=0.000 dequant_ms=0.000 wall_ms=13.382
+ffn_npu: loaded il=15 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l15_b1024_a16.htp.bin graph=ffn_shx_tree_l15_b1024_a16 in_scale=0.000183509124 out_scale=0.000104777682 load_ms=79.8
+attn_npu: loaded il=16 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l16_b1024_a16.htp.bin graph=attn_out_tree_l16_b1024_a16 in_scale=6.28951602e-05 out_scale=2.89972559e-05 load_ms=192.3
+qkv_npu: loaded il=16 bin=/data/local/tmp/npu-dense/ctx/qkv_l16_b1024_a16.htp.bin graph=qkv_l16_b1024_a16 in_scale=0.000190346531 out_scale=0.000457544345 load_ms=444.5
+ffn_npu: il=15 B=31 npu_ms=31.901 cpu_work_ms=3.131 overlap_ms=3.131 block_ms=38.168 critical_without_overlap_ms=31.901 quant_ms=0.000 dequant_ms=0.000 wall_ms=38.168
+ffn_npu: loaded il=16 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l16_b1024_a16.htp.bin graph=ffn_shx_tree_l16_b1024_a16 in_scale=0.0001855093 out_scale=2.08711899e-05 load_ms=68.8
+qkv_npu: il=16 B=31 npu_ms=75.747 cpu_work_ms=2.012 overlap_ms=1.790 block_ms=78.041 quant_ms=0.001 dequant_ms=0.000 wall_ms=78.042 hc_gate_wall_ms=0.591 hc_quant_work_ms=0.119
+attn_npu: il=16 B=31 npu_ms=24.732 cpu_work_ms=0.007 overlap_ms=0.000 block_ms=26.399 critical_without_overlap_ms=24.740 quant_ms=0.000 dequant_ms=0.000 wall_ms=26.399
+ffn_npu: il=16 B=31 npu_ms=21.255 cpu_work_ms=5.595 overlap_ms=5.595 block_ms=24.193 critical_without_overlap_ms=21.255 quant_ms=0.000 dequant_ms=0.000 wall_ms=24.193
+ffn_npu: loaded il=17 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l17_b1024_a16.htp.bin graph=ffn_shx_tree_l17_b1024_a16 in_scale=0.000161152129 out_scale=2.19429749e-05 load_ms=77.0
+attn_npu: loaded il=17 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l17_b1024_a16.htp.bin graph=attn_out_tree_l17_b1024_a16 in_scale=3.14648023e-05 out_scale=2.45419014e-05 load_ms=178.0
+qkv_npu: loaded il=17 bin=/data/local/tmp/npu-dense/ctx/qkv_l17_b1024_a16.htp.bin graph=qkv_l17_b1024_a16 in_scale=0.00017175237 out_scale=0.000528460601 load_ms=392.5
+qkv_npu: il=17 B=31 npu_ms=64.815 cpu_work_ms=6.079 overlap_ms=5.957 block_ms=65.684 quant_ms=0.000 dequant_ms=0.000 wall_ms=65.684 hc_gate_wall_ms=0.572 hc_quant_work_ms=0.120
+attn_npu: il=17 B=31 npu_ms=23.719 cpu_work_ms=0.002 overlap_ms=0.000 block_ms=25.209 critical_without_overlap_ms=23.721 quant_ms=0.000 dequant_ms=0.000 wall_ms=25.209
+ffn_npu: il=17 B=31 npu_ms=11.138 cpu_work_ms=5.910 overlap_ms=0.000 block_ms=23.042 critical_without_overlap_ms=17.048 quant_ms=0.000 dequant_ms=0.000 wall_ms=23.042
+ffn_npu: loaded il=18 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l18_b1024_a16.htp.bin graph=ffn_shx_tree_l18_b1024_a16 in_scale=0.000131311695 out_scale=5.6235458e-05 load_ms=80.1
+attn_npu: loaded il=18 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l18_b1024_a16.htp.bin graph=attn_out_tree_l18_b1024_a16 in_scale=4.68627113e-05 out_scale=4.22075464e-05 load_ms=229.3
+qkv_npu: loaded il=18 bin=/data/local/tmp/npu-dense/ctx/qkv_l18_b1024_a16.htp.bin graph=qkv_l18_b1024_a16 in_scale=0.000259105727 out_scale=0.000406405859 load_ms=476.6
+qkv_npu: il=18 B=31 npu_ms=88.937 cpu_work_ms=6.375 overlap_ms=6.214 block_ms=90.981 quant_ms=0.000 dequant_ms=0.000 wall_ms=90.981 hc_gate_wall_ms=1.861 hc_quant_work_ms=0.383
+attn_npu: il=18 B=31 npu_ms=24.492 cpu_work_ms=0.003 overlap_ms=0.000 block_ms=25.483 critical_without_overlap_ms=24.494 quant_ms=0.000 dequant_ms=0.000 wall_ms=25.483
+ffn_npu: il=18 B=31 npu_ms=11.368 cpu_work_ms=5.504 overlap_ms=0.000 block_ms=18.327 critical_without_overlap_ms=16.872 quant_ms=0.000 dequant_ms=0.000 wall_ms=18.327
+ffn_npu: loaded il=19 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l19_b1024_a16.htp.bin graph=ffn_shx_tree_l19_b1024_a16 in_scale=0.000125822975 out_scale=0.00012154397 load_ms=82.8
+attn_npu: loaded il=20 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l20_b1024_a16.htp.bin graph=attn_out_tree_l20_b1024_a16 in_scale=5.87876712e-05 out_scale=4.4811819e-05 load_ms=191.4
+ffn_npu: il=19 B=31 npu_ms=14.963 cpu_work_ms=2.705 overlap_ms=2.705 block_ms=15.642 critical_without_overlap_ms=14.963 quant_ms=0.000 dequant_ms=0.000 wall_ms=15.642
+ffn_npu: loaded il=20 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l20_b1024_a16.htp.bin graph=ffn_shx_tree_l20_b1024_a16 in_scale=0.000134418311 out_scale=5.31794612e-05 load_ms=72.2
+qkv_npu: loaded il=20 bin=/data/local/tmp/npu-dense/ctx/qkv_l20_b1024_a16.htp.bin graph=qkv_l20_b1024_a16 in_scale=0.000225713011 out_scale=0.000531080586 load_ms=471.0
+qkv_npu: il=20 B=31 npu_ms=69.254 cpu_work_ms=1.792 overlap_ms=1.229 block_ms=70.818 quant_ms=0.000 dequant_ms=0.000 wall_ms=70.818 hc_gate_wall_ms=0.566 hc_quant_work_ms=0.120
+attn_npu: il=20 B=31 npu_ms=24.505 cpu_work_ms=0.002 overlap_ms=0.000 block_ms=25.275 critical_without_overlap_ms=24.508 quant_ms=0.000 dequant_ms=0.000 wall_ms=25.275
+ffn_npu: il=20 B=31 npu_ms=15.546 cpu_work_ms=5.189 overlap_ms=5.189 block_ms=16.271 critical_without_overlap_ms=15.546 quant_ms=0.000 dequant_ms=0.000 wall_ms=16.271
+ffn_npu: loaded il=21 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l21_b1024_a16.htp.bin graph=ffn_shx_tree_l21_b1024_a16 in_scale=0.000156223687 out_scale=3.50185874e-05 load_ms=77.3
+attn_npu: loaded il=21 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l21_b1024_a16.htp.bin graph=attn_out_tree_l21_b1024_a16 in_scale=4.17684532e-05 out_scale=2.75716575e-05 load_ms=181.3
+qkv_npu: loaded il=21 bin=/data/local/tmp/npu-dense/ctx/qkv_l21_b1024_a16.htp.bin graph=qkv_l21_b1024_a16 in_scale=0.000193037675 out_scale=0.000442184013 load_ms=431.4
+qkv_npu: il=21 B=31 npu_ms=82.494 cpu_work_ms=1.014 overlap_ms=0.000 block_ms=84.827 quant_ms=0.000 dequant_ms=0.000 wall_ms=84.827 hc_gate_wall_ms=1.903 hc_quant_work_ms=0.387
+attn_npu: il=21 B=31 npu_ms=25.770 cpu_work_ms=0.002 overlap_ms=0.000 block_ms=27.323 critical_without_overlap_ms=25.772 quant_ms=0.000 dequant_ms=0.000 wall_ms=27.323
+ffn_npu: il=21 B=31 npu_ms=16.526 cpu_work_ms=2.064 overlap_ms=2.064 block_ms=18.584 critical_without_overlap_ms=16.526 quant_ms=0.000 dequant_ms=0.000 wall_ms=18.584
+ffn_npu: loaded il=22 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l22_b1024_a16.htp.bin graph=ffn_shx_tree_l22_b1024_a16 in_scale=0.000282414665 out_scale=8.10729034e-05 load_ms=76.3
+attn_npu: loaded il=22 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l22_b1024_a16.htp.bin graph=attn_out_tree_l22_b1024_a16 in_scale=7.08670559e-05 out_scale=5.40187684e-05 load_ms=192.9
+qkv_npu: loaded il=22 bin=/data/local/tmp/npu-dense/ctx/qkv_l22_b1024_a16.htp.bin graph=qkv_l22_b1024_a16 in_scale=0.000262184942 out_scale=0.000642153958 load_ms=399.4
+qkv_npu: il=22 B=31 npu_ms=86.800 cpu_work_ms=0.830 overlap_ms=0.580 block_ms=88.966 quant_ms=0.000 dequant_ms=0.000 wall_ms=88.966 hc_gate_wall_ms=0.685 hc_quant_work_ms=0.139
+attn_npu: il=22 B=31 npu_ms=24.868 cpu_work_ms=0.002 overlap_ms=0.000 block_ms=25.988 critical_without_overlap_ms=24.870 quant_ms=0.000 dequant_ms=0.000 wall_ms=25.988
+ffn_npu: il=22 B=31 npu_ms=14.141 cpu_work_ms=3.448 overlap_ms=3.446 block_ms=15.403 critical_without_overlap_ms=14.143 quant_ms=0.000 dequant_ms=0.000 wall_ms=15.403
+ffn_npu: loaded il=23 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l23_b1024_a16.htp.bin graph=ffn_shx_tree_l23_b1024_a16 in_scale=0.000125334351 out_scale=0.000234238716 load_ms=88.9
+attn_npu: loaded il=24 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l24_b1024_a16.htp.bin graph=attn_out_tree_l24_b1024_a16 in_scale=0.000115217299 out_scale=9.91956185e-05 load_ms=207.3
+moe_npu_stream: blk=22 B=31 experts=70 passes=70 bg=64 total_ms=189.7 setup_ms=37.4 wait_copy_ms=1.6 wait_acc_ms=0.0 exec_ms=131.0 copy_ms=0.0 pread_ms=205.0 memcpy_ms=29.4 rd_span_ms=136.4 d0_ms=134.8 d1_ms=136.2 prep_ms=1.5 acc_ms=1.8 calls=70 rss_kb=1680324 ring=4 rd_qwait_ms=320.9 copy_wait_rd_ms=5.3 copy_wait_ctx_ms=237.6 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+qkv_npu: loaded il=24 bin=/data/local/tmp/npu-dense/ctx/qkv_l24_b1024_a16.htp.bin graph=qkv_l24_b1024_a16 in_scale=0.000221880124 out_scale=0.000496998488 load_ms=423.4
+ffn_npu: il=23 B=31 npu_ms=16.885 cpu_work_ms=1.739 overlap_ms=1.739 block_ms=18.723 critical_without_overlap_ms=16.885 quant_ms=0.000 dequant_ms=0.000 wall_ms=18.723
+ffn_npu: loaded il=24 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l24_b1024_a16.htp.bin graph=ffn_shx_tree_l24_b1024_a16 in_scale=0.000136468429 out_scale=0.000346424989 load_ms=62.5
+qkv_npu: il=24 B=31 npu_ms=70.550 cpu_work_ms=0.760 overlap_ms=0.527 block_ms=72.542 quant_ms=0.000 dequant_ms=0.000 wall_ms=72.542 hc_gate_wall_ms=0.585 hc_quant_work_ms=0.119
+attn_npu: il=24 B=31 npu_ms=24.443 cpu_work_ms=0.003 overlap_ms=0.000 block_ms=26.010 critical_without_overlap_ms=24.446 quant_ms=0.000 dequant_ms=0.000 wall_ms=26.010
+ffn_npu: il=24 B=31 npu_ms=10.578 cpu_work_ms=1.974 overlap_ms=0.000 block_ms=14.509 critical_without_overlap_ms=12.552 quant_ms=0.000 dequant_ms=0.000 wall_ms=14.509
+ffn_npu: loaded il=25 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l25_b1024_a16.htp.bin graph=ffn_shx_tree_l25_b1024_a16 in_scale=0.000161849719 out_scale=0.000120813274 load_ms=77.7
+attn_npu: loaded il=25 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l25_b1024_a16.htp.bin graph=attn_out_tree_l25_b1024_a16 in_scale=0.000236482505 out_scale=0.000351680937 load_ms=202.1
+qkv_npu: loaded il=25 bin=/data/local/tmp/npu-dense/ctx/qkv_l25_b1024_a16.htp.bin graph=qkv_l25_b1024_a16 in_scale=0.000379414822 out_scale=0.000644398271 load_ms=431.9
+qkv_npu: il=25 B=31 npu_ms=81.718 cpu_work_ms=0.959 overlap_ms=0.835 block_ms=82.993 quant_ms=0.000 dequant_ms=0.000 wall_ms=82.994 hc_gate_wall_ms=0.810 hc_quant_work_ms=0.158
+attn_npu: il=25 B=31 npu_ms=23.538 cpu_work_ms=0.003 overlap_ms=0.000 block_ms=24.537 critical_without_overlap_ms=23.541 quant_ms=0.000 dequant_ms=0.000 wall_ms=24.537
+ffn_npu: il=25 B=31 npu_ms=11.032 cpu_work_ms=2.490 overlap_ms=0.000 block_ms=15.675 critical_without_overlap_ms=13.523 quant_ms=0.000 dequant_ms=0.000 wall_ms=15.675
+ffn_npu: loaded il=26 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l26_b1024_a16.htp.bin graph=ffn_shx_tree_l26_b1024_a16 in_scale=0.000192558611 out_scale=0.000233019979 load_ms=64.5
+attn_npu: loaded il=26 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l26_b1024_a16.htp.bin graph=attn_out_tree_l26_b1024_a16 in_scale=0.000132674104 out_scale=9.85733859e-05 load_ms=174.0
+qkv_npu: loaded il=26 bin=/data/local/tmp/npu-dense/ctx/qkv_l26_b1024_a16.htp.bin graph=qkv_l26_b1024_a16 in_scale=0.000260427681 out_scale=0.000653975585 load_ms=374.2
+qkv_npu: il=26 B=31 npu_ms=88.675 cpu_work_ms=1.625 overlap_ms=1.099 block_ms=91.478 quant_ms=0.000 dequant_ms=0.000 wall_ms=91.478 hc_gate_wall_ms=2.510 hc_quant_work_ms=0.526
+attn_npu: il=26 B=31 npu_ms=29.942 cpu_work_ms=0.002 overlap_ms=0.000 block_ms=31.102 critical_without_overlap_ms=29.944 quant_ms=0.000 dequant_ms=0.000 wall_ms=31.102
+ffn_npu: il=26 B=31 npu_ms=12.616 cpu_work_ms=2.795 overlap_ms=2.795 block_ms=13.631 critical_without_overlap_ms=12.616 quant_ms=0.000 dequant_ms=0.000 wall_ms=13.631
+ffn_npu: loaded il=27 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l27_b1024_a16.htp.bin graph=ffn_shx_tree_l27_b1024_a16 in_scale=0.000249309553 out_scale=0.000233588886 load_ms=84.1
+attn_npu: loaded il=28 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l28_b1024_a16.htp.bin graph=attn_out_tree_l28_b1024_a16 in_scale=0.000113776645 out_scale=0.000104264924 load_ms=192.8
+ffn_npu: il=27 B=31 npu_ms=12.701 cpu_work_ms=2.572 overlap_ms=2.572 block_ms=13.304 critical_without_overlap_ms=12.701 quant_ms=0.000 dequant_ms=0.000 wall_ms=13.304
+ffn_npu: loaded il=28 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l28_b1024_a16.htp.bin graph=ffn_shx_tree_l28_b1024_a16 in_scale=0.000151455242 out_scale=9.49063979e-05 load_ms=77.9
+moe_npu_stream: blk=27 B=31 experts=75 passes=75 bg=64 total_ms=152.6 setup_ms=23.9 wait_copy_ms=4.6 wait_acc_ms=0.0 exec_ms=115.2 copy_ms=0.0 pread_ms=217.6 memcpy_ms=27.5 rd_span_ms=107.1 d0_ms=104.9 d1_ms=105.9 prep_ms=1.4 acc_ms=1.1 calls=75 rss_kb=2106312 ring=4 rd_qwait_ms=198.8 copy_wait_rd_ms=11.6 copy_wait_ctx_ms=206.1 wait_exec_ms=0.0 submit_ms=0.0 readers=4
+qkv_npu: loaded il=28 bin=/data/local/tmp/npu-dense/ctx/qkv_l28_b1024_a16.htp.bin graph=qkv_l28_b1024_a16 in_scale=0.000291053613 out_scale=0.000742002157 load_ms=486.4
+qkv_npu: il=28 B=31 npu_ms=72.906 cpu_work_ms=4.035 overlap_ms=3.804 block_ms=75.015 quant_ms=0.000 dequant_ms=0.000 wall_ms=75.015 hc_gate_wall_ms=5.742 hc_quant_work_ms=3.423
+attn_npu: il=28 B=31 npu_ms=24.422 cpu_work_ms=0.007 overlap_ms=0.000 block_ms=25.909 critical_without_overlap_ms=24.429 quant_ms=0.000 dequant_ms=0.000 wall_ms=25.909
+ffn_npu: il=28 B=31 npu_ms=22.676 cpu_work_ms=5.071 overlap_ms=5.071 block_ms=25.672 critical_without_overlap_ms=22.676 quant_ms=0.000 dequant_ms=0.000 wall_ms=25.672
+ffn_npu: loaded il=29 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l29_b1024_a16.htp.bin graph=ffn_shx_tree_l29_b1024_a16 in_scale=0.000223032825 out_scale=0.000102065038 load_ms=84.9
+attn_npu: loaded il=29 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l29_b1024_a16.htp.bin graph=attn_out_tree_l29_b1024_a16 in_scale=0.000220483838 out_scale=0.000270442863 load_ms=194.2
+qkv_npu: loaded il=29 bin=/data/local/tmp/npu-dense/ctx/qkv_l29_b1024_a16.htp.bin graph=qkv_l29_b1024_a16 in_scale=0.000330579205 out_scale=0.000624880369 load_ms=406.2
+qkv_npu: il=29 B=31 npu_ms=76.318 cpu_work_ms=3.026 overlap_ms=2.633 block_ms=79.158 quant_ms=0.000 dequant_ms=0.000 wall_ms=79.158 hc_gate_wall_ms=1.287 hc_quant_work_ms=0.275
+attn_npu: il=29 B=31 npu_ms=24.911 cpu_work_ms=0.007 overlap_ms=0.000 block_ms=26.374 critical_without_overlap_ms=24.918 quant_ms=0.000 dequant_ms=0.000 wall_ms=26.374
+ffn_npu: il=29 B=31 npu_ms=14.388 cpu_work_ms=5.120 overlap_ms=5.120 block_ms=15.216 critical_without_overlap_ms=14.388 quant_ms=0.000 dequant_ms=0.000 wall_ms=15.216
+ffn_npu: loaded il=30 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l30_b1024_a16.htp.bin graph=ffn_shx_tree_l30_b1024_a16 in_scale=0.000273800862 out_scale=8.83168759e-05 load_ms=77.8
+attn_npu: loaded il=30 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l30_b1024_a16.htp.bin graph=attn_out_tree_l30_b1024_a16 in_scale=0.000126637169 out_scale=8.94959157e-05 load_ms=192.3
+qkv_npu: loaded il=30 bin=/data/local/tmp/npu-dense/ctx/qkv_l30_b1024_a16.htp.bin graph=qkv_l30_b1024_a16 in_scale=0.000267745083 out_scale=0.000707837171 load_ms=398.7
+qkv_npu: il=30 B=31 npu_ms=74.978 cpu_work_ms=7.090 overlap_ms=5.989 block_ms=78.235 quant_ms=0.000 dequant_ms=0.000 wall_ms=78.236 hc_gate_wall_ms=2.132 hc_quant_work_ms=0.442
+attn_npu: il=30 B=31 npu_ms=29.184 cpu_work_ms=0.007 overlap_ms=0.000 block_ms=30.320 critical_without_overlap_ms=29.191 quant_ms=0.000 dequant_ms=0.000 wall_ms=30.320
+ffn_npu: il=30 B=31 npu_ms=14.119 cpu_work_ms=4.342 overlap_ms=3.941 block_ms=15.328 critical_without_overlap_ms=14.520 quant_ms=0.000 dequant_ms=0.000 wall_ms=15.328
+ffn_npu: loaded il=31 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l31_b1024_a16.htp.bin graph=ffn_shx_tree_l31_b1024_a16 in_scale=0.000173339897 out_scale=0.000159183197 load_ms=79.5
+attn_npu: loaded il=32 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l32_b1024_a16.htp.bin graph=attn_out_tree_l32_b1024_a16 in_scale=0.000183375887 out_scale=6.30246141e-05 load_ms=179.6
+qkv_npu: loaded il=32 bin=/data/local/tmp/npu-dense/ctx/qkv_l32_b1024_a16.htp.bin graph=qkv_l32_b1024_a16 in_scale=0.00031574897 out_scale=0.000879023573 load_ms=426.2
+ffn_npu: il=31 B=31 npu_ms=11.839 cpu_work_ms=2.922 overlap_ms=2.922 block_ms=12.567 critical_without_overlap_ms=11.839 quant_ms=0.000 dequant_ms=0.000 wall_ms=12.567
+ffn_npu: loaded il=32 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l32_b1024_a16.htp.bin graph=ffn_shx_tree_l32_b1024_a16 in_scale=0.000199538306 out_scale=0.000198577822 load_ms=71.4
+qkv_npu: il=32 B=31 npu_ms=63.277 cpu_work_ms=1.151 overlap_ms=0.919 block_ms=64.251 quant_ms=0.000 dequant_ms=0.000 wall_ms=64.252 hc_gate_wall_ms=0.595 hc_quant_work_ms=0.119
+attn_npu: il=32 B=31 npu_ms=23.498 cpu_work_ms=0.002 overlap_ms=0.000 block_ms=24.439 critical_without_overlap_ms=23.500 quant_ms=0.000 dequant_ms=0.000 wall_ms=24.439
+ffn_npu: il=32 B=31 npu_ms=11.683 cpu_work_ms=4.286 overlap_ms=2.343 block_ms=14.314 critical_without_overlap_ms=13.626 quant_ms=0.000 dequant_ms=0.000 wall_ms=14.314
+ffn_npu: loaded il=33 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l33_b1024_a16.htp.bin graph=ffn_shx_tree_l33_b1024_a16 in_scale=0.000274261285 out_scale=0.000124637852 load_ms=88.1
+attn_npu: loaded il=33 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l33_b1024_a16.htp.bin graph=attn_out_tree_l33_b1024_a16 in_scale=0.00033438098 out_scale=0.000693232752 load_ms=167.6
+qkv_npu: loaded il=33 bin=/data/local/tmp/npu-dense/ctx/qkv_l33_b1024_a16.htp.bin graph=qkv_l33_b1024_a16 in_scale=0.000333711941 out_scale=0.000736588612 load_ms=390.2
+qkv_npu: il=33 B=31 npu_ms=66.233 cpu_work_ms=2.643 overlap_ms=2.381 block_ms=67.824 quant_ms=0.000 dequant_ms=0.000 wall_ms=67.824 hc_gate_wall_ms=1.470 hc_quant_work_ms=0.306
+attn_npu: il=33 B=31 npu_ms=24.128 cpu_work_ms=0.003 overlap_ms=0.000 block_ms=25.079 critical_without_overlap_ms=24.131 quant_ms=0.000 dequant_ms=0.000 wall_ms=25.079
+ffn_npu: il=33 B=31 npu_ms=10.775 cpu_work_ms=6.247 overlap_ms=0.000 block_ms=19.455 critical_without_overlap_ms=17.022 quant_ms=0.000 dequant_ms=0.000 wall_ms=19.455
+ffn_npu: loaded il=34 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l34_b1024_a16.htp.bin graph=ffn_shx_tree_l34_b1024_a16 in_scale=0.000205738179 out_scale=0.000230661026 load_ms=87.0
+attn_npu: loaded il=34 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l34_b1024_a16.htp.bin graph=attn_out_tree_l34_b1024_a16 in_scale=0.000110879344 out_scale=7.40283722e-05 load_ms=192.8
+qkv_npu: loaded il=34 bin=/data/local/tmp/npu-dense/ctx/qkv_l34_b1024_a16.htp.bin graph=qkv_l34_b1024_a16 in_scale=0.000224185249 out_scale=0.000922624196 load_ms=410.5
+qkv_npu: il=34 B=31 npu_ms=72.300 cpu_work_ms=1.425 overlap_ms=1.251 block_ms=74.464 quant_ms=0.000 dequant_ms=0.000 wall_ms=74.465 hc_gate_wall_ms=0.635 hc_quant_work_ms=0.137
+attn_npu: il=34 B=31 npu_ms=28.616 cpu_work_ms=0.004 overlap_ms=0.000 block_ms=29.544 critical_without_overlap_ms=28.620 quant_ms=0.000 dequant_ms=0.000 wall_ms=29.544
+ffn_npu: il=34 B=31 npu_ms=10.928 cpu_work_ms=6.526 overlap_ms=0.000 block_ms=18.583 critical_without_overlap_ms=17.455 quant_ms=0.000 dequant_ms=0.000 wall_ms=18.583
+ffn_npu: loaded il=35 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l35_b1024_a16.htp.bin graph=ffn_shx_tree_l35_b1024_a16 in_scale=0.000215255262 out_scale=0.00028884536 load_ms=77.1
+attn_npu: loaded il=36 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l36_b1024_a16.htp.bin graph=attn_out_tree_l36_b1024_a16 in_scale=0.000368018169 out_scale=0.000826326548 load_ms=174.6
+ffn_npu: il=35 B=31 npu_ms=16.015 cpu_work_ms=2.564 overlap_ms=2.564 block_ms=16.568 critical_without_overlap_ms=16.015 quant_ms=0.000 dequant_ms=0.000 wall_ms=16.568
+qkv_npu: loaded il=36 bin=/data/local/tmp/npu-dense/ctx/qkv_l36_b1024_a16.htp.bin graph=qkv_l36_b1024_a16 in_scale=0.000377369754 out_scale=0.00153905735 load_ms=423.2
+ffn_npu: loaded il=36 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l36_b1024_a16.htp.bin graph=ffn_shx_tree_l36_b1024_a16 in_scale=0.000236581938 out_scale=0.00112786295 load_ms=67.3
+qkv_npu: il=36 B=31 npu_ms=68.157 cpu_work_ms=1.602 overlap_ms=1.461 block_ms=70.411 quant_ms=0.000 dequant_ms=0.000 wall_ms=70.412 hc_gate_wall_ms=0.587 hc_quant_work_ms=0.126
+attn_npu: il=36 B=31 npu_ms=25.628 cpu_work_ms=0.003 overlap_ms=0.000 block_ms=27.654 critical_without_overlap_ms=25.630 quant_ms=0.000 dequant_ms=0.000 wall_ms=27.654
+ffn_npu: il=36 B=31 npu_ms=18.805 cpu_work_ms=3.972 overlap_ms=3.972 block_ms=19.491 critical_without_overlap_ms=18.805 quant_ms=0.000 dequant_ms=0.000 wall_ms=19.491
+ffn_npu: loaded il=37 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l37_b1024_a16.htp.bin graph=ffn_shx_tree_l37_b1024_a16 in_scale=0.000257448992 out_scale=0.00063484133 load_ms=78.1
+attn_npu: loaded il=37 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l37_b1024_a16.htp.bin graph=attn_out_tree_l37_b1024_a16 in_scale=0.000186960388 out_scale=0.000130684115 load_ms=187.4
+qkv_npu: loaded il=37 bin=/data/local/tmp/npu-dense/ctx/qkv_l37_b1024_a16.htp.bin graph=qkv_l37_b1024_a16 in_scale=0.000480111747 out_scale=0.000969942193 load_ms=377.8
+qkv_npu: il=37 B=31 npu_ms=67.500 cpu_work_ms=1.930 overlap_ms=1.754 block_ms=68.618 quant_ms=0.000 dequant_ms=0.000 wall_ms=68.618 hc_gate_wall_ms=0.609 hc_quant_work_ms=0.125
+attn_npu: il=37 B=31 npu_ms=23.953 cpu_work_ms=0.002 overlap_ms=0.000 block_ms=25.397 critical_without_overlap_ms=23.955 quant_ms=0.000 dequant_ms=0.000 wall_ms=25.397
+ffn_npu: il=37 B=31 npu_ms=17.194 cpu_work_ms=4.625 overlap_ms=4.625 block_ms=18.281 critical_without_overlap_ms=17.194 quant_ms=0.000 dequant_ms=0.000 wall_ms=18.281
+ffn_npu: loaded il=38 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l38_b1024_a16.htp.bin graph=ffn_shx_tree_l38_b1024_a16 in_scale=0.000231834463 out_scale=0.000267398718 load_ms=89.6
+attn_npu: loaded il=38 bin=/data/local/tmp/npu-dense/ctx/attn_out_tree_l38_b1024_a16.htp.bin graph=attn_out_tree_l38_b1024_a16 in_scale=0.00013136919 out_scale=0.000141318611 load_ms=181.4
+qkv_npu: loaded il=38 bin=/data/local/tmp/npu-dense/ctx/qkv_l38_b1024_a16.htp.bin graph=qkv_l38_b1024_a16 in_scale=0.000402968522 out_scale=0.000974713359 load_ms=391.1
+qkv_npu: il=38 B=31 npu_ms=68.367 cpu_work_ms=5.369 overlap_ms=4.687 block_ms=70.455 quant_ms=0.000 dequant_ms=0.000 wall_ms=70.456 hc_gate_wall_ms=2.467 hc_quant_work_ms=0.541
+attn_npu: il=38 B=31 npu_ms=24.776 cpu_work_ms=0.007 overlap_ms=0.000 block_ms=25.965 critical_without_overlap_ms=24.783 quant_ms=0.000 dequant_ms=0.000 wall_ms=25.965
+ffn_npu: il=38 B=31 npu_ms=12.068 cpu_work_ms=15.562 overlap_ms=0.000 block_ms=36.416 critical_without_overlap_ms=27.630 quant_ms=0.000 dequant_ms=0.000 wall_ms=36.416
+ffn_npu: loaded il=39 bin=/data/local/tmp/npu-dense/ctx/ffn_shx_tree_l39_b1024_a16.htp.bin graph=ffn_shx_tree_l39_b1024_a16 in_scale=0.000296505576 out_scale=0.00123468239 load_ms=60.8
+ffn_npu: il=39 B=31 npu_ms=10.630 cpu_work_ms=2.548 overlap_ms=2.548 block_ms=11.418 critical_without_overlap_ms=10.630 quant_ms=0.000 dequant_ms=0.000 wall_ms=11.418
+ppl_result: count=31 sum_nll=139.1996292225017 nll_per_token=4.4903106200807 ppl=89.14913308924874
+q4_chunk_profile: B=31 total_ms=18771.099 timed_ms=18142.440 remainder_ms=628.659
+q4_chunk_section: section=attention_qkv_projection ms=3159.024 share_pct=16.83
+q4_chunk_section: section=attention_scores_softmax ms=380.360 share_pct=2.03
+q4_chunk_section: section=attention_output_projection ms=102.238 share_pct=0.54
+q4_chunk_section: section=attention_kv_write ms=1.535 share_pct=0.01
+q4_chunk_section: section=dense_shared_ffn ms=11.914 share_pct=0.06
+q4_chunk_section: section=routed_expert_moe ms=0.072 share_pct=0.00
+q4_chunk_section: section=moe_router_quant_group ms=8753.464 share_pct=46.63
+q4_chunk_section: section=norm_elementwise ms=5343.927 share_pct=28.47
+q4_chunk_section: section=lm_head_sampling ms=389.906 share_pct=2.08
+q4_chunk_section: section=remainder ms=628.659 share_pct=3.35
+q4_chunk_fa: score_ms=1.942 softmax_ms=0.566 value_ms=2.063 gate_ms=8.255
+q4_chunk_recr: conv_ms=101.661 head_ms=273.385
+q4_chunk_norm: hc_norm_ms=195.612 hc_gate_ms=128.065 hc_comb_ms=16.807 hc_lo_ms=11.752 hc_spin_ms=0.000 ple_post_ms=1.786 ple_emb_ms=38.127 ple_spin_ms=0.023
+q4_chunk_detail: attn_recr_core_ms=375.464 attn_full_scores_ms=4.896 hc_mix_ms=4373.498 hc_combine_ms=838.874 hc_norm_ms=195.687 hc_lowrank_proj_ms=823.696 ple_ms=111.573 ple_proj_ms=71.361 full_attn_prep_ms=13.138 embed_ms=6.844 lm_head_final_ms=117.320 ppl_head_prep_ms=35.992 ppl_head_matmul_ms=200.124 ppl_softmax_ms=36.470 hc_spin_ms=0.000 ple_spin_ms=0.023
+q4_kernel_prof: kind=hc path=hcfast type=Q8_0 rows=260 cols=8192 calls=80 tokens=2480 bytes_read=181043200 macs=5282201600 total_ms=487.522 quant_ms=112.494 pool_ms=365.244 spin_ms=43.423 compute_ms=375.029 gmac_s=10.835 gflops=21.670 compute_gflops=28.170
+q4_kernel_prof: kind=hc path=hcfast type=Q8_0 rows=8192 cols=256 calls=80 tokens=2480 bytes_read=178257920 macs=5200936960 total_ms=334.472 quant_ms=18.944 pool_ms=314.932 spin_ms=11.964 compute_ms=315.529 gmac_s=15.550 gflops=31.099 compute_gflops=32.966
+q4_kernel_prof: kind=qkv path=batched type=BF16 rows=64 cols=2048 calls=30 tokens=930 bytes_read=7864320 macs=121896960 total_ms=110.090 quant_ms=11.387 pool_ms=96.817 spin_ms=9.058 compute_ms=98.703 gmac_s=1.107 gflops=2.215 compute_gflops=2.470
+q4_kernel_prof: kind=ple path=batched type=BF16 rows=8192 cols=2048 calls=1 tokens=31 bytes_read=33554432 macs=520093696 total_ms=60.522 quant_ms=0.106 pool_ms=60.380 spin_ms=0.036 compute_ms=60.417 gmac_s=8.593 gflops=17.187 compute_gflops=17.217
+q4_kernel_prof: kind=ple path=batched type=BF16 rows=2048 cols=2048 calls=1 tokens=31 bytes_read=8388608 macs=130023424 total_ms=10.790 quant_ms=0.062 pool_ms=10.705 spin_ms=0.001 compute_ms=10.727 gmac_s=12.051 gflops=24.102 compute_gflops=24.242
+q4_kernel_prof: kind=qkv path=batched type=Q4_K rows=8192 cols=2048 calls=2 tokens=62 bytes_read=18874368 macs=1040187392 total_ms=40.893 quant_ms=0.711 pool_ms=40.053 spin_ms=0.054 compute_ms=40.183 gmac_s=25.437 gflops=50.873 compute_gflops=51.773
+q4_kernel_prof: kind=qkv path=batched type=BF16 rows=512 cols=2048 calls=20 tokens=620 bytes_read=41943040 macs=650117120 total_ms=81.072 quant_ms=1.782 pool_ms=78.695 spin_ms=0.674 compute_ms=79.289 gmac_s=8.019 gflops=16.038 compute_gflops=16.399
+q4_kernel_prof: kind=attn_oproj path=hcfast type=Q4_K rows=2048 cols=4096 calls=2 tokens=62 bytes_read=9437184 macs=520093696 total_ms=10.554 quant_ms=0.464 pool_ms=10.026 spin_ms=0.172 compute_ms=10.089 gmac_s=49.280 gflops=98.560 compute_gflops=103.097
+q4_kernel_prof: kind=attn_oproj path=hcfast type=Q5_K rows=2048 cols=4096 calls=2 tokens=62 bytes_read=11534336 macs=520093696 total_ms=10.999 quant_ms=0.590 pool_ms=10.352 spin_ms=0.127 compute_ms=10.410 gmac_s=47.284 gflops=94.567 compute_gflops=99.923
+q4_kernel_prof: kind=qkv path=batched type=Q5_K rows=8192 cols=2048 calls=2 tokens=62 bytes_read=23068672 macs=1040187392 total_ms=24.966 quant_ms=0.283 pool_ms=24.614 spin_ms=0.015 compute_ms=24.683 gmac_s=41.664 gflops=83.328 compute_gflops=84.283
+prefill_phase: start=0 B=31 tot_ms=18771.389 emb_ms=6 ple_ms=111 hc_ms=5212 attn_recr_ms=3814 attn_full_ms=463 ffn_ms=8767 head_ms=394
+prefill_moe_profile: new=31 experts=820 bytes=3158228992 bytes_per_tok=101878354.6 (101.878 MB) moe_ms=8753.6 floor_ms_at_7.9GBps=399.8 floor_ms_per_tok=12.896
+prefill_moe_detail: route_quant_ms=749.0 group_ms=8004.4 gather_ms=0.0 hquant_ms=0.0 gateup_ms=0.0 down_ms=0.0 gate_spin_ms=0.0 down_spin_ms=0.0 flags=0/0 router_mm_ms=0.0 router_fin_ms=0.0
+prefill_moe_types: IQ1S gate_ms=0.0 gmac=0.0 gmac_s=0.00 | IQ1M gate_ms=0.0 gmac=0.0 gmac_s=0.00 | IQ2XXS gate_ms=0.0 gmac=0.0 gmac_s=0.00 down_ms=0.0 gmac=0.0 gmac_s=0.00 | IQ2XS down_ms=0.0 gmac=0.0 gmac_s=0.00 | tot_ms=0.0 tot_gmac=0.0 tot_gmac_s=0.00
+prefill_xtype: type=Q6_K calls=62 ms=34.7 gmac=0.5 gmac_s=15.01 bytes=426639360
+prefill_xtype: type=IQ2_XXS calls=823 ms=1019.3 gmac=5.2 gmac_s=5.10 bytes=1340866560
+prefill_xtype: type=IQ2_XS calls=708 ms=715.4 gmac=4.2 gmac_s=5.82 bytes=1202716672
+prefill_xtype: type=IQ3_XXS calls=191 ms=147.8 gmac=0.5 gmac_s=3.52 bytes=199098368
+prefill_xtype: type=IQ1_S calls=90 ms=138.6 gmac=0.5 gmac_s=3.75 bytes=101580800
+prefill_xtype: type=IQ3_S calls=1844 ms=2311.2 gmac=7.8 gmac_s=3.38 bytes=3352166400
+prefill_xtype: type=IQ2_S calls=1013 ms=990.2 gmac=3.9 gmac_s=3.94 bytes=1249443840
+prefill_xtype: type=IQ4_XS calls=310 ms=236.8 gmac=4.2 gmac_s=17.57 bytes=2210398208
+prefill_xtype: type=IQ1_M calls=103 ms=132.1 gmac=0.5 gmac_s=3.94 bytes=113770496
+prefill_xtype: type=BF16 calls=64 ms=37.4 gmac=0.1 gmac_s=3.61 bytes=270532608
+prefill_detail: hc_gpu_ms=0 hc_gpu_mb=0 hc_norm_ms=195 hc_gate_ms=128 hc_comb_ms=16 recr_gpu_ms=0 recr_gpu_mb=0 recr_layer_ms=375 recr_pool_ms=483 recr_spin_ms=58 recr_barriers=120 full_gpu_ms=0 full_gpu_mb=0 full_attn_ms=4 kv_mb=5
+prefill_chunk: mode=batch start=0 B=31 ms=18771 gemm_total=232 gemm_gpu=0 gemm_cpu=232
+prefill_profile: mode=batch start=0 np=31 new=31 pbat=1024 batches=1 ms=18771 us_per_new=605535 gemm_total=232 gemm_gpu=0 gemm_cpu=232 pipe_async=0 pipe_sync=0 blocking_readbacks=0 cache_entries=0 cache_mb=0 cache_hits=0 cache_misses=0 cache_evictions=0
+ppl_done count=31
+ffn_npu_report: calls=40 contexts=1 loads=40 load_ms=3236.2 total_npu_ms=591.429 total_cpu_ms=189.105 total_overlap_ms=111.118 total_wait_ms=744.521 total_quant_ms=0.000 total_dequant_ms=0.000 total_wall_ms=744.521
+attn_npu_report: calls=30 contexts=1 loads=30 load_ms=5669.8 total_npu_ms=779.328 total_cpu_ms=0.131 total_overlap_ms=0.000 total_wait_ms=816.374 total_quant_ms=0.000 total_dequant_ms=0.000 total_wall_ms=816.374
+qkv_npu_report: calls=30 contexts=1 loads=30 load_ms=12334.9 total_npu_ms=2738.681 total_cpu_ms=110.306 total_overlap_ms=95.982 total_wait_ms=2796.775 total_quant_ms=0.009 total_dequant_ms=0.000 total_wall_ms=2796.784
