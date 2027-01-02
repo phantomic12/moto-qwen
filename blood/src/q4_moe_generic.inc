@@ -3,8 +3,18 @@ static float q4_dot_any_expert_q8_row(const uint8_t *w, uint64_t off, uint64_t c
     switch (ty) {
         case 19u: return q4_dot_iq1s_q8_row(w, off, cols, q8, qd, bs);
         case 29u: return q4_dot_iq1m_q8_row(w, off, cols, q8, qd, bs);
-        case 16u: return q4_dot_iq2xxs_q8_row(w, off, cols, q8, qd, bs);
-        case 17u: return q4_dot_iq2xs_q8_row(w, off, cols, q8, qd, bs);
+        case 16u:
+#if defined(Q4_USE_NEON)
+            return q4_dot_iq2xxs_n_q8_row(w, off, cols, q8, qd);
+#else
+            return q4_dot_iq2xxs_q8_row(w, off, cols, q8, qd, bs);
+#endif
+        case 17u:
+#if defined(Q4_USE_NEON)
+            return q4_dot_iq2xs_n_q8_row(w, off, cols, q8, qd);
+#else
+            return q4_dot_iq2xs_q8_row(w, off, cols, q8, qd, bs);
+#endif
         default: return q4_dot_generic_q8_row(w, off, cols, ty, q8, qd);
     }
 }
