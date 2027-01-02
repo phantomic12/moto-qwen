@@ -21,6 +21,7 @@
 #endif
 
 #include "qwen4_gpu_kernels_tb.inc"
+#include "qwen4_gpu_exact_kernels.inc"
 #include "qwen4_gpu_experts.inc"
 #include "qwen4_grids.inc"
 #define Q4_GPU_NTV 3
@@ -72,7 +73,19 @@ typedef struct {
 #define T_Q8_0 8u
 #define T_Q4_K 12u
 #define T_Q5_K 13u
+#define T_Q6_K 14u
+#define T_IQ3_XXS 18u
+#define T_IQ3_S 21u
+#define T_IQ2_S 22u
+#define T_IQ4_XS 23u
 #define T_BF16 30u
+
+extern void q4_matvec_any_q8(const uint8_t *w, size_t wlen, uint64_t abs_off,
+                             uint64_t rows, uint64_t cols, uint32_t type,
+                             const int8_t *q8, size_t q8len,
+                             const float *qd, size_t qdlen,
+                             const int16_t *bs, size_t bslen,
+                             float *y, size_t ylen);
 
 extern void q4_matvec_q4k_q8(const uint8_t *w, size_t wlen, uint64_t abs_off,
                              uint64_t rows, uint64_t cols,
@@ -172,6 +185,8 @@ typedef struct {
     cl_device_id dev;
     cl_program prog[Q4_GPU_NTV];
     cl_kernel k_q4k[Q4_GPU_NTV], k_q5k[Q4_GPU_NTV], k_q80[Q4_GPU_NTV], k_bf16[Q4_GPU_NTV];
+    cl_program prog_exact;
+    cl_kernel k_q4k_exact;
     cl_program prog_exp;
     cl_kernel k_ex_gu_iq1s, k_ex_gu_iq1m, k_ex_gu_iq2xxs, k_ex_down_iq2xxs, k_ex_down_iq2xs, k_ex_swiglu;
     cl_kernel k_ex_gg_iq1s, k_ex_gg_iq1m, k_ex_gg_iq2xxs, k_ex_gs_wiglu, k_ex_gd_iq2xxs, k_ex_gd_iq2xs;
@@ -223,6 +238,10 @@ typedef struct {
 static GpuState g_gpu;
 static uint64_t g_gemm_total = 0, g_gemm_gpu = 0, g_gemm_cpu = 0;
 static uint64_t g_blocking_readbacks = 0, g_pipe_async_calls = 0, g_pipe_sync_calls = 0;
+static uint64_t g_qkv_gpu_calls = 0;
+static double g_qkv_gpu_prep_ns = 0.0, g_qkv_gpu_quant_ns = 0.0, g_qkv_gpu_up_ns = 0.0,
+              g_qkv_gpu_kernel_ns = 0.0, g_qkv_gpu_down_ns = 0.0;
+static uint64_t g_qkv_gpu_upbytes = 0, g_qkv_gpu_downbytes = 0;
 uint64_t q4_gpu_cache_entries(void) { return (uint64_t)g_gpu.cache_count; }
 uint64_t q4_gpu_cache_bytes(void) { return g_gpu.cache_bytes; }
 uint64_t q4_gpu_cache_hits(void) { return g_gpu.wcache_hits; }
@@ -390,6 +409,13 @@ static uint64_t gpu_mem_avail_kb(void) {
     return v;
 }
 static void gpu_report(void) {
+    if (g_qkv_gpu_calls > 0)
+        fprintf(stderr, "qkv_gpu_exact_summary: calls=%llu kernel_ms=%.3f prep_ms=%.3f quant_ms=%.3f up_ms=%.3f down_ms=%.3f up_mb=%.2f down_mb=%.2f\n",
+                (unsigned long long)g_qkv_gpu_calls, g_qkv_gpu_kernel_ns / 1e6,
+                g_qkv_gpu_prep_ns / 1e6, g_qkv_gpu_quant_ns / 1e6,
+                g_qkv_gpu_up_ns / 1e6, g_qkv_gpu_down_ns / 1e6,
+                (double)g_qkv_gpu_upbytes / (1024.0 * 1024.0),
+                (double)g_qkv_gpu_downbytes / (1024.0 * 1024.0));
     if (g_gpu.calls > 0 || g_gpu.cache_count > 0 || g_gpu.disabled || g_gpu.cpu_ns > 0.0) {
         double ms = g_gpu.gpu_ns / 1e6;
         double gbs = g_gpu.gpu_ns > 0.0 ? (double)g_gpu.traffic_bytes / g_gpu.gpu_ns : 0.0;
@@ -571,6 +597,37 @@ static int gpu_init(void) {
         }
     }
     {
+        const char *eprefix = "#define TB 4\n";
+        size_t plen = strlen(eprefix), slen = strlen(EXACT_KERNEL_SRC);
+        char *src = (char *)malloc(plen + slen + 1);
+        if (!src) { g_gpu.state = -1; return -1; }
+        memcpy(src, eprefix, plen);
+        memcpy(src + plen, EXACT_KERNEL_SRC, slen + 1);
+        const char *psrc = src;
+        size_t psz = plen + slen;
+        g_gpu.prog_exact = g_gpu.cl.CreateProgramWithSource(g_gpu.ctx, 1, &psrc, &psz, &err);
+        if (err == CL_SUCCESS && g_gpu.prog_exact)
+            err = g_gpu.cl.BuildProgram(g_gpu.prog_exact, 1, &g_gpu.dev, "", NULL, NULL);
+        if (err != CL_SUCCESS) {
+            char log[16384];
+            size_t lsz = 0;
+            memset(log, 0, sizeof(log));
+            if (g_gpu.prog_exact)
+                g_gpu.cl.GetProgramBuildInfo(g_gpu.prog_exact, g_gpu.dev, CL_PROGRAM_BUILD_LOG, sizeof(log) - 1, log, &lsz);
+            fprintf(stderr, "q4_gpu: exact BuildProgram err=%d log:\n%s\n", (int)err, log);
+            free(src);
+            g_gpu.state = -1;
+            return -1;
+        }
+        free(src);
+        g_gpu.k_q4k_exact = g_gpu.cl.CreateKernel(g_gpu.prog_exact, "gemm_q4k_exact", &err);
+        if (err != CL_SUCCESS || !g_gpu.k_q4k_exact) {
+            fprintf(stderr, "q4_gpu: exact CreateKernel err=%d\n", (int)err);
+            g_gpu.state = -1;
+            return -1;
+        }
+    }
+    {
         const char *esrc = EXPERT_SRC;
         size_t esz = strlen(EXPERT_SRC);
         g_gpu.prog_exp = g_gpu.cl.CreateProgramWithSource(g_gpu.ctx, 1, &esrc, &esz, &err);
@@ -661,14 +718,22 @@ void q4_gpu_warmup(void) {
 }
 
 static uint32_t gpu_blocks(uint32_t type, uint64_t cols) {
-    if (type == T_Q4_K || type == T_Q5_K) return (uint32_t)(cols / 256u);
+    if (type == T_Q4_K || type == T_Q5_K || type == T_Q6_K || type == T_IQ3_XXS ||
+        type == T_IQ3_S || type == T_IQ2_S || type == T_IQ4_XS) return (uint32_t)(cols / 256u);
     if (type == T_Q8_0) return (uint32_t)(cols / 32u);
-    return (uint32_t)(cols / 2u);
+    if (type == T_BF16 || type == 0u) return (uint32_t)cols;
+    return (uint32_t)(cols / 256u);
 }
 static size_t gpu_row_bytes(uint32_t type, uint64_t cols) {
     if (type == T_Q4_K) return (size_t)(cols / 256u) * 144u;
     if (type == T_Q5_K) return (size_t)(cols / 256u) * 176u;
+    if (type == T_Q6_K) return (size_t)(cols / 256u) * 210u;
+    if (type == T_IQ3_XXS) return (size_t)(cols / 256u) * 98u;
+    if (type == T_IQ3_S) return (size_t)(cols / 256u) * 110u;
+    if (type == T_IQ2_S) return (size_t)(cols / 256u) * 82u;
+    if (type == T_IQ4_XS) return (size_t)(cols / 256u) * 136u;
     if (type == T_Q8_0) return (size_t)(cols / 32u) * 34u;
+    if (type == 0u) return (size_t)cols * 4u;
     return (size_t)cols * 2u;
 }
 static int gpu_supported(uint32_t type) {
@@ -1031,11 +1096,12 @@ static int gpu_cpu_fallback_inner(uint32_t type, const uint8_t *w, size_t wlen,
                             uint64_t *quant_ns_out, uint64_t *matvec_ns_out) {
     uint64_t quant_ns = 0u, matvec_ns = 0u;
     uint64_t blocks = gpu_blocks(type, cols);
+    int need_q8k = type != T_BF16 && type != T_Q8_0;
     int8_t *aq = (int8_t *)malloc((size_t)cols);
     float *qd = (float *)malloc((size_t)blocks * sizeof(float));
-    int16_t *bs = type == T_Q4_K || type == T_Q5_K ? (int16_t *)malloc((size_t)blocks * 16u * sizeof(int16_t)) : NULL;
+    int16_t *bs = need_q8k ? (int16_t *)malloc((size_t)blocks * 16u * sizeof(int16_t)) : NULL;
     uint16_t *x16 = type == T_BF16 ? (uint16_t *)malloc((size_t)cols * sizeof(uint16_t)) : NULL;
-    if (!aq || !qd || ((type == T_Q4_K || type == T_Q5_K) && !bs) || (type == T_BF16 && !x16)) {
+    if (!aq || !qd || (need_q8k && !bs) || (type == T_BF16 && !x16)) {
         free(aq); free(qd); free(bs); free(x16);
         return -1;
     }
@@ -1059,8 +1125,10 @@ static int gpu_cpu_fallback_inner(uint32_t type, const uint8_t *w, size_t wlen,
             q4_matvec_q8_0_q8(w, wlen, abs_off, rows, cols, aq, (size_t)cols, qd, (size_t)blocks, yt, (size_t)rows);
         } else if (type == T_Q4_K) {
             q4_matvec_q4k_q8(w, wlen, abs_off, rows, cols, aq, (size_t)cols, qd, (size_t)blocks, bs, (size_t)blocks * 16u, yt, (size_t)rows);
-        } else {
+        } else if (type == T_Q5_K) {
             q4_matvec_q5k_q8(w, wlen, abs_off, rows, cols, aq, (size_t)cols, qd, (size_t)blocks, bs, (size_t)blocks * 16u, yt, (size_t)rows);
+        } else {
+            q4_matvec_any_q8(w, wlen, abs_off, rows, cols, type, aq, (size_t)cols, qd, (size_t)blocks, bs, (size_t)blocks * 16u, yt, (size_t)rows);
         }
         double tm1 = gpu_now_ns();
         matvec_ns += (uint64_t)(tm1 - tm0);
@@ -1537,10 +1605,136 @@ static int q4_prefill_qkv_fast_enabled(void) {
     return mode;
 }
 
+static int q4_prefill_qkv_gpu_enabled(void) {
+    static int mode = -1;
+    if (mode < 0) {
+        const char *e = getenv("Q4_PREFILL_QKV_GPU");
+        mode = (e && e[0] == '1') ? 1 : 0;
+    }
+    return mode;
+}
+
+static int q4_gpu_q4k_exact_gemm(const uint8_t *w, size_t wlen, uint64_t abs_off,
+                                 uint64_t rows, uint64_t cols,
+                                 const float *x, uint64_t B,
+                                 float *y, size_t ylen) {
+    if (B == 0 || rows == 0 || cols == 0 || ylen < rows * B) return 0;
+    if (g_gpu.state == 0) {
+        double ti0 = gpu_now_ns();
+        (void)gpu_init();
+        g_qkv_gpu_prep_ns += gpu_now_ns() - ti0;
+    }
+    if (g_gpu.state != 1 || !g_gpu.k_q4k_exact) return 0;
+    uint64_t blocks = cols / 256u;
+    size_t rb = gpu_row_bytes(T_Q4_K, cols);
+    uint64_t bytes = (uint64_t)rb * rows;
+    int werr = 0, wtemp = 0;
+    uint64_t hits0 = g_gpu.wcache_hits, miss0 = g_gpu.wcache_misses;
+    double tp0 = gpu_now_ns();
+    cl_mem wb = gpu_weight_buffer(w, wlen, abs_off, T_Q4_K, (uint32_t)rows, cols, bytes, &werr, &wtemp);
+    double tp1 = gpu_now_ns();
+    g_qkv_gpu_prep_ns += tp1 - tp0;
+    if (!wb) return 0;
+    size_t aq_need = (size_t)B * (size_t)cols;
+    size_t qd_need = (size_t)B * (size_t)blocks * sizeof(float);
+    size_t bs_need = (size_t)B * (size_t)blocks * 16u * sizeof(int16_t);
+    size_t y_need = (size_t)B * (size_t)rows * sizeof(float);
+    if (g_gpu.h_aq_sz < aq_need) {
+        int8_t *p = (int8_t *)realloc(g_gpu.h_aq, aq_need);
+        if (!p) return 0;
+        g_gpu.h_aq = p; g_gpu.h_aq_sz = aq_need;
+    }
+    if (g_gpu.h_qd_sz < qd_need) {
+        float *p = (float *)realloc(g_gpu.h_qd, qd_need);
+        if (!p) return 0;
+        g_gpu.h_qd = p; g_gpu.h_qd_sz = qd_need;
+    }
+    if (g_gpu.h_bs_sz < bs_need) {
+        int16_t *p = (int16_t *)realloc(g_gpu.h_bs, bs_need);
+        if (!p) return 0;
+        g_gpu.h_bs = p; g_gpu.h_bs_sz = bs_need;
+    }
+    double tq0 = gpu_now_ns();
+    GpuHcQuantCtx qc;
+    qc.type = T_Q4_K; qc.x = x; qc.cols = cols; qc.blocks = blocks; qc.t0 = 0;
+    qc.aq = g_gpu.h_aq; qc.qd = g_gpu.h_qd; qc.bs = g_gpu.h_bs; qc.x16 = NULL;
+    q4_parallel_rows_force(gpu_hc_quant_token_row, &qc, B);
+    double tq1 = gpu_now_ns();
+    g_qkv_gpu_quant_ns += tq1 - tq0;
+    if (gpu_ensure_buf(&g_gpu.in_aq, &g_gpu.in_aq_sz, aq_need, CL_MEM_READ_WRITE, NULL) != 0 ||
+        gpu_ensure_buf(&g_gpu.in_qd, &g_gpu.in_qd_sz, qd_need, CL_MEM_READ_WRITE, NULL) != 0 ||
+        gpu_ensure_buf(&g_gpu.in_bs, &g_gpu.in_bs_sz, bs_need, CL_MEM_READ_WRITE, NULL) != 0 ||
+        gpu_ensure_buf(&g_gpu.out_buf, &g_gpu.out_sz, y_need, CL_MEM_READ_WRITE, NULL) != 0) {
+        if (wtemp) g_gpu.cl.ReleaseMemObject(wb);
+        return 0;
+    }
+    double tu0 = gpu_now_ns();
+    cl_int err = g_gpu.cl.EnqueueWriteBuffer(g_gpu.q, g_gpu.in_aq, CL_TRUE, 0, aq_need, g_gpu.h_aq, 0, NULL, NULL);
+    if (err == CL_SUCCESS)
+        err = g_gpu.cl.EnqueueWriteBuffer(g_gpu.q, g_gpu.in_qd, CL_TRUE, 0, qd_need, g_gpu.h_qd, 0, NULL, NULL);
+    if (err == CL_SUCCESS)
+        err = g_gpu.cl.EnqueueWriteBuffer(g_gpu.q, g_gpu.in_bs, CL_TRUE, 0, bs_need, g_gpu.h_bs, 0, NULL, NULL);
+    double tu1 = gpu_now_ns();
+    g_qkv_gpu_up_ns += tu1 - tu0;
+    g_qkv_gpu_upbytes += (uint64_t)(aq_need + qd_need + bs_need);
+    if (err != CL_SUCCESS) {
+        if (wtemp) g_gpu.cl.ReleaseMemObject(wb);
+        return 0;
+    }
+    int rows_i = (int)rows, cols_i = (int)cols, B_i = (int)B;
+    const char *oe = getenv("Q4_PREFILL_QKV_GPU_OLD");
+    int old_k = (oe && oe[0] == '1') ? 1 : 0;
+    cl_kernel qk = old_k ? g_gpu.k_q4k[1] : g_gpu.k_q4k_exact;
+    if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(qk, 0, sizeof(cl_mem), &wb);
+    if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(qk, 1, sizeof(cl_mem), &g_gpu.in_aq);
+    if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(qk, 2, sizeof(cl_mem), &g_gpu.in_qd);
+    if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(qk, 3, sizeof(cl_mem), &g_gpu.in_bs);
+    if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(qk, 4, sizeof(cl_mem), &g_gpu.out_buf);
+    if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(qk, 5, sizeof(int), &rows_i);
+    if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(qk, 6, sizeof(int), &cols_i);
+    if (err == CL_SUCCESS) err = g_gpu.cl.SetKernelArg(qk, 7, sizeof(int), &B_i);
+    size_t ntb = (size_t)((B + 3u) / 4u);
+    size_t gsz[2] = {(size_t)rows, ntb};
+    size_t lsz[2] = {64, 1};
+    size_t *lp = ((size_t)rows % 64u == 0u) ? lsz : NULL;
+    double tk0 = gpu_now_ns();
+    if (err == CL_SUCCESS)
+        err = g_gpu.cl.EnqueueNDRangeKernel(g_gpu.q, qk, 2, NULL, gsz, lp, 0, NULL, NULL);
+    if (err == CL_SUCCESS) err = g_gpu.cl.Finish(g_gpu.q);
+    double tk1 = gpu_now_ns();
+    if (err != CL_SUCCESS) {
+        fprintf(stderr, "qkv_gpu_exact: kernel failed err=%d; CPU fallback\n", (int)err);
+        if (wtemp) g_gpu.cl.ReleaseMemObject(wb);
+        return 0;
+    }
+    double td0 = gpu_now_ns();
+    err = g_gpu.cl.EnqueueReadBuffer(g_gpu.q, g_gpu.out_buf, CL_TRUE, 0, y_need, y, 0, NULL, NULL);
+    double td1 = gpu_now_ns();
+    g_qkv_gpu_down_ns += td1 - td0;
+    g_qkv_gpu_downbytes += (uint64_t)y_need;
+    if (wtemp) g_gpu.cl.ReleaseMemObject(wb);
+    if (err != CL_SUCCESS) {
+        fprintf(stderr, "qkv_gpu_exact: read failed err=%d; CPU fallback\n", (int)err);
+        return 0;
+    }
+    g_qkv_gpu_kernel_ns += tk1 - tk0;
+    g_qkv_gpu_calls++;
+    fprintf(stderr, "qkv_gpu_exact: call=%llu kernel_ms=%.3f prep_ms=%.3f quant_ms=%.3f up_ms=%.3f down_ms=%.3f wh=%llu wm=%llu wtemp=%d old=%d\n",
+            (unsigned long long)g_qkv_gpu_calls, (tk1 - tk0) / 1e6, (tp1 - tp0) / 1e6,
+            (tq1 - tq0) / 1e6, (tu1 - tu0) / 1e6, (td1 - td0) / 1e6,
+            (unsigned long long)(g_gpu.wcache_hits - hits0),
+            (unsigned long long)(g_gpu.wcache_misses - miss0), wtemp, old_k);
+    return 1;
+}
+
 void q4_gpu_gemm_qkv_f32(const uint8_t *w, size_t wlen, uint64_t abs_off,
                          uint64_t rows, uint64_t cols, uint32_t type,
                          const float *x, size_t xlen, uint64_t B,
                          float *y, size_t ylen) {
+    if (q4_prefill_qkv_gpu_enabled() && type == T_Q4_K && rows == 12288u && cols == 2048u && B > 0) {
+        if (q4_gpu_q4k_exact_gemm(w, wlen, abs_off, rows, cols, x, B, y, ylen))
+            return;
+    }
     if (q4_dense_w8_mode() && q4_dense_w8_gemm(w, wlen, abs_off, rows, cols, type, x, xlen, B, y, ylen) == 0)
         return;
     int old_kind = g_pref_kind;

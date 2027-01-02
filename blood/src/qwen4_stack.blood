@@ -102,7 +102,14 @@ shareable extern service Q4Simd {
     fn q4_blood_hc_norm_quant(nx: [f32], w: [u8], wn: u64, mut hn: [f32], mut qd: [f32], mut q8: [i8]) = "q4_blood_hc_norm_quant";
     fn q4_blood_hc_gate_mix(hn: [f32], hg: [f32], mut mixed: [f32]) = "q4_blood_hc_gate_mix";
     fn q4_decode_recr_state(slot: u64, v_conv: [f32], k_norm: [f32], q_norm: [f32], beta_sig: [f32], gate: [f32], mut states: [f32], mut attn_out: [f32]) = "q4_decode_recr_state";
-    fn q4_prefill_moe_layer(B: u64, il: u64, w: [u8], w_ginp: u64, w_sginp: u64, w_gate: u64, w_up: u64, w_down: u64, x: [f32], shx: [f32], mut out: [f32]) = "q4_prefill_moe_layer";
+    fn q4_matvec_any_q8(w: [u8], abs_off: u64, rows: u64, cols: u64, ty: u32, q8: [i8], qd: [f32], bs: [i16], mut y: [f32]) = "q4_matvec_any_q8";
+    fn q4_matvec_any_q8_0(w: [u8], abs_off: u64, rows: u64, cols: u64, ty: u32, q8: [i8], qd: [f32], mut y: [f32]) = "q4_matvec_any_q8_0";
+    fn q4_expert_rows_any_q8(w: [u8], offs: [u64], ty: u32, rows: u64, cols: u64, q8: [i8], qd: [f32], bs: [i16], mut y: [f32]) = "q4_expert_rows_any_q8";
+    fn q4_expert_rows_any_q8_batch(w: [u8], offs: [u64], ty: u32, rows: u64, cols: u64, q8: [i8], qd: [f32], bs: [i16], mut y: [f32]) = "q4_expert_rows_any_q8_batch";
+    fn q4_ple_set_type(ty: u32) = "q4_ple_set_type";
+    fn q4_ple_set_conv_type(ty: u32) = "q4_ple_set_conv_type";
+    fn q4_ple_dequant_row(w: [u8], ple_base: u64, row: u64, mut out: [f32]) = "q4_ple_dequant_row";
+    fn q4_prefill_moe_layer(B: u64, il: u64, w: [u8], w_ginp: u64, w_sginp: u64, w_gate: u64, w_up: u64, w_down: u64, gate_ty: u32, up_ty: u32, down_ty: u32, x: [f32], shx: [f32], mut out: [f32]) = "q4_prefill_moe_layer";
     fn q4_moe_pref_stats_reset() = "q4_moe_pref_stats_reset";
     fn q4_pref_prof_reset() = "q4_pref_prof_reset";
     fn q4_pref_hc_norm_ns() -> u64 = "q4_pref_hc_norm_ns";
@@ -141,6 +148,14 @@ fn f32_at(b: [u8], at: u64) -> f32 {
 
 fn fp16_at(b: [u8], at: u64) -> f32 {
     std.f16.from_bits(std.bytes.load_u16_le(b, at)).to_f32()
+}
+
+fn bf16_at(b: [u8], at: u64) -> f32 {
+    std.f32.from_bits(std.bytes.load_u16_le(b, at).to_u32() << 16u32)
+}
+
+fn ple_conv_at(b: [u8], at: u64, ty: u32) -> f32 {
+    if ty == bl.model.T_BF16 { bf16_at(b, at) } else { fp16_at(b, at) }
 }
 
 fn tensor_mt(m: bl.model.Model, all: [u8], name: str) -> (u64, u32) {
@@ -222,30 +237,12 @@ fn rms_norm_plain(x: [f32], xoff: u64, n: u64, eps: f32, mut out: [f32], ooff: u
 
 fn mv_q8k(m: bl.model.Model, all: [u8], name: str, rows: u64, cols: u64, q8: [i8], qd: [f32], bs: [i16], mut y: [f32]) needs { Q4Simd } {
     let (off, ty) = tensor_mt(m, all, name)
-    if ty == bl.model.T_Q4_K {
-        Q4Simd.q4_matvec_q4k_q8(all, off, rows, cols, q8, qd, bs, mut y)
-    } else if ty == bl.model.T_Q5_K {
-        Q4Simd.q4_matvec_q5k_q8(all, off, rows, cols, q8, qd, bs, mut y)
-    } else if ty == bl.model.T_IQ1_S {
-        Q4Simd.q4_matvec_iq1s_q8(all, off, rows, cols, q8, qd, bs, mut y)
-    } else if ty == bl.model.T_IQ1_M {
-        Q4Simd.q4_matvec_iq1m_q8(all, off, rows, cols, q8, qd, bs, mut y)
-    } else if ty == bl.model.T_IQ2_XXS {
-        Q4Simd.q4_matvec_iq2xxs_q8(all, off, rows, cols, q8, qd, bs, mut y)
-    } else if ty == bl.model.T_IQ2_XS {
-        Q4Simd.q4_matvec_iq2xs_q8(all, off, rows, cols, q8, qd, bs, mut y)
-    } else {
-        for i in 0..rows { y[i] = 0.0f32 }
-    }
+    Q4Simd.q4_matvec_any_q8(all, off, rows, cols, ty, q8, qd, bs, mut y)
 }
 
 fn mv_q80(m: bl.model.Model, all: [u8], name: str, rows: u64, cols: u64, q8: [i8], qd: [f32], mut y: [f32]) needs { Q4Simd } {
     let (off, ty) = tensor_mt(m, all, name)
-    if ty == bl.model.T_Q8_0 {
-        Q4Simd.q4_matvec_q8_0_q8(all, off, rows, cols, q8, qd, mut y)
-    } else {
-        for i in 0..rows { y[i] = 0.0f32 }
-    }
+    Q4Simd.q4_matvec_any_q8_0(all, off, rows, cols, ty, q8, qd, mut y)
 }
 
 /// Hyper-connection mixer: produces mixed[2048] and inject[4].
@@ -355,6 +352,29 @@ fn dequant_row_iq4nl(w: [u8], abs_off: u64, blocks: u64, mut out: [f32]) {
     }
 }
 
+fn dequant_token_row(m: bl.model.Model, w: [u8], ti: u64, tok: u64, row_bytes: u64, mut out: [f32]) {
+    let ty: u32 = bl.model.tensor_type(m, ti)
+    let base: u64 = m.tabs[ti] + tok * row_bytes
+    if ty == bl.model.T_BF16 {
+        for i in 0..2048u64 {
+            let u: u32 = std.bytes.load_u16_le(w, base + 2u64 * i).to_u32()
+            out[i] = std.f32.from_bits(u << 16u32)
+        }
+    } else if ty == bl.model.T_Q8_0 {
+        for bi in 0..64u64 {
+            let off: u64 = base + bi * 34u64
+            let d: f32 = fp16_at(w, off)
+            for j in 0..32u64 {
+                let q: i32 = w[off + 2u64 + j].to_i32()
+                let qi: i32 = if q >= 128i32 { q - 256i32 } else { q }
+                out[bi * 32u64 + j] = d * qi.to_f32()
+            }
+        }
+    } else {
+        dequant_row_iq4nl(w, base, 64u64, mut out)
+    }
+}
+
 fn iq4nl_val(idx: u64) -> i32 {
     match idx {
         0u64 => -127i32, 1u64 => -104i32, 2u64 => -83i32, 3u64 => -65i32,
@@ -378,9 +398,8 @@ fn apply_ple(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, curtok: u6
     for h in 0..16u64 {
         let mixed: u64 = if h < 8u64 { ple_mixed2 } else { ple_mixed3 }
         let row: u64 = (mixed % ple_vocab(h)) + ple_offset(h)
-        let ple_row_off: u64 = ple_base + row * 72u64
         let tmp_row: [f32; 128] = [0.0f32; 128]
-        dequant_row_iq4nl(all2, ple_row_off, 4u64, mut tmp_row)
+        Q4Simd.q4_ple_dequant_row(all2, ple_base, row, mut tmp_row)
         for j in 0..128u64 { ple_emb[h * 128u64 + j] = tmp_row[j] }
     }
     if do_dump { dump_f32("$sdir/l1_ple_embd.bin", ple_emb, 2048u64) }
@@ -440,13 +459,15 @@ fn apply_ple(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, curtok: u6
             ple_norm_conv[st * 2048u64 + j] = ple_norm_conv[st * 2048u64 + j] * f32_at(all, w_nc + 4u64 * (st * 2048u64 + j))
         }
     }
-    let w_pc: u64 = tensor_mt(m, all, "blk.1.ple_conv1d.weight").0
+    let wpc_mt: (u64, u32) = tensor_mt(m, all, "blk.1.ple_conv1d.weight")
+    let w_pc: u64 = wpc_mt.0
+    let w_pc_ty: u32 = wpc_mt.1
     let ple_conv: [f32; 8192] = [0.0f32; 8192]
     for c in 0..8192u64 {
-        let w0: f32 = fp16_at(all, w_pc + 2u64 * (c * 4u64))
-        let w1: f32 = fp16_at(all, w_pc + 2u64 * (c * 4u64 + 1u64))
-        let w2: f32 = fp16_at(all, w_pc + 2u64 * (c * 4u64 + 2u64))
-        let w3: f32 = fp16_at(all, w_pc + 2u64 * (c * 4u64 + 3u64))
+        let w0: f32 = ple_conv_at(all, w_pc + 2u64 * (c * 4u64), w_pc_ty)
+        let w1: f32 = ple_conv_at(all, w_pc + 2u64 * (c * 4u64 + 1u64), w_pc_ty)
+        let w2: f32 = ple_conv_at(all, w_pc + 2u64 * (c * 4u64 + 2u64), w_pc_ty)
+        let w3: f32 = ple_conv_at(all, w_pc + 2u64 * (c * 4u64 + 3u64), w_pc_ty)
         let v: f32 = w0 * ple_hist[c] + w1 * ple_hist[3u64 * 8192u64 + c]
             + w2 * ple_hist[6u64 * 8192u64 + c] + w3 * ple_norm_conv[c]
         ple_conv[c] = bl.qwen4kern.silu(v)
@@ -907,13 +928,14 @@ fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<
     let q8_r: [i8; 2048] = [0i8; 2048]
     let bs_r: [i16; 128] = [0i16; 128]
     bl.qwen4kern.quant_q8_k(xv, 0u64, 2048u64, mut qd_r, mut q8_r, mut bs_r)
-    let w_gate_exps: u64 = tensor_mt(m, all, "blk.$il.ffn_gate_exps.weight").0
-    let w_up_exps: u64 = tensor_mt(m, all, "blk.$il.ffn_up_exps.weight").0
-    let w_down_exps: u64 = tensor_mt(m, all, "blk.$il.ffn_down_exps.weight").0
-    let gstride: u64 = if il < 24u64 { 204800u64 } else if il < 32u64 { 229376u64 } else { 270336u64 }
-    let dstride: u64 = if il < 32u64 { 270336u64 } else { 303104u64 }
-    let w_expert_up_bytes: u64 = if il < 24u64 { 52428800u64 } else if il < 32u64 { 58720256u64 } else { 69206016u64 }
-    let w_expert_down_bytes: u64 = if il < 32u64 { 69206016u64 } else { 77594624u64 }
+    let (w_gate_exps, gty) = tensor_mt(m, all, "blk.$il.ffn_gate_exps.weight")
+    let (w_up_exps, uty) = tensor_mt(m, all, "blk.$il.ffn_up_exps.weight")
+    let (w_down_exps, dty) = tensor_mt(m, all, "blk.$il.ffn_down_exps.weight")
+    let gstride: u64 = 512u64 * bl.model.row_bytes(gty, 2048u64)
+    let ustride: u64 = 512u64 * bl.model.row_bytes(uty, 2048u64)
+    let dstride: u64 = 2048u64 * bl.model.row_bytes(dty, 512u64)
+    let w_expert_up_bytes: u64 = gstride * 256u64
+    let w_expert_down_bytes: u64 = dstride * 256u64
     let moe_out: [f32; 2048] = [0.0f32; 2048]
     let moe_gate_all: [f32; 4096] = [0.0f32; 4096]
     let moe_up_all: [f32; 4096] = [0.0f32; 4096]
@@ -925,24 +947,9 @@ fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<
     let down_offs: [u64; 8] = [0u64; 8]
     for k in 0..8u64 {
         let e: u64 = ids[k]
-        if il < 24u64 {
-            let eb: u64 = e * 204800u64
-            gate_offs[k] = w_gate_exps + eb
-            up_offs[k] = w_up_exps + eb
-        } else if il < 32u64 {
-            let eb: u64 = e * 229376u64
-            gate_offs[k] = w_gate_exps + eb
-            up_offs[k] = w_up_exps + eb
-        } else {
-            let eb: u64 = e * 270336u64
-            gate_offs[k] = w_gate_exps + eb
-            up_offs[k] = w_up_exps + eb
-        }
-        if il < 32u64 {
-            down_offs[k] = w_down_exps + e * 270336u64
-        } else {
-            down_offs[k] = w_down_exps + e * 303104u64
-        }
+        gate_offs[k] = w_gate_exps + e * gstride
+        up_offs[k] = w_up_exps + e * ustride
+        down_offs[k] = w_down_exps + e * dstride
     }
     Q4Simd.q4_expert_io_read_layer(all, gate_offs, up_offs, down_offs, gstride, dstride)
     Q4Simd.q4_decode_prof_cat(2u64)
@@ -976,7 +983,9 @@ fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<
         shexp_gated[i] = ffn_shexp[i] * ssig
     }
     let t_gu0: u64 = std.perf.now_ns()
-    if gpu_experts_on() {
+    let old_gu: bool = gty == uty && (gty == bl.model.T_IQ1_S || gty == bl.model.T_IQ1_M || gty == bl.model.T_IQ2_XXS)
+    let old_dn: bool = dty == bl.model.T_IQ2_XXS || dty == bl.model.T_IQ2_XS
+    if gpu_experts_on() && old_gu && old_dn {
         if il < 24u64 {
             Q4Simd.q4_gpu_experts_iq1s_iq2xxs(all, gate_offs, up_offs, down_offs, w_gate_exps, w_expert_up_bytes, w_up_exps, w_expert_up_bytes, w_down_exps, w_expert_down_bytes, q8_r, qd_r, bs_r, 512u64, 2048u64, 2048u64, 512u64, mut moe_down_all)
         } else if il < 32u64 {
@@ -988,12 +997,17 @@ fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<
         ffn_exp_ns = ffn_exp_ns + t_gu_ns
         Q4Simd.q4_prof_add(4u64, t_gu_ns)
     } else {
-        if il < 24u64 {
-            Q4Simd.q4_expert_gate_up_iq1s_q8(all, gate_offs, up_offs, 512u64, 2048u64, q8_r, qd_r, bs_r, mut moe_gate_all, mut moe_up_all)
-        } else if il < 32u64 {
-            Q4Simd.q4_expert_gate_up_iq1m_q8(all, gate_offs, up_offs, 512u64, 2048u64, q8_r, qd_r, bs_r, mut moe_gate_all, mut moe_up_all)
+        if old_gu {
+            if gty == bl.model.T_IQ1_S {
+                Q4Simd.q4_expert_gate_up_iq1s_q8(all, gate_offs, up_offs, 512u64, 2048u64, q8_r, qd_r, bs_r, mut moe_gate_all, mut moe_up_all)
+            } else if gty == bl.model.T_IQ1_M {
+                Q4Simd.q4_expert_gate_up_iq1m_q8(all, gate_offs, up_offs, 512u64, 2048u64, q8_r, qd_r, bs_r, mut moe_gate_all, mut moe_up_all)
+            } else {
+                Q4Simd.q4_expert_gate_up_iq2xxs_q8(all, gate_offs, up_offs, 512u64, 2048u64, q8_r, qd_r, bs_r, mut moe_gate_all, mut moe_up_all)
+            }
         } else {
-            Q4Simd.q4_expert_gate_up_iq2xxs_q8(all, gate_offs, up_offs, 512u64, 2048u64, q8_r, qd_r, bs_r, mut moe_gate_all, mut moe_up_all)
+            Q4Simd.q4_expert_rows_any_q8(all, gate_offs, gty, 512u64, 2048u64, q8_r, qd_r, bs_r, mut moe_gate_all)
+            Q4Simd.q4_expert_rows_any_q8(all, up_offs, uty, 512u64, 2048u64, q8_r, qd_r, bs_r, mut moe_up_all)
         }
         let t_gu_ns: u64 = std.perf.now_ns() - t_gu0
         ffn_exp_ns = ffn_exp_ns + t_gu_ns
@@ -1018,10 +1032,14 @@ fn run_ffn(m: bl.model.Model, all: [u8], il: u64, x: Vec<f32>, mut ffn_out: Vec<
             for i in 0..32u64 { bsh_all[k * 32u64 + i] = bsh[i] }
         }
         let t_dn0: u64 = std.perf.now_ns()
-        if il < 32u64 {
-            Q4Simd.q4_expert_down_iq2xxs_q8(all, down_offs, q8_h_all, qd_h_all, bsh_all, 2048u64, 512u64, mut moe_down_all)
+        if old_dn {
+            if dty == bl.model.T_IQ2_XXS {
+                Q4Simd.q4_expert_down_iq2xxs_q8(all, down_offs, q8_h_all, qd_h_all, bsh_all, 2048u64, 512u64, mut moe_down_all)
+            } else {
+                Q4Simd.q4_expert_down_iq2xs_q8(all, down_offs, q8_h_all, qd_h_all, bsh_all, 2048u64, 512u64, mut moe_down_all)
+            }
         } else {
-            Q4Simd.q4_expert_down_iq2xs_q8(all, down_offs, q8_h_all, qd_h_all, bsh_all, 2048u64, 512u64, mut moe_down_all)
+            Q4Simd.q4_expert_rows_any_q8_batch(all, down_offs, dty, 2048u64, 512u64, q8_h_all, qd_h_all, bsh_all, mut moe_down_all)
         }
         let t_dn_ns: u64 = std.perf.now_ns() - t_dn0
         ffn_exp_ns = ffn_exp_ns + t_dn_ns
@@ -1157,7 +1175,7 @@ fn prefill_ple_batch(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, id
                 let mixed: u64 = if h < 8u64 { mixed2 } else { mixed3 }
                 let row: u64 = (mixed % ple_vocab(h)) + ple_offset(h)
                 let tmp_row: [f32; 128] = [0.0f32; 128]
-                dequant_row_iq4nl(all2, ple_base + row * 72u64, 4u64, mut tmp_row)
+                Q4Simd.q4_ple_dequant_row(all2, ple_base, row, mut tmp_row)
                 for j in 0..128u64 { emb_all[t * 2048u64 + h * 128u64 + j] = tmp_row[j] }
             }
         }
@@ -1182,7 +1200,9 @@ fn prefill_ple_batch(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, id
     let w_nk: u64 = tensor_mt(m, all, "blk.1.ple_norm_key.weight").0
     let w_nq: u64 = tensor_mt(m, all, "blk.1.ple_norm_query.weight").0
     let w_nc: u64 = tensor_mt(m, all, "blk.1.ple_norm_conv.weight").0
-    let w_pc: u64 = tensor_mt(m, all, "blk.1.ple_conv1d.weight").0
+    let wpc_mt2: (u64, u32) = tensor_mt(m, all, "blk.1.ple_conv1d.weight")
+    let w_pc: u64 = wpc_mt2.0
+    let w_pc_ty: u32 = wpc_mt2.1
     if pfast {
         Q4Simd.q4_prefill_ple_post(B, pka, pva, mut hc_batch, all, w_nk, w_nq, w_nc, w_pc, mut ple_hist)
     } else {
@@ -1227,10 +1247,10 @@ fn prefill_ple_batch(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, id
         }
         let ple_conv: [f32; 8192] = [0.0f32; 8192]
         for c in 0..8192u64 {
-            let w0: f32 = fp16_at(all, w_pc + 2u64 * (c * 4u64))
-            let w1: f32 = fp16_at(all, w_pc + 2u64 * (c * 4u64 + 1u64))
-            let w2: f32 = fp16_at(all, w_pc + 2u64 * (c * 4u64 + 2u64))
-            let w3: f32 = fp16_at(all, w_pc + 2u64 * (c * 4u64 + 3u64))
+            let w0: f32 = ple_conv_at(all, w_pc + 2u64 * (c * 4u64), w_pc_ty)
+            let w1: f32 = ple_conv_at(all, w_pc + 2u64 * (c * 4u64 + 1u64), w_pc_ty)
+            let w2: f32 = ple_conv_at(all, w_pc + 2u64 * (c * 4u64 + 2u64), w_pc_ty)
+            let w3: f32 = ple_conv_at(all, w_pc + 2u64 * (c * 4u64 + 3u64), w_pc_ty)
             let v: f32 = w0 * ple_hist[c] + w1 * ple_hist[3u64 * 8192u64 + c]
                 + w2 * ple_hist[6u64 * 8192u64 + c] + w3 * ple_norm_conv[c]
             ple_conv[c] = bl.qwen4kern.silu(v)
@@ -1582,10 +1602,10 @@ fn prefill_ffn(m: bl.model.Model, all: [u8], il: u64, mixed_batch: [f32], B: u64
     let shx: [f32] = shexp_all.view_of()
     let w_ginp: u64 = tensor_mt(m, all, "blk.$il.ffn_gate_inp.weight").0
     let w_sginp: u64 = tensor_mt(m, all, "blk.$il.ffn_gate_inp_shexp.weight").0
-    let w_gate_exps: u64 = tensor_mt(m, all, "blk.$il.ffn_gate_exps.weight").0
-    let w_up_exps: u64 = tensor_mt(m, all, "blk.$il.ffn_up_exps.weight").0
-    let w_down_exps: u64 = tensor_mt(m, all, "blk.$il.ffn_down_exps.weight").0
-    Q4Simd.q4_prefill_moe_layer(B, il, all, w_ginp, w_sginp, w_gate_exps, w_up_exps, w_down_exps, mixed_batch, shx, mut ffn_all)
+    let (w_gate_exps, gty) = tensor_mt(m, all, "blk.$il.ffn_gate_exps.weight")
+    let (w_up_exps, uty) = tensor_mt(m, all, "blk.$il.ffn_up_exps.weight")
+    let (w_down_exps, dty) = tensor_mt(m, all, "blk.$il.ffn_down_exps.weight")
+    Q4Simd.q4_prefill_moe_layer(B, il, all, w_ginp, w_sginp, w_gate_exps, w_up_exps, w_down_exps, gty, uty, dty, mixed_batch, shx, mut ffn_all)
 }
 
 fn q4_kv_env_on() -> bool needs { std.sys.Env } {
@@ -1644,7 +1664,7 @@ fn prefill_chunk(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u6
     for t in 0..B {
         let tok: u64 = ids[start + t]
         let emb: [f32; 2048] = [0.0f32; 2048]
-        dequant_row_iq4nl(all, m.tabs[ti] + tok * row_bytes, 64u64, mut emb)
+        dequant_token_row(m, all, ti, tok, row_bytes, mut emb)
         for s in 0..4u64 {
             for i in 0..2048u64 { hc_batch[t * 8192u64 + s * 2048u64 + i] = emb[i] }
         }
@@ -1880,7 +1900,7 @@ fn run_token(m: bl.model.Model, all: [u8], all2: [u8], ple_base: u64, ti: u64, r
     Q4Simd.q4_decode_prof_cat(99u64)
     let t_emb0: u64 = std.perf.now_ns()
     let emb: [f32; 2048] = [0.0f32; 2048]
-    dequant_row_iq4nl(all, m.tabs[ti] + tok * row_bytes, 64u64, mut emb)
+    dequant_token_row(m, all, ti, tok, row_bytes, mut emb)
     Q4Simd.q4_prof_add(6u64, std.perf.now_ns() - t_emb0)
     for s in 0..4u64 {
         for i in 0..2048u64 { res[s * 2048u64 + i] = emb[i] }
@@ -2782,10 +2802,15 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         .None => { std.sys.Stdio.eprintln("qwen4_stack: PLE table not found"); return 1u8 },
     }
     let ple_base: u64 = m2.tabs[ple_ti]
+    Q4Simd.q4_ple_set_type(bl.model.tensor_type(m2, ple_ti))
     let m_opt: Option<bl.model.Model> = bl.model.parse_model(all)
     let m: bl.model.Model = match move m_opt {
         .Some(v) => move v,
         .None => { std.sys.Stdio.eprintln("qwen4_stack: shard1 parse failed"); return 1u8 },
+    }
+    match bl.model.find_tensor(m, all, "blk.1.ple_conv1d.weight") {
+        .Some(cti) => Q4Simd.q4_ple_set_conv_type(bl.model.tensor_type(m, cti)),
+        .None => {},
     }
     let ti: u64 = match bl.model.find_tensor(m, all, "token_embd.weight") {
         .Some(v) => v,
@@ -2812,8 +2837,10 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
             ram_gb[el] = tensor_mt(m, all, "blk.$el.ffn_gate_exps.weight").0
             ram_ub[el] = tensor_mt(m, all, "blk.$el.ffn_up_exps.weight").0
             ram_db[el] = tensor_mt(m, all, "blk.$el.ffn_down_exps.weight").0
-            ram_gs[el] = if el < 24u64 { 204800u64 } else if el < 32u64 { 229376u64 } else { 270336u64 }
-            ram_ds[el] = if el < 32u64 { 270336u64 } else { 303104u64 }
+            let ram_gty: u32 = tensor_mt(m, all, "blk.$el.ffn_gate_exps.weight").1
+            let ram_dty: u32 = tensor_mt(m, all, "blk.$el.ffn_down_exps.weight").1
+            ram_gs[el] = 512u64 * bl.model.row_bytes(ram_gty, 2048u64)
+            ram_ds[el] = 2048u64 * bl.model.row_bytes(ram_dty, 512u64)
         }
         Q4Simd.q4_expert_ram_load(hb.view_of(), ram_gb, ram_ub, ram_db, ram_gs, ram_ds, 40u64)
     }

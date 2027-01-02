@@ -1,0 +1,31 @@
+{
+  "model": "A phantomic-IQ2_S + ngram-Q8_0 PLE",
+  "binary": "qwen4_stack_a9 (16384 maxseq)",
+  "load_ms_warm": 1513,
+  "short": {
+    "prompt_tokens": 55,
+    "reply": "4",
+    "tokens": 1,
+    "first_token_ms": 42075.752,
+    "prefill_tokens_per_s": 1.309,
+    "peak_rss_mib": 4122,
+    "peak_temp_c": 32.0
+  },
+  "long": {
+    "prompt_tokens": 466,
+    "reply": "q4pick",
+    "tokens": 3,
+    "first_token_ms": 377040.246,
+    "prefill_tokens_per_s": 1.236,
+    "peak_rss_mib": 4432,
+    "peak_temp_c": 35.0,
+    "min_memavailable_mib": 4430
+  },
+  "accuracy_gate_count31": {
+    "sum_nll": 139.2211026418676,
+    "nll_per_token": 4.4910033110279866,
+    "ppl": 89.21090727943924,
+    "production_iq1_s_sum_nll": 148.5033031716549,
+    "delta_sum_nll": -9.2822005297873
+  }
+}

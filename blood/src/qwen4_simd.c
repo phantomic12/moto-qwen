@@ -42,6 +42,7 @@
 #endif
 
 #include "qwen4_grids.inc"
+#include "qwen4_extra_grids.inc"
 
 extern int q4_ffn_npu_pending(uint64_t il);
 extern void q4_ffn_npu_route_cpu_begin(void);
@@ -2578,6 +2579,8 @@ Q4_TARGET void q4_expert_down_iq2xs_q8(const uint8_t *w, size_t wlen,
     (void)q8len; (void)qdlen; (void)bslen; (void)downlen;
     q4_expert_down_batch(Q4_OP_IQ2XS, w, wlen, offs, offs_len, q8, qd, bs, rows, cols, down);
 }
+
+#include "q4_extra_impl.inc"
 
 void q4_expert_cache_report(void) {
     q4_cache_init();
@@ -20341,9 +20344,12 @@ static int q4_moe_experts_batched(uint64_t il, int gate_op, int down_op,
     return 1;
 }
 
+#include "q4_moe_generic.inc"
+
 void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen,
                           uint64_t w_ginp, uint64_t w_sginp,
                           uint64_t w_gate, uint64_t w_up, uint64_t w_down,
+                          uint32_t gate_ty, uint32_t up_ty, uint32_t down_ty,
                           const float *x, size_t xlen, const float *shx, size_t shxlen,
                           float *out, size_t outlen) {
     (void)wlen; (void)xlen; (void)shxlen; (void)outlen;
@@ -20422,8 +20428,18 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
                     (unsigned long long)distinct, distinct ? (double)total / (double)distinct : 0.0);
         }
     }
-    int gate_op = (il < 24u) ? Q4_OP_IQ1S : ((il < 32u) ? Q4_OP_IQ1M : Q4_OP_IQ2XXS);
-    int down_op = (il < 32u) ? Q4_OP_IQ2XXS : Q4_OP_IQ2XS;
+    int gate_op = -1;
+    if (gate_ty == up_ty) {
+        if (gate_ty == Q4_T_IQ1_S) gate_op = Q4_OP_IQ1S;
+        else if (gate_ty == Q4_T_IQ1_M) gate_op = Q4_OP_IQ1M;
+        else if (gate_ty == Q4_T_IQ2_XXS) gate_op = Q4_OP_IQ2XXS;
+        else if (gate_ty == Q4_T_IQ2_XS) gate_op = Q4_OP_IQ2XS;
+    }
+    int down_op = -1;
+    if (down_ty == Q4_T_IQ2_XXS) down_op = Q4_OP_IQ2XXS;
+    else if (down_ty == Q4_T_IQ1_M) down_op = Q4_OP_IQ1M;
+    else if (down_ty == Q4_T_IQ2_XS) down_op = Q4_OP_IQ2XS;
+    int generic_ty = (gate_op < 0 || down_op < 0);
     int16_t *bsumall = NULL;
     if (gate_op == Q4_OP_IQ1S) {
         bsumall = (int16_t *)malloc(B * 64u * sizeof(int16_t));
@@ -20443,19 +20459,19 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
         for (uint64_t t = 0; t < B; ++t)
             q4_iq1m_sum8_fill(q8all + t * 2048u, 2048u, gsumall + t * 768u);
     }
-    uint64_t gate_stride = (il < 24u) ? 204800u : ((il < 32u) ? 229376u : 270336u);
-    uint64_t gate_rb = (il < 24u) ? 400u : ((il < 32u) ? 448u : 528u);
-    uint64_t down_stride = (il < 32u) ? 270336u : 303104u;
-    uint64_t down_rb = (il < 32u) ? 132u : 148u;
+    uint64_t gate_rb = q4_gen_row_bytes(gate_ty, 2048u);
+    uint64_t gate_stride = 512u * gate_rb;
+    uint64_t down_rb = q4_gen_row_bytes(down_ty, 512u);
+    uint64_t down_stride = 2048u * down_rb;
     uint64_t gpu_thr = 2048u;
     {
         const char *ev = getenv("Q4_MOE_GPU_MIN");
         if (ev && *ev) gpu_thr = strtoull(ev, NULL, 10);
     }
     int gpu_done = 0;
-    if (gpu_thr > 0u) {
-        int gs = il < 24u ? 0 : (il < 32u ? 1 : 2);
-        int ds = il < 32u ? 0 : 1;
+    if (!generic_ty && gpu_thr > 0u) {
+        int gs = gate_op == Q4_OP_IQ1S ? 0 : (gate_op == Q4_OP_IQ1M ? 1 : 2);
+        int ds = down_op == Q4_OP_IQ2XXS ? 0 : 1;
         gpu_done = q4_gpu_moe_groups(w, wlen, w_gate, w_up, w_down, gate_stride, down_stride,
                                      gs, ds, q8all, qdall, bsall, etok, ew, eoff, B, gpu_thr, out);
     }
@@ -20468,6 +20484,12 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
         if (gpu_done && cnt >= gpu_thr) continue;
         elist[ng++] = e;
         layer_bytes += 2u * gate_stride + down_stride;
+    }
+    if (generic_ty) {
+        q4_prefill_moe_generic(B, w, w_gate, w_up, w_down, gate_ty, up_ty, down_ty,
+                               gate_stride, down_stride, gate_rb, down_rb,
+                               elist, ng, eoff, etok, ew, q8all, qdall, bsall, out);
+        ng = 0;
     }
     // Diagnostic dump of all-layer routing and inputs (opt-in, no effect when unset).
     {
@@ -20504,10 +20526,14 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
         }
     }
     uint64_t t_layer_log0 = q4_now_ns();
-    int npu_block_done = (q4_accel_moe_stream(il, x, B, ids_all, wn_all, out) == 0);
-    int moe_npu_on = npu_block_done ? 0 : q4_accel_moe_enabled_for_layer(il, B);
+    int npu_block_done = 0;
+    int moe_npu_on = 0;
     float *moe_npu = NULL;
     int moe_K = 0;
+    if (!generic_ty) {
+    npu_block_done = (q4_accel_moe_stream(il, x, B, ids_all, wn_all, out) == 0);
+    moe_npu_on = npu_block_done ? 0 : q4_accel_moe_enabled_for_layer(il, B);
+    }
     if (moe_npu_on) {
         moe_K = q4_accel_moe_hot_count();
         size_t need = (size_t)B * (size_t)(moe_K > 0 ? moe_K : 1) * 1024u;

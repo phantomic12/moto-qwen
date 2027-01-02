@@ -2228,6 +2228,53 @@ static const float q4_ple_iq4nl[16] = {
     1.0f, 13.0f, 25.0f, 38.0f, 53.0f, 69.0f, 89.0f, 113.0f
 };
 
+static uint32_t g_q4_ple_ty = 20u;
+static uint64_t g_q4_ple_rb = 72ULL;
+static uint32_t g_q4_ple_conv_ty = 1u;
+
+void q4_ple_set_type(uint32_t ty) {
+    g_q4_ple_ty = ty;
+    if (ty == 8u) g_q4_ple_rb = 136ULL;
+    else if (ty == 20u) g_q4_ple_rb = 72ULL;
+    else g_q4_ple_rb = 72ULL;
+}
+
+void q4_ple_set_conv_type(uint32_t ty) {
+    g_q4_ple_conv_ty = ty;
+}
+
+static inline float q4_ple_bf16_to_f32(uint16_t h) {
+    uint32_t u = (uint32_t)h << 16;
+    float f;
+    memcpy(&f, &u, 4);
+    return f;
+}
+
+void q4_ple_dequant_row(const uint8_t *w, size_t wlen, uint64_t ple_base, uint64_t row, float *out, size_t outlen) {
+    (void)wlen; (void)outlen;
+    const uint8_t *blk = w + ple_base + row * g_q4_ple_rb;
+    if (g_q4_ple_ty == 8u) {
+        for (int bi = 0; bi < 4; ++bi) {
+            const uint8_t *b = blk + bi * 34;
+            float d = fp16_to_f32((uint16_t)(b[0] | ((uint16_t)b[1] << 8)));
+            const int8_t *qs = (const int8_t *)(b + 2);
+            for (int j = 0; j < 32; ++j) out[bi * 32 + j] = d * (float)qs[j];
+        }
+    } else {
+        for (int bi = 0; bi < 4; ++bi) {
+            const uint8_t *b = blk + bi * 18;
+            uint16_t dh = (uint16_t)(b[0] | ((uint16_t)b[1] << 8));
+            float d = fp16_to_f32(dh);
+            const uint8_t *qs = b + 2;
+            for (int j = 0; j < 16; ++j) {
+                uint8_t q = qs[j];
+                out[bi * 32 + j] = d * q4_ple_iq4nl[q & 15u];
+                out[bi * 32 + j + 16] = d * q4_ple_iq4nl[q >> 4];
+            }
+        }
+    }
+}
+
 typedef struct {
     uint64_t B, start, ple_base;
     const uint64_t *ids;
@@ -2248,22 +2295,34 @@ static void q4_prefill_ple_emb_row(void *vc, uint64_t t) {
     for (uint64_t h = 0; h < 16ULL; ++h) {
         uint64_t mixed = h < 8ULL ? mixed2 : mixed3;
         uint64_t row = (mixed % q4_ple_vocab(h)) + q4_ple_offset(h);
-        blks[h] = c->w + c->ple_base + row * 72ULL;
+        blks[h] = c->w + c->ple_base + row * g_q4_ple_rb;
         const uintptr_t pg = (uintptr_t)blks[h] & ~(uintptr_t)4095u;
         madvise((void *)pg, 4096u, MADV_WILLNEED);
     }
     for (uint64_t h = 0; h < 16ULL; ++h) {
-        const uint8_t *blk = blks[h];
+        uint64_t mixed = h < 8ULL ? mixed2 : mixed3;
+        uint64_t row = (mixed % q4_ple_vocab(h)) + q4_ple_offset(h);
         float *o = dst + h * 128ULL;
-        for (int bi = 0; bi < 4; ++bi) {
-            const uint8_t *b = blk + bi * 18;
-            uint16_t dh = (uint16_t)(b[0] | ((uint16_t)b[1] << 8));
-            float d = fp16_to_f32(dh);
-            const uint8_t *qs = b + 2;
-            for (int j = 0; j < 16; ++j) {
-                uint8_t q = qs[j];
-                o[bi * 32 + j] = d * q4_ple_iq4nl[q & 15u];
-                o[bi * 32 + j + 16] = d * q4_ple_iq4nl[q >> 4];
+        if (g_q4_ple_ty == 8u) {
+            const uint8_t *blk = blks[h];
+            for (int bi = 0; bi < 4; ++bi) {
+                const uint8_t *b = blk + bi * 34;
+                float d = fp16_to_f32((uint16_t)(b[0] | ((uint16_t)b[1] << 8)));
+                const int8_t *qs = (const int8_t *)(b + 2);
+                for (int j = 0; j < 32; ++j) o[bi * 32 + j] = d * (float)qs[j];
+            }
+        } else {
+            const uint8_t *blk = blks[h];
+            for (int bi = 0; bi < 4; ++bi) {
+                const uint8_t *b = blk + bi * 18;
+                uint16_t dh = (uint16_t)(b[0] | ((uint16_t)b[1] << 8));
+                float d = fp16_to_f32(dh);
+                const uint8_t *qs = b + 18 - 18 + 2;
+                for (int j = 0; j < 16; ++j) {
+                    uint8_t q = qs[j];
+                    o[bi * 32 + j] = d * q4_ple_iq4nl[q & 15u];
+                    o[bi * 32 + j + 16] = d * q4_ple_iq4nl[q >> 4];
+                }
             }
         }
     }
@@ -2491,10 +2550,15 @@ static void q4_prefill_ple_post_row2(void *vc, uint64_t lt) {
     const uint8_t *w = c->w;
     for (int ch = 0; ch < 8192; ++ch) {
         uint64_t wc = c->w_pc + 8ULL * (uint64_t)ch;
-        float w0 = fp16_to_f32((uint16_t)(w[wc] | ((uint16_t)w[wc + 1] << 8)));
-        float w1 = fp16_to_f32((uint16_t)(w[wc + 2] | ((uint16_t)w[wc + 3] << 8)));
-        float w2 = fp16_to_f32((uint16_t)(w[wc + 4] | ((uint16_t)w[wc + 5] << 8)));
-        float w3 = fp16_to_f32((uint16_t)(w[wc + 6] | ((uint16_t)w[wc + 7] << 8)));
+        int bf = (g_q4_ple_conv_ty == 30u);
+        float w0 = bf ? q4_ple_bf16_to_f32((uint16_t)(w[wc] | ((uint16_t)w[wc + 1] << 8)))
+                      : fp16_to_f32((uint16_t)(w[wc] | ((uint16_t)w[wc + 1] << 8)));
+        float w1 = bf ? q4_ple_bf16_to_f32((uint16_t)(w[wc + 2] | ((uint16_t)w[wc + 3] << 8)))
+                      : fp16_to_f32((uint16_t)(w[wc + 2] | ((uint16_t)w[wc + 3] << 8)));
+        float w2 = bf ? q4_ple_bf16_to_f32((uint16_t)(w[wc + 4] | ((uint16_t)w[wc + 5] << 8)))
+                      : fp16_to_f32((uint16_t)(w[wc + 4] | ((uint16_t)w[wc + 5] << 8)));
+        float w3 = bf ? q4_ple_bf16_to_f32((uint16_t)(w[wc + 6] | ((uint16_t)w[wc + 7] << 8)))
+                      : fp16_to_f32((uint16_t)(w[wc + 6] | ((uint16_t)w[wc + 7] << 8)));
         float v = w0 * r0[ch] + w1 * r1[ch] + w2 * r2[ch] + w3 * nc[ch];
         float conv = q4_blood_silu(v);
         hcp[ch] = hcp[ch] + conv;

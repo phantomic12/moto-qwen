@@ -23,12 +23,48 @@ size, so the 1500 MiB pager cache is tight alongside production.
 Neither candidate runs in Blood yet:
 
 - B fails at load: `qwen4_stack: PLE table not found`.
-- A loads (`qwen4_stack SERVE ready maxseq=16384`) and then crashes with
-  `SIGSEGV` during prefill of a 24-token short prompt (`502` to the client).
+- A is now fixed and runs in Blood: see the Blood A section below.
 
 **The working production default remains the current IQ1_S model on Blood
 until Blood supports A's quant types/PLE path.** No production process or KV
 cache was changed.
+
+## Candidate A in Blood (fixed)
+
+Date: 2027-01-02. The prefill SIGSEGV was in `gpu_quant_q8k` on
+`blk.0.attn_qkv_gate.weight` (IQ4_XS, type 23, `bs=NULL`), fixed by adding
+generic quant support for A's types. Coherence also required fixing the
+`blk.1.ple_conv1d.weight` path: A stores this tensor as BF16, but Blood read it
+as FP16 in both decode and prefill.
+
+A now loads and answers short and long prompts in Blood on the spare port with
+the default fast paths. Measurements on the phone (16k context, 4 threads,
+production Blood remained running):
+
+| Metric | A in Blood | IQ1_S in Blood | A on llama.cpp pager |
+|---|---:|---:|---:|
+| Accuracy gate `count=31` sum_nll | **139.2211** | 148.5033 | n/a |
+| Short prefill tok/s | 1.309 | 5.93 | 7.83 |
+| Long prefill tok/s | 1.236 | 5.93 | 10.71 |
+| Long TTFT | 377.0 s | ~65 s | 45.5 s |
+| Peak RSS | 4,432 MiB | n/a | 4,642 MiB |
+| Peak battery temperature | 35.0 °C | n/a | 36.0 °C |
+
+- Gate numbers: A `sum_nll=139.2211026418676` (`ppl=89.2109`, count=31) vs
+  production arm64 IQ1_S `sum_nll=148.5033031716549` (difference -9.2822,
+  -6.25%, consistent with the different model quant). The production greedy
+  trace hash `815fa45f...` is model-specific to IQ1_S and does not apply to A.
+- Short fixed prompt: 55 tokens, reply `4`, TTFT 42.08 s. Long fixed prompt:
+  466 tokens, prefill 377.0 s, TTFT 377.0 s. A separate 219-token passage long
+  prompt replied coherently.
+- **A in Blood is about 4.5x slower in prefill than IQ1_S today** (1.3 vs
+  5.9 tok/s). The new quant types run through the generic scalar dequant/matvec
+  path instead of vectorized kernels. Closing that gap is the next job. A on
+  the llama.cpp pager is much faster (10.7 tok/s prefill, 3.5 tok/s decode) and
+  scored better on NLL.
+- Logs: `bench/q4pick/blood_a_sym_crash.log`, `bench/q4pick/gate_a_count31.log`,
+  `bench/q4pick/blood_a_fixed_measure.json`.
+- No production change: production stays on IQ1_S until A beats it in Blood.
 
 ## Multi-threaded phone transfer
 

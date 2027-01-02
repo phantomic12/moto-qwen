@@ -1,0 +1,26 @@
+2027/01/02 00:56:51 blood child started pid=6380
+2027/01/02 00:56:51 qwen4-chat listening on 127.0.0.1:18081
+chat_template: loaded 11670 bytes from model
+qwen4_stack SERVE ready maxseq=16384
+kv_cache: miss dir=/data/local/tmp/q4pick/kv_sym prompt_tokens=15 inproc=0
+serve_prefix: cached=0 lcp=0 reuse=false start=0 np=15
+q4_phase: phase=prefill threads=4 mask=0xff
+blood crash: SIGSEGV (signal 11) addr=0x0
+backtrace:
+  #0 gpu_quant_q8k (0x60cb47fdd4)
+  #1 gpu_cpu_fallback (0x60cb47e8ec)
+  #2 q4_gpu_gemm_f32 (0x60cb47d800)
+  #3 q4_gpu_gemm_qkv_f32 (0x60cb480aac)
+  #4 bl_bl.qwen4stack.prefill_attn_recr_00c765e5165e7239e50756fc3067d (0x60cb3ff544)
+  #5 bl_bl.qwen4stack.prefill_chunk_338562264c106b8d8b500bf2e2ed8c789 (0x60cb3f256c)
+  #6 bl_bl.qwen4stack.prefill_prompt_from_67067eb2b581d0e9b71e5bcbc7a (0x60cb3cff18)
+  #7 bl_bl.qwen4stack.serve_loop_434707e1b03a3d717160d29bc73d1884fbc0 (0x60cb40301c)
+  #8 bl_bl.qwen4stack.main (0x60cb3dcee0)
+  #9 main (0x60cb42b754)
+  #10 0x7ce155da34
+  #11 0x7252e0cb3c2768
+  #12 0x5795fffffffffc
+2027/01/02 00:57:15 POST /chat max_tokens=24 prompt_bytes=82 -> 502: read response header: EOF
+2027/01/02 00:57:15 blood child exited: signal: segmentation fault
+6371 ./qwen4-chat-server -listen 127.0.0.1:18081 -blood /data/local/tmp/q4pick/bin/qwen4_stack_a_sym -shard1 /data/local/tmp/q4pick/models/phantomic-IQ2_S.gguf -shard2 /data/local/tmp/q4pick/models/ngram-Q8_0.gguf
+7835 /system/bin/sh -c cat /data/local/tmp/q4pick/logs/crash_a_sym.log; pgrep -af qwen4_stack_a_sym || true
