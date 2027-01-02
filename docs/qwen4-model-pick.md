@@ -118,8 +118,9 @@ paths, and **A is the Blood default on production port 8090** (switched
 
 ### Production switch
 
-- A is now the Blood default on `0.0.0.0:8090` (server pid 13002, child
-  `qwen4_stack_a16k` pid 13009). It uses 16k context, q8_0 KV in
+- A is now the Blood default on `0.0.0.0:8090` (pid file
+  `/data/local/tmp/qwen4chat/qwen4-chat.pid`; server pid 22370, child
+  `qwen4_stack_a16k` pid 22377 after restart). It uses 16k context, q8_0 KV in
   `/data/local/tmp/qwen4chat/kv_a`, and A's PLE table
   `/data/local/tmp/q4pick/models/ngram-Q8_0.gguf`.
 - Start/switch script: `sh /data/local/tmp/qwen4chat/start_a.sh`.
