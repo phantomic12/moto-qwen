@@ -41,30 +41,45 @@ A now loads and answers short and long prompts in Blood on the spare port with
 the default fast paths. Measurements on the phone (16k context, 4 threads,
 production Blood remained running):
 
-| Metric | A in Blood | IQ1_S in Blood | A on llama.cpp pager |
-|---|---:|---:|---:|
-| Accuracy gate `count=31` sum_nll | **139.2211** | 148.5033 | n/a |
-| Short prefill tok/s | 1.309 | 5.93 | 7.83 |
-| Long prefill tok/s | 1.236 | 5.93 | 10.71 |
-| Long TTFT | 377.0 s | ~65 s | 45.5 s |
-| Peak RSS | 4,432 MiB | n/a | 4,642 MiB |
-| Peak battery temperature | 35.0 °C | n/a | 36.0 °C |
+| Metric | A in Blood (after NEON kernels) | A in Blood (first working) | IQ1_S in Blood | A on llama.cpp pager |
+|---|---:|---:|---:|---:|
+| Accuracy gate `count=31` sum_nll | **139.0742** | 139.2211 | 148.5033 | n/a |
+| Short prefill tok/s | 5.19 | 1.309 | 5.93 | 7.83 |
+| Long prefill tok/s | 7.35 | 1.236 | 5.93 | 10.71 |
+| Long TTFT | 63.4 s | 377.0 s | ~65 s | 45.5 s |
+| Decode tok/s (long 13-token reply) | 2.14 | n/a | ~1.04 | 3.52 |
+| Peak RSS | 4,523 MiB | 4,432 MiB | n/a | 4,642 MiB |
+| Peak battery temperature | 33.0 °C | 35.0 °C | n/a | 36.0 °C |
 
-- Gate numbers: A `sum_nll=139.2211026418676` (`ppl=89.2109`, count=31) vs
+- Gate numbers: A `sum_nll=139.07417880623584` (`ppl=88.7891`, count=31) vs
+  first working A `sum_nll=139.2211026418676` (drift -0.1469, -0.11%) and
   production arm64 IQ1_S `sum_nll=148.5033031716549` (difference -9.2822,
   -6.25%, consistent with the different model quant). The production greedy
   trace hash `815fa45f...` is model-specific to IQ1_S and does not apply to A.
-- Short fixed prompt: 55 tokens, reply `4`, TTFT 42.08 s. Long fixed prompt:
-  466 tokens, prefill 377.0 s, TTFT 377.0 s. A separate 219-token passage long
+- Short fixed prompt: 55 tokens, reply `4`, TTFT 10.6 s. Long fixed prompt:
+  466 tokens, prefill 63.4 s, TTFT 63.4 s. A separate 219-token passage long
   prompt replied coherently.
-- **A in Blood is about 4.5x slower in prefill than IQ1_S today** (1.3 vs
-  5.9 tok/s). The new quant types run through the generic scalar dequant/matvec
-  path instead of vectorized kernels. Closing that gap is the next job. A on
-  the llama.cpp pager is much faster (10.7 tok/s prefill, 3.5 tok/s decode) and
-  scored better on NLL.
+- Prefill speedup: added fused ARM NEON q8_K dot kernels for IQ3_S, IQ2_S and
+  IQ4_XS in `blood/src/q4_extra_impl.inc` (dispatched by type in
+  `q4_dot_generic_q8_row`; scalar path remains fallback). On the 256-token PPL
+  profile, total prefill time dropped from 144.0 s to 40.5 s:
+  - IQ3_S 57.31 s -> 6.08 s (9.4x, 1.12 -> 10.60 gmac/s)
+  - IQ2_S 28.59 s -> 2.60 s (11.0x, 1.13 -> 12.40 gmac/s)
+  - IQ4_XS 21.41 s -> 0.82 s (26.1x, 1.60 -> 41.84 gmac/s)
+  - Remaining hot scalar types: Q6_K 2.67 s, IQ3_XXS 2.75 s, IQ2_XXS 2.02 s,
+    IQ2_XS 2.47 s; lm_head 5.53 s and norm/elementwise 5.11 s.
+- Accuracy effect of the integer NEON accumulation: `count=31` sum_nll
+  -0.11%; 256-token PPL sum_nll 686.0259 -> 682.4508 (-0.52%, PPL
+  14.56 -> 14.38).
+- A in Blood now beats IQ1_S on long prefill (7.35 vs 5.93 tok/s) and is close
+  on short prefill (5.19 vs 5.93 tok/s); decode is ~2.1-2.6 tok/s vs IQ1_S
+  ~1.04 tok/s. Production still stays on IQ1_S pending a decision to switch.
 - Logs: `bench/q4pick/blood_a_sym_crash.log`, `bench/q4pick/gate_a_count31.log`,
-  `bench/q4pick/blood_a_fixed_measure.json`.
-- No production change: production stays on IQ1_S until A beats it in Blood.
+  `bench/q4pick/blood_a_fixed_measure.json`,
+  `bench/q4pick/profile_a_base_256.log`,
+  `bench/q4pick/profile_a_type_256.log`,
+  `bench/q4pick/profile_a_simd1_256.log`,
+  `bench/q4pick/gate_a_simd1_count31.log`.
 
 ## Multi-threaded phone transfer
 

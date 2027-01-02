@@ -19936,6 +19936,23 @@ void q4_moe_pref_stats_print(void) {
             (((double)g_moe_gt_tok[0]+g_moe_gt_tok[1]+g_moe_gt_tok[2]) * 2.0 * 512.0 * 2048.0 +
              ((double)g_moe_dt_tok[2]+g_moe_dt_tok[3]) * 2048.0 * 512.0) /
             ((double)g_moe_gt_ns[0]+g_moe_gt_ns[1]+g_moe_gt_ns[2]+g_moe_dt_ns[2]+g_moe_dt_ns[3]) : 0.0);
+    {
+        static const char *tn[32] = {
+            "F32","F16","Q4_0","Q4_1","?","?","Q5_0","Q5_1","Q8_0","Q8_1",
+            "Q2_K","Q3_K","Q4_K","Q5_K","Q6_K","?","IQ2_XXS","IQ2_XS",
+            "IQ3_XXS","IQ1_S","IQ4_NL","IQ3_S","IQ2_S","IQ4_XS","?","?",
+            "?","?","?","IQ1_M","BF16","?"
+        };
+        for (uint32_t ty = 0; ty < 32u; ++ty) {
+            if (g_xtype_calls[ty] == 0u) continue;
+            double ms = (double)g_xtype_ns[ty] / 1e6;
+            double gmac_s = g_xtype_ns[ty] ? g_xtype_macs[ty] / (double)g_xtype_ns[ty] : 0.0;
+            fprintf(stderr, "prefill_xtype: type=%s calls=%llu ms=%.1f gmac=%.1f gmac_s=%.2f bytes=%llu\n",
+                    tn[ty], (unsigned long long)g_xtype_calls[ty], ms,
+                    g_xtype_macs[ty] / 1e9, gmac_s,
+                    (unsigned long long)g_xtype_bytes[ty]);
+        }
+    }
     fflush(stderr);
     q4_moe_pref_stats_reset();
 }

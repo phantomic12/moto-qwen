@@ -81,7 +81,17 @@ static void q4_prefill_moe_generic(uint64_t B, const uint8_t *w,
         gc.rb = gate_rb; gc.cols = 2048u; gc.eoff = start; gc.cnt = cnt;
         gc.gate_ty = gate_ty; gc.up_ty = up_ty;
         gc.q8all = q8all; gc.qdall = qdall; gc.bsall = bsall; gc.etok = etok; gc.gh = gh; gc.uh = uh;
+        uint64_t tgu0 = q4_now_ns();
         q4_parallel_rows(q4_gen_moe_gu_row, &gc, cnt * 512u);
+        uint64_t tgu1 = q4_now_ns();
+        double gu_macs = (double)cnt * 2.0 * 512.0 * 2048.0;
+        uint64_t gu_bytes = cnt * 512u * (gate_rb + q4_gen_row_bytes(up_ty, 2048u));
+        if (gate_ty == up_ty) {
+            q4_xtype_prof_add(gate_ty, tgu1 - tgu0, gu_bytes, gu_macs);
+        } else {
+            q4_xtype_prof_add(gate_ty, (tgu1 - tgu0) / 2u, gu_bytes / 2u, gu_macs / 2.0);
+            q4_xtype_prof_add(up_ty, (tgu1 - tgu0) / 2u, gu_bytes / 2u, gu_macs / 2.0);
+        }
         int16_t hbs[32];
         for (uint64_t t = 0; t < cnt; ++t) {
             float hid[512];
@@ -97,7 +107,11 @@ static void q4_prefill_moe_generic(uint64_t B, const uint8_t *w,
         dc.w = w; dc.down_base = w_down + e * down_stride; dc.rb = down_rb;
         dc.cnt = cnt; dc.eoff = start; dc.down_ty = down_ty;
         dc.hq8 = hq8; dc.hqd = hqd; dc.downv = downv;
+        uint64_t tdn0 = q4_now_ns();
         q4_parallel_rows(q4_gen_moe_down_row, &dc, cnt * 2048u);
+        uint64_t tdn1 = q4_now_ns();
+        q4_xtype_prof_add(down_ty, tdn1 - tdn0, cnt * 2048u * down_rb,
+                          (double)cnt * 2048.0 * 512.0);
         for (uint64_t t = 0; t < cnt; ++t) {
             const uint64_t tok = etok[start + t];
             const float wl = ew[start + t];
