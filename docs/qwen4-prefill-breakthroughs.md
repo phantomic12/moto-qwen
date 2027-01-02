@@ -562,3 +562,115 @@ Per candidate:
 5. **Priority for agentic use:** long fresh prompts/tool outputs (C1, C2)
    vs short suffix turns at 16k/32k (C3, C5). This decides whether C1 or
    C3+C5 is the first phone slot.
+
+---
+
+## 7. C1 measured build and gate result (2027-01-02)
+
+### 7.1 Build
+
+- Source: `C:/Users/Yoav/q4pick_tmp/phantomic-IQ2_S.gguf`
+  (13,386,407,296 B, sha256
+  `f75e5b28d07572b0aa3fa5634fa089add7a5c3b2d6e63e65c260b6f90548c677`) plus
+  the unchanged PLE table `C:/Users/Yoav/q4pick_tmp/ngram-Q8_0.gguf`
+  (21,760,490,208 B).
+- Disk check: C: had 36.1 GB free (<40 GB), so the build ran on D:
+  (3.2 TB free). Fedora was not used (25 GB free on `/home`, 5.3 GB on
+  `/tmp`).
+- Quantizer: llama.cpp fork commit `30b3543c9` copied to
+  `D:/q4c1/llama.cpp`, built as `llama-quantize.exe`. Only that local copy
+  got Windows no-op stubs in `ggml/src/ggml-cpu/expert-pager.c`.
+- Command: `llama-quantize.exe --allow-requantize --pure --tensor-type-file
+  D:/q4c1/c1_types.txt --max-buffer-size 1024 <source> <out> IQ4_XS 16`.
+- Output: `D:/q4c1/phantomic12-Qwen4-35B-A3B-GSQ-RCO-IQ2_S-exps-IQ4_XS.gguf`,
+  **20,420,255,104 B (20.42 GB / 19.02 GiB)**, sha256
+  `52e719515d69663eac0825d97f10b058683fb6a44bc4ddb8634ebb8af5b0effb`,
+  quantize time 241.6 s.
+- Tensor result: 911 tensors. All **120 routed expert tensors**
+  `blk.0..39.ffn_{gate,up,down}_exps.weight` are now IQ4_XS. The other 791
+  tensors (PLE, MTP `blk.40` including its 3 Q4_K experts, dense, and the
+  36 existing IQ4_XS tensors) keep their source type and size; sampled
+  non-target bytes are identical. Metadata is equal except
+  `general.file_type 15 -> 30`. Expert bytes grow from ~10.08 GB to
+  ~17.11 GB (file +7.03 GB, +52.5%).
+- **Why IQ4_XS, not Q4_K:** `q4_moe_generic.inc` has the native NEON
+  `q4_dot_iq4xs_q8_row` path (45.70 GMAC/s measured on A dense), already
+  dispatched by the generic MoE path. Q4_K is not handled in that generic
+  fast path and would fall to the scalar `q4_dequant_block_256` route.
+  IQ4_XS is also smaller (4.25 vs 4.5 bpw). The old plan said "23 IQ3_S
+  layers"; the real mixed source needed all 120 experts converted.
+- Tooling added in `bench/`: `gguf_info_q4.py` and
+  `make_c1_tensor_types.py` (the latter generated the 911-rule
+  `D:/q4c1/c1_types.txt`).
+
+### 7.2 Quality gates (PC host)
+
+Command pattern: `qwen4_stack_win_c1.exe SHARD1 SHARD2 PPL
+bench/step29_ppl_text_4k.txt OUT 31|256` with `Q4_THREADS=4 Q4_ACCEL=off
+Q4_PREFILL_BATCH=1024 Q4_PROFILE=0 Q4_PPL=1 Q4_KV=q8_0`.
+
+| Gate | Model A (phone ref) | C1 (PC host) | C1 vs A |
+|---|---:|---:|---:|
+| B=31 `sum_nll` | 139.1996292225017 | 148.137482651494 | **+8.9379 (+6.42%)** |
+| B=31 `ppl` | 89.1491 | 118.9411 | +33.4% |
+| B=256 `sum_nll` | 679.731818901628 | 734.5532029125185 | **+54.8214 (+8.07%)** |
+| B=256 `ppl` | 14.2279 | 17.6255 | +23.9% |
+
+**PPL got worse at both gates.** The file is kept as requested.
+
+Host caveats, so the numbers are not overread:
+
+- The repo HEAD uses native `std.simd.u8x32.maddubs` calls (commit
+  `c4ed68a`), which Windows Blood 0.0.28 rejects. The gate binary used a
+  local-only build copy with the `bl.compat.maddubs32` shim; that change is
+  not committed.
+- The committed x86 engine has a pre-existing crash on A's low-bit expert
+  paths: AVX2 `q4_dot_iq2xs_q8_row` and `q4_dot_iq2xxs_q8_row` read
+  `bsum16[...]` in down calls where `bsum16` is NULL (the phone NEON path
+  does not use it). A host gate for A needed a local-only patch forcing the
+  generic MoE path and replacing those two AVX2 down branches with the
+  scalar branch. With that patch, A host gave B=31 `140.76153215258904`
+  and B=256 `728.1285866093205`; C1 vs A on that same host is **+7.3760
+  (+5.24%)** at B=31 and **+6.4246 (+0.88%)** at B=256. Because host A
+  itself differs from phone A (+1.1% at B=31, +7.1% at B=256), the PC gate
+  does not replace the phone gate.
+- Likely quality cause: the source experts are already lossy 2-bit/3-bit
+  weights, and requantizing them to IQ4_XS adds noise instead of recovering
+  BF16 values. A direct check of `blk.0.ffn_down_exps.weight`
+  (source IQ2_XS vs C1 IQ4_XS) gives cosine 0.9979 and relative L2 error
+  ~6.5%. A better C1 would start from the original BF16 weights or use an
+  imatrix; requantizing the IQ2_S file is not a quality win.
+
+### 7.3 Engine switch and NEON compile check
+
+- `blood/src/qwen4_stack.blood` now has one switch: set `Q4_MODEL_C1=1`
+  (or `c1`) and the engine replaces the suffix
+  `phantomic-IQ2_S.gguf` in SHARD1 with
+  `phantomic12-Qwen4-35B-A3B-GSQ-RCO-IQ2_S-exps-IQ4_XS.gguf` in the same
+  directory. SHARD2 (PLE table) is unchanged. Unset means model A. It
+  prints `qwen4_stack: Q4_MODEL_C1=1 shard1=<path>`.
+- Tested on PC: with `Q4_MODEL_C1=1` and the source-named SHARD1 argument,
+  the engine selected the C1 sibling and returned the same B=31 `sum_nll`
+  `148.137482651494` as the direct path. Logs:
+  `bench/q4pick/gate_c1_b31_pc.log`, `gate_c1_b256_pc.log`,
+  `gate_c1_b31_switch_pc.log`, `gate_a_b31_pc.log`, `gate_a_b256_pc.log`.
+- Arm64 NEON compile check on Fedora (patched `blood-stage1`, NDK r27c,
+  current sources): `ok: built bl.qwen4stack.main`, output
+  `/home/yoav/blood/proj/bin/qwen4_stack_c1_switch`, sha256
+  `d9c21cbeb21db3be245839514d4e557223f068ccaf2e5e03e97f07451f4a8204`.
+  NEON timing cannot run on the x86 PC; that needs the phone. The current
+  production phone binary predates this switch, so it needs an arm64
+  rebuild before `Q4_MODEL_C1=1 sh start_a.sh` can work.
+
+### 7.4 Expected phone gain now and next step
+
+Compute side unchanged if the NEON IQ4_XS path reaches its measured
+45.7 GMAC/s: ~222 GMAC MoE work is ~4.9 s vs 14.9 s today. Read side is
+larger: the file is 20.42 GB vs 13.39 GB (+52.5%), and all experts are now
+4.25 bpw. Expect net phone gain ~1.2-1.5x at 256 tokens and ~1.5-2.0x at
+1,600 tokens if reads overlap; this must be measured, not assumed. With
+both gates worse than A, **do not deploy C1 as is**. Next: either rebuild
+C1 from original BF16 weights (or with an imatrix) and re-gate, or keep
+this file only as the requantization data point. Phone transfer and
+spare-port B=31/B=256 + 256 profile wait for Yoav's go; no adb or `:8090`
+touch in this turn.

@@ -2757,6 +2757,30 @@ const SHORT_PROMPT: str = "<|im_start|>system\nReasoning effort is set to off.<|
 const LONG_PROMPT: str = "<|im_start|>system\nReasoning effort is set to off.<|im_end|>\n<|im_start|>user\nPlease explain, in clear and simple words, why the sky appears blue during the day and red or orange near sunset. Include the main idea of light scattering, mention shorter blue wavelengths, and note what happens to longer wavelengths when the sun is low. Keep the answer under one hundred words and finish with one short example.<|im_end|>\n<|im_start|>assistant\n<think></think>\n"
 
 
+fn c1_shard1_path(arg0: str) -> str needs { std.sys.Env } {
+    let on: bool = match std.sys.Env.var("Q4_MODEL_C1") {
+        .Some(v) => v == "1" || v == "c1",
+        .None => false,
+    }
+    if !on { return arg0.clone() }
+    let old: str = "phantomic-IQ2_S.gguf"
+    if arg0.len < old.len { return arg0.clone() }
+    let off: u64 = arg0.len - old.len
+    let ok: bool = true
+    for i in 0..old.len {
+        if arg0.byte(off + i) != old.byte(i) { ok = false }
+    }
+    if !ok { return arg0.clone() }
+    let newf: str = "phantomic12-Qwen4-35B-A3B-GSQ-RCO-IQ2_S-exps-IQ4_XS.gguf"
+    let buf: Vec<u8> = Vec.with_capacity<u8>(arg0.len + 64u64)
+    for i in 0..off { buf.push(arg0.byte(i)) }
+    for i in 0..newf.len { buf.push(newf.byte(i)) }
+    try {
+        std.text.from_utf8_slice(buf.view_of())? } catch {
+        std.Malformed { .. } => arg0.clone(),
+    }
+}
+
 fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     provide { Q4Simd } {
     let args: Vec<str> = std.os.args()
@@ -2768,8 +2792,12 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
     let prefix: str = args[3]
     let outdir: str = args[4]
     let decode_steps: u64 = std.num.parse_u64(args[5]) ?? 7u64
+    let shard1_path: str = c1_shard1_path(args[0])
+    if shard1_path != args[0] {
+        std.sys.Stdio.eprintln("qwen4_stack: Q4_MODEL_C1=1 shard1=$shard1_path")
+    }
     let map_opt: Option<std.ReadMap> = try {
-        .Some(std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(args[0]))?)
+        .Some(std.sys.Fs.mmap_ro_os(std.path.OsPath.from_str(shard1_path))?)
     } catch { std.sys.IoError { .. } => .None }
     let map: std.ReadMap = match move map_opt {
         .Some(v) => move v,
@@ -2817,8 +2845,8 @@ fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
         .None => { std.sys.Stdio.eprintln("qwen4_stack: token_embd.weight not found"); return 1u8 },
     }
     let row_bytes: u64 = bl.model.row_bytes(bl.model.tensor_type(m, ti), bl.model.tensor_cols(m, ti))
-    let pbytes: Vec<u8> = Vec.with_capacity<u8>(args[0].len)
-    for i in 0..args[0].len { pbytes.push(args[0].byte(i)) }
+    let pbytes: Vec<u8> = Vec.with_capacity<u8>(shard1_path.len)
+    for i in 0..shard1_path.len { pbytes.push(shard1_path.byte(i)) }
     Q4Simd.q4_expert_io_open(pbytes.view_of())
     let ram_env: str = match std.sys.Env.var("Q4_EXPERT_RAM_MB") { .Some(v) => v, .None => "" }
     let ram_mb: u64 = std.num.parse_u64(ram_env) ?? 0u64
