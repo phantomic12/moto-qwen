@@ -3676,3 +3676,42 @@ profiler, `Q4_EXPERT_PIN_CPUS`, `Q4_TARGET` annotation removals and native
 `/data/local/tmp/qwen4_stack_16k_cache_rollback_9894b24d`. Final phone state:
 clean KV restored (4 files), clocks `2016000,2803200,3187200`, charge limit
 4, only production `:8090` listening, `/healthz=ok`.
+
+### Qwen4 A optimization round 3: batched lm_head and MoE generic path (2027-01-02)
+
+- **Change 1, batched Q5_K PPL lm_head:** `q4_prefill_ppl_score_q5k` in
+  `blood/src/qwen4_gpu.c` scores the whole token chunk (up to 256 tokens) with
+  `q4_matvec_batch_q5k_q8_fast` over 8192-row bands and online double softmax.
+  Each 176-byte Q5_K block is decoded once per chunk; the single-token decode
+  path is unchanged. Other head types keep the chunk-8 GPU/CPU fallback.
+  At 30 °C, NPU flags on: 256-token PPL `sum_nll=679.731818901628` (baseline
+  `679.7318189016244`), gate `count=31 sum_nll=139.1996292225017` (baseline
+  `139.19962922250158`, drift +1e-13). 256-token profile total 37.266 s ->
+  31.963 s (6.87 -> 8.01 tok/s); `lm_head_sampling` 5.323 -> 3.337 s,
+  `ppl_head_matmul` 4.480 -> 2.527 s (29.0 -> 51.5 gmac/s). MoE in that run
+  was lower partly because the phone was 30 °C vs 33 °C for the old profile.
+- **Change 2, IQ3_S/IQ2_S and MoE generic path:** `q4_extra_impl.inc` adds
+  4-token `q4_dot_iq3s_q8_row_nt` and `q4_dot_iq2s_q8_row_nt` sharing each
+  block's grid/sign decode across up to four tokens. `q4_moe_generic.inc`
+  uses reusable per-call buffers, precomputed per-token q8/qd/bs pointers,
+  parallel SiLU+quant (`cnt >= 8`), NEON output accumulation, dynamic
+  `q4_parallel_rows_batch` scheduling, and `gu4`/`down4` dispatch for
+  IQ2_S/IQ3_S. Per-token arithmetic is identical to the old kernels, so gate
+  (`139.1996292225017`) and PPL (`679.731818901628`) are exact.
+- Final 256-token profile (30 °C, NPU flags on): total 29.017 s (8.82 tok/s);
+  `moe_router_quant_group` 20.146 s (at 33 °C) / 18.144 s (at 30 °C) ->
+  15.074 s; IQ3_S 6.971 -> 3.822 s, IQ2_S 2.831 -> 1.602 s; IQ2_XXS 2.241 ->
+  2.052 s. `prefill_moe_detail` route+quant 0.703 s, group 14.371 s; sum of
+  `prefill_xtype` 11.577 s leaves ~2.8 s grouping/barrier overhead. What is
+  left for the bigger rewrite: that ~2.8 s overhead and a single combined
+  batched MoE work list per layer (explicit IQ3_S/IQ2_S path) instead of
+  per-group fan-out. No production change: `:8090` still runs
+  `qwen4_stack_a16k` pids 22370/22377, `/healthz=ok`.
+- Fixed server tests on spare port `:18081` (NPU flags off, fresh KV): old
+  `a16k` short 55 tok 5.831 tok/s / long 466 tok 9.884 tok/s at 29-30 °C;
+  new `moe3` short 5.846 tok/s / long 11.125 tok/s at 30-31 °C. Long is
+  +12.6%; short is noise-level unchanged. Replies matched. Logs in
+  `bench/q4pick/`: `gate_a_head1_npu_count31.log`, `profile_a_head1_256.log`,
+  `gate_a_moe1_count31.log`, `gate_a_moe3_count31.log`,
+  `profile_a_moe1_256.log`, `profile_a_moe2_256.log`,
+  `profile_a_moe3_256.log`, `fixed_srv_a16k.log`, `fixed_srv_moe3.log`.

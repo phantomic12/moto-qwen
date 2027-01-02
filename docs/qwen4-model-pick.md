@@ -135,6 +135,46 @@ paths, and **A is the Blood default on production port 8090** (switched
   `bench/q4pick/gate_a_head1_npu_count31.log`,
   `bench/q4pick/profile_a_head1_256.log`.
 
+### Optimization round 3: IQ3_S/IQ2_S and MoE generic path (change 2)
+
+- `q4_extra_impl.inc`: added 4-token `q4_dot_iq3s_q8_row_nt` and
+  `q4_dot_iq2s_q8_row_nt`, decoding the grid/sign block once and reusing it
+  for up to four tokens. `q4_moe_generic.inc`: reusable per-call buffers,
+  precomputed per-token q8/qd/bs pointers, parallel SiLU+quant (`cnt >= 8`),
+  NEON output accumulation, dynamic `q4_parallel_rows_batch` scheduling, and
+  `gu4`/`down4` dispatch for IQ2_S/IQ3_S.
+- Gate `count=31` (NPU flags on, 30 °C): `sum_nll=139.1996292225017` (same
+  as baseline `139.19962922250158`, drift +1e-13, below 139.2). 256-token
+  PPL: `sum_nll=679.731818901628` (exact baseline `679.7318189016244`,
+  drift +3.6e-12). Gate and PPL are bit-identical because the per-token dot
+  arithmetic matches the old kernels.
+- 256-token profile at 30 °C, final `moe3`: total **29.017 s** (8.82 tok/s)
+  vs 37.266 s at 33 °C for the old final build and 31.963 s for change 1 at
+  30 °C. `moe_router_quant_group` 20.146 s (33 °C) / 18.144 s (30 °C) ->
+  **15.074 s**; inside `prefill_moe_detail`, route+quant 0.703 s and group
+  14.371 s. Per-type: IQ3_S 6.971 s -> **3.822 s** (10.60 -> 16.86 gmac/s),
+  IQ2_S 2.831 s -> **1.602 s** (20.11 gmac/s); IQ2_XXS 2.241 -> 2.052 s.
+  Sum of `prefill_xtype` is 11.577 s, so about 2.795 s of group time is still
+  barriers/scheduling/quant/accumulation overhead, and route+quant is 0.703 s.
+- Fixed server prompts on spare port `:18081` with fresh KV, NPU flags off
+  like production: old `qwen4_stack_a16k` at 29-30 °C: short 55 tok 5.831
+  tok/s, long 466 tok 9.884 tok/s, decode 2.652 tok/s. New `moe3` at 30-31 °C:
+  short 55 tok **5.846 tok/s** (no real change, within run noise), long 466
+  tok **11.125 tok/s** (+12.6%), decode 2.575 tok/s (noise). Short and long
+  replies matched (`4`; 18-token coherent long reply). Logs:
+  `bench/q4pick/gate_a_moe1_count31.log`,
+  `bench/q4pick/gate_a_moe3_count31.log`,
+  `bench/q4pick/profile_a_moe1_256.log`,
+  `bench/q4pick/profile_a_moe2_256.log`,
+  `bench/q4pick/profile_a_moe3_256.log`,
+  `bench/q4pick/fixed_srv_a16k.log`,
+  `bench/q4pick/fixed_srv_moe3.log`.
+- Left for the bigger rewrite: the remaining ~2.8 s grouping/barrier overhead,
+  per-group launch/fan-out costs, and the explicit batched MoE path for
+  IQ3_S/IQ2_S (single combined work batch per layer instead of per-group
+  fan-out). No production change this round: `:8090` still runs
+  `qwen4_stack_a16k` (pids 22370/22377) untouched.
+
 ### Production switch
 
 - A is now the Blood default on `0.0.0.0:8090` (pid file
@@ -167,7 +207,14 @@ paths, and **A is the Blood default on production port 8090** (switched
   `bench/q4pick/profile_a_simd3_256.log`,
   `bench/q4pick/gate_a_simd3_count31.log`,
   `bench/q4pick/gate_a_head1_npu_count31.log`,
-  `bench/q4pick/profile_a_head1_256.log`.
+  `bench/q4pick/profile_a_head1_256.log`,
+  `bench/q4pick/gate_a_moe1_count31.log`,
+  `bench/q4pick/gate_a_moe3_count31.log`,
+  `bench/q4pick/profile_a_moe1_256.log`,
+  `bench/q4pick/profile_a_moe2_256.log`,
+  `bench/q4pick/profile_a_moe3_256.log`,
+  `bench/q4pick/fixed_srv_a16k.log`,
+  `bench/q4pick/fixed_srv_moe3.log`.
 
 ## Multi-threaded phone transfer
 

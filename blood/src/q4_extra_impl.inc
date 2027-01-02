@@ -298,6 +298,87 @@ static Q4_TARGET Q4_DOT4_TARGET float q4_dot_iq2s_q8_row(const uint8_t *w, uint6
     return (float)(0.125 * sumf);
 }
 
+/* IQ2_S x q8_K for up to 4 tokens at once; grid and sign decode are shared. */
+static Q4_TARGET Q4_DOT4_TARGET void q4_dot_iq2s_q8_row_nt(const uint8_t *w, uint64_t row_off, uint64_t cols,
+                                          const int8_t * const *q8p, const float * const *qdp,
+                                          int nt, float *out) {
+    if (nt <= 0) return;
+    if (nt > 4) nt = 4;
+    static const uint8_t k_mask1[32] = {
+        0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00, 0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x01,
+        0x02,0x02,0x02,0x02,0x02,0x02,0x02,0x02, 0x03,0x03,0x03,0x03,0x03,0x03,0x03,0x03 };
+    static const uint8_t k_mask2[16] = {1,2,4,8,16,32,64,128,1,2,4,8,16,32,64,128};
+    const uint8x16_t mask2 = vld1q_u8(k_mask2);
+    const uint8x16_t mask1_lo = vld1q_u8(k_mask1);
+    const uint8x16_t mask1_hi = vld1q_u8(k_mask1 + 16);
+    const uint8x16_t m1 = vdupq_n_u8(1);
+    const int32x4_t vzero = vdupq_n_s32(0);
+    const uint64_t nb = cols / 256u;
+    double sumf[4] = {0.0, 0.0, 0.0, 0.0};
+    for (uint64_t bi = 0; bi < nb; ++bi) {
+        const uint8_t *blk = w + row_off + bi * 82u;
+        const float db = q4_f16_to_f32(q4_ld16(blk));
+        const uint8_t *qs = blk + 2u;
+        const uint8_t *qh = blk + 66u;
+        const uint16_t *signs = (const uint16_t *)(blk + 34u);
+        const uint8_t *scales = blk + 74u;
+        int32_t sumi1[4] = {0, 0, 0, 0};
+        int32_t sumi2[4] = {0, 0, 0, 0};
+        for (uint32_t ib32 = 0; ib32 < 8u; ib32 += 2u) {
+            const int8x16_t g0 = vcombine_s8(
+                vld1_s8((const int8_t *)(Q4_IQ2S_GRID + (qs[0] | ((qh[ib32] << 8) & 0x300u)))),
+                vld1_s8((const int8_t *)(Q4_IQ2S_GRID + (qs[1] | ((qh[ib32] << 6) & 0x300u)))));
+            const int8x16_t g1 = vcombine_s8(
+                vld1_s8((const int8_t *)(Q4_IQ2S_GRID + (qs[2] | ((qh[ib32] << 4) & 0x300u)))),
+                vld1_s8((const int8_t *)(Q4_IQ2S_GRID + (qs[3] | ((qh[ib32] << 2) & 0x300u)))));
+            const int8x16_t g2 = vcombine_s8(
+                vld1_s8((const int8_t *)(Q4_IQ2S_GRID + (qs[4] | ((qh[ib32+1] << 8) & 0x300u)))),
+                vld1_s8((const int8_t *)(Q4_IQ2S_GRID + (qs[5] | ((qh[ib32+1] << 6) & 0x300u)))));
+            const int8x16_t g3 = vcombine_s8(
+                vld1_s8((const int8_t *)(Q4_IQ2S_GRID + (qs[6] | ((qh[ib32+1] << 4) & 0x300u)))),
+                vld1_s8((const int8_t *)(Q4_IQ2S_GRID + (qs[7] | ((qh[ib32+1] << 2) & 0x300u)))));
+            qs += 8u;
+            uint8x16_t v0 = vreinterpretq_u8_u32(vdupq_n_u32((uint32_t)signs[0] | ((uint32_t)signs[1] << 16)));
+            uint8x16_t v1 = vandq_u8(vqtbl1q_u8(v0, mask1_hi), mask2);
+            v0 = vandq_u8(vqtbl1q_u8(v0, mask1_lo), mask2);
+            v0 = vceqq_u8(v0, mask2); v1 = vceqq_u8(v1, mask2);
+            const int8x16_t s0 = vmulq_s8(vreinterpretq_s8_u8(vorrq_u8(v0, m1)), g0);
+            const int8x16_t s1 = vmulq_s8(vreinterpretq_s8_u8(vorrq_u8(v1, m1)), g1);
+            v0 = vreinterpretq_u8_u32(vdupq_n_u32((uint32_t)signs[2] | ((uint32_t)signs[3] << 16)));
+            v1 = vandq_u8(vqtbl1q_u8(v0, mask1_hi), mask2);
+            v0 = vandq_u8(vqtbl1q_u8(v0, mask1_lo), mask2);
+            v0 = vceqq_u8(v0, mask2); v1 = vceqq_u8(v1, mask2);
+            const int8x16_t s2 = vmulq_s8(vreinterpretq_s8_u8(vorrq_u8(v0, m1)), g2);
+            const int8x16_t s3 = vmulq_s8(vreinterpretq_s8_u8(vorrq_u8(v1, m1)), g3);
+            signs += 4u;
+            const int32_t sc1 = 1 + 2 * (int32_t)(scales[ib32] & 0xfu);
+            const int32_t sc2 = 1 + 2 * (int32_t)(scales[ib32] >> 4);
+            const int32_t sc3 = 1 + 2 * (int32_t)(scales[ib32 + 1u] & 0xfu);
+            const int32_t sc4 = 1 + 2 * (int32_t)(scales[ib32 + 1u] >> 4);
+            for (int t = 0; t < nt; ++t) {
+                const int8_t *aq = q8p[t] + bi * 256u + 32u * ib32;
+                const int8x16_t a0 = vld1q_s8(aq);
+                const int8x16_t a1 = vld1q_s8(aq + 16u);
+                const int8x16_t a2 = vld1q_s8(aq + 32u);
+                const int8x16_t a3 = vld1q_s8(aq + 48u);
+                const int32x4_t p1 = vdotq_s32(vzero, s0, a0);
+                const int32x4_t p2 = vdotq_s32(vzero, s1, a1);
+                const int32x4_t p3 = vdotq_s32(vzero, s2, a2);
+                const int32x4_t p4 = vdotq_s32(vzero, s3, a3);
+                sumi1[t] += vaddvq_s32(p1) * sc1;
+                sumi2[t] += vaddvq_s32(p2) * sc2;
+                sumi1[t] += vaddvq_s32(p3) * sc3;
+                sumi2[t] += vaddvq_s32(p4) * sc4;
+            }
+        }
+        for (int t = 0; t < nt; ++t) {
+            const float d = db * qdp[t][bi];
+            sumf[t] += (double)d * (double)(sumi1[t] + sumi2[t]);
+        }
+    }
+    for (int t = 0; t < nt; ++t) out[t] = (float)(0.125 * sumf[t]);
+}
+
 /* Fused ARM NEON dot for IQ3_S x q8_K (same algorithm as llama.cpp ARM). */
 static Q4_TARGET Q4_DOT4_TARGET float q4_dot_iq3s_q8_row(const uint8_t *w, uint64_t row_off, uint64_t cols,
                                           const int8_t *q8, const float *qd) {
@@ -368,6 +449,90 @@ static Q4_TARGET Q4_DOT4_TARGET float q4_dot_iq3s_q8_row(const uint8_t *w, uint6
         sumf += (double)d * (double)(sumi1 + sumi2);
     }
     return (float)sumf;
+}
+
+/* IQ3_S x q8_K for up to 4 tokens at once.  Decodes the grid and sign
+ * vectors once per block and reuses them across tokens; per-token integer
+ * accumulation and double scale order match q4_dot_iq3s_q8_row exactly. */
+static Q4_TARGET Q4_DOT4_TARGET void q4_dot_iq3s_q8_row_nt(const uint8_t *w, uint64_t row_off, uint64_t cols,
+                                          const int8_t * const *q8p, const float * const *qdp,
+                                          int nt, float *out) {
+    if (nt <= 0) return;
+    if (nt > 4) nt = 4;
+    static const uint8_t k_mask1[32] = {
+        0x00,0x00,0x00,0x00,0x00,0x00,0x00,0x00, 0x01,0x01,0x01,0x01,0x01,0x01,0x01,0x01,
+        0x02,0x02,0x02,0x02,0x02,0x02,0x02,0x02, 0x03,0x03,0x03,0x03,0x03,0x03,0x03,0x03 };
+    static const uint8_t k_mask2[16] = {1,2,4,8,16,32,64,128,1,2,4,8,16,32,64,128};
+    static const int16_t k_shift[8] = {8,7,6,5,4,3,2,1};
+    const uint8x16_t mask1_lo = vld1q_u8(k_mask1);
+    const uint8x16_t mask1_hi = vld1q_u8(k_mask1 + 16);
+    const uint8x16_t mask2 = vld1q_u8(k_mask2);
+    const int16x8_t hshift = vld1q_s16(k_shift);
+    const uint16x8_t m256 = vdupq_n_u16(256);
+    const uint8x16_t m1 = vdupq_n_u8(1);
+    const uint64_t nb = cols / 256u;
+    double sumf[4] = {0.0, 0.0, 0.0, 0.0};
+    for (uint64_t bi = 0; bi < nb; ++bi) {
+        const uint8_t *blk = w + row_off + bi * 110u;
+        const float db = q4_f16_to_f32(q4_ld16(blk));
+        const uint8_t *qs = blk + 2u;
+        const uint8_t *qh = blk + 66u;
+        const uint16_t *signs = (const uint16_t *)(blk + 74u);
+        const uint8_t *scales = blk + 106u;
+        uint32_t scales32[2];
+        memcpy(scales32, scales, 4u);
+        scales32[1] = (((scales32[0] >> 4) & 0x0f0f0f0fu) << 1) | 0x01010101u;
+        scales32[0] = ((scales32[0] & 0x0f0f0f0fu) << 1) | 0x01010101u;
+        const uint8_t *scales8 = (const uint8_t *)scales32;
+        int32_t sumi1[4] = {0, 0, 0, 0};
+        int32_t sumi2[4] = {0, 0, 0, 0};
+        for (uint32_t ib32 = 0; ib32 < 8u; ib32 += 2u) {
+            const uint8x16_t idx_l = vld1q_u8(qs); qs += 16u;
+            const uint16x8_t ilo = vorrq_u16(vmovl_u8(vget_low_u8(idx_l)),
+                vandq_u16(vshlq_u16(vdupq_n_u16(qh[ib32]), hshift), m256));
+            const uint16x8_t ihi = vorrq_u16(vmovl_u8(vget_high_u8(idx_l)),
+                vandq_u16(vshlq_u16(vdupq_n_u16(qh[ib32 + 1u]), hshift), m256));
+            uint16_t i0[8], i1[8];
+            vst1q_u16(i0, ilo); vst1q_u16(i1, ihi);
+            const uint32x4_t aux0 = q4_gen_vld1q_u32x4(Q4_IQ3S_GRID[i0[0]], Q4_IQ3S_GRID[i0[1]], Q4_IQ3S_GRID[i0[2]], Q4_IQ3S_GRID[i0[3]]);
+            const uint32x4_t aux1 = q4_gen_vld1q_u32x4(Q4_IQ3S_GRID[i0[4]], Q4_IQ3S_GRID[i0[5]], Q4_IQ3S_GRID[i0[6]], Q4_IQ3S_GRID[i0[7]]);
+            const uint32x4_t aux2 = q4_gen_vld1q_u32x4(Q4_IQ3S_GRID[i1[0]], Q4_IQ3S_GRID[i1[1]], Q4_IQ3S_GRID[i1[2]], Q4_IQ3S_GRID[i1[3]]);
+            const uint32x4_t aux3 = q4_gen_vld1q_u32x4(Q4_IQ3S_GRID[i1[4]], Q4_IQ3S_GRID[i1[5]], Q4_IQ3S_GRID[i1[6]], Q4_IQ3S_GRID[i1[7]]);
+            uint8x16_t v0 = vreinterpretq_u8_u32(vdupq_n_u32((uint32_t)signs[0] | ((uint32_t)signs[1] << 16)));
+            uint8x16_t v1 = vandq_u8(vqtbl1q_u8(v0, mask1_hi), mask2);
+            v0 = vandq_u8(vqtbl1q_u8(v0, mask1_lo), mask2);
+            v0 = vorrq_u8(vceqq_u8(v0, mask2), m1);
+            v1 = vorrq_u8(vceqq_u8(v1, mask2), m1);
+            const int8x16_t s0 = vmulq_s8(vreinterpretq_s8_u8(v0), vreinterpretq_s8_u32(aux0));
+            const int8x16_t s1 = vmulq_s8(vreinterpretq_s8_u8(v1), vreinterpretq_s8_u32(aux1));
+            v0 = vreinterpretq_u8_u32(vdupq_n_u32((uint32_t)signs[2] | ((uint32_t)signs[3] << 16)));
+            v1 = vandq_u8(vqtbl1q_u8(v0, mask1_hi), mask2);
+            v0 = vandq_u8(vqtbl1q_u8(v0, mask1_lo), mask2);
+            v0 = vorrq_u8(vceqq_u8(v0, mask2), m1);
+            v1 = vorrq_u8(vceqq_u8(v1, mask2), m1);
+            signs += 4u;
+            const int8x16_t s2 = vmulq_s8(vreinterpretq_s8_u8(v0), vreinterpretq_s8_u32(aux2));
+            const int8x16_t s3 = vmulq_s8(vreinterpretq_s8_u8(v1), vreinterpretq_s8_u32(aux3));
+            const int32_t sc1 = (int32_t)scales8[ib32 / 2u + 0u];
+            const int32_t sc2 = (int32_t)scales8[ib32 / 2u + 4u];
+            for (int t = 0; t < nt; ++t) {
+                const int8_t *aq = q8p[t] + bi * 256u + 32u * ib32;
+                const int8x16_t a0 = vld1q_s8(aq);
+                const int8x16_t a1 = vld1q_s8(aq + 16u);
+                const int8x16_t a2 = vld1q_s8(aq + 32u);
+                const int8x16_t a3 = vld1q_s8(aq + 48u);
+                const int32x4_t p1 = vdotq_s32(vdotq_s32(vdupq_n_s32(0), s0, a0), s1, a1);
+                const int32x4_t p2 = vdotq_s32(vdotq_s32(vdupq_n_s32(0), s2, a2), s3, a3);
+                sumi1[t] += vaddvq_s32(p1) * sc1;
+                sumi2[t] += vaddvq_s32(p2) * sc2;
+            }
+        }
+        for (int t = 0; t < nt; ++t) {
+            const float d = db * qdp[t][bi];
+            sumf[t] += (double)d * (double)(sumi1[t] + sumi2[t]);
+        }
+    }
+    for (int t = 0; t < nt; ++t) out[t] = (float)sumf[t];
 }
 
 /* Fused ARM NEON dot for Q6_K x q8_K. Centering q6 by -32 avoids bsums. */
