@@ -175,11 +175,62 @@ paths, and **A is the Blood default on production port 8090** (switched
   fan-out). No production change this round: `:8090` still runs
   `qwen4_stack_a16k` (pids 22370/22377) untouched.
 
+### Round 3 build deployed to production A (2027-01-02)
+
+- `qwen4_stack_a16k` on production `:8090` was replaced atomically with the
+  tested round-3 build (sha256
+  `4449881888c8362a044431695e06039bedb08ed93f60b85439b4dca9d281bae3`,
+  same as `qwen4_stack_moe3`). The previous binary is kept at
+  `/data/local/tmp/qwen4chat/qwen4_stack_a16k_rollback_7c745e62` (sha256
+  `7c745e62f22e844dc5447e8713801d3e4a6236a15c59fb2075dccabb01dc3c2a`).
+- Rollback script: `sh /data/local/tmp/qwen4chat/start_a_rollback.sh`; it
+  stops the server from the pid file and starts the backup binary on :8090
+  with the same `kv_a` directory and NPU flags off. `start_a.sh` is unchanged.
+- Production after deploy: pids 30476/30487, `/healthz=ok`. Fixed prompts:
+  short 55 tokens reply `4`, 5.867 tok/s, prefill 9.374 s at 30 °C; long 466
+  tokens reply 18 tokens coherent, 11.389 tok/s, prefill 40.918 s, decode
+  2.655 tok/s at 30-31 °C. Peak RSS 4,268/4,624 MiB, peak temp 31 °C.
+  Logs: `bench/q4pick/fixed_prod_moe3.log`.
+
+### MoE rewrite round 4: one combined per-layer work list (2027-01-02)
+
+- `q4_moe_generic.inc` now replaces the per-expert fan-out with one work list
+  per layer: one parallel gate/up batch over all expert tiles, one hquant
+  batch, one down batch, and one per-token output accumulation batch. Static
+  reusable buffers hold the per-layer pair state. Per-token arithmetic is
+  unchanged: gate and PPL are bit-identical.
+- Gate `count=31` (30 °C, NPU flags on): `sum_nll=139.1996292225017`
+  (drift +1e-13, below 139.2). 256-token PPL: `679.731818901628` (exact).
+- 256-token profile: 29.017 s at 30 °C (`moe3`) -> **28.839 s at 30 °C**
+  (`moe4`, 8.87 tok/s), -0.178 s; final build `moe7` at 31 °C is 29.286 s.
+  `prefill_moe_detail` group 14.371 s -> 14.150 s (30 °C) / 14.181 s
+  (31 °C). The combined generic call itself is 10.408 s at 31 °C, and its
+  timed phases add up exactly: gate/up 6.570 s, down 3.769 s, hquant 0.049 s,
+  acc 0.020 s, build 0.002 s. The remaining gap in `group_ms` is the NPU MoE
+  stream on non-generic layers in this NPU-on test profile (about 3.77 s),
+  not CPU grouping. Route+quant is 0.691 s (router matmul + q8 quant).
+- Fixed server prompts on spare port `:18081` (fresh KV, NPU flags off):
+  short 55 tokens 5.867 -> **5.915 tok/s** at 30 °C (+0.8%, noise); long 466
+  tokens 11.389 -> **11.583 tok/s** at 30-31 °C (+1.7%); decode 2.593 tok/s.
+  Replies matched. The rewrite was not deployed to production; `:8090` still
+  runs the round-3 build (pids 30476/30487).
+- Profile after rewrite (`moe7`, 31 °C, 256 tokens): MoE group 14,872 ms
+  (50.8%), attention 5,280 ms (18.0%; qkv 3,893, softmax 949, out 431,
+  kv write 6.5), norm 5,318 ms (18.2%), head/sampling 3,218 ms (11.0%),
+  remainder 593 ms (2.0%), total 29,286 ms. `prefill_xtype`: IQ3_S 3,851 ms
+  (16.73 gmac/s), IQ2_XXS 2,054 ms, IQ2_XS 1,768 ms, IQ2_S 1,654 ms,
+  IQ4_XS 752 ms, IQ1_M 496 ms, IQ3_XXS 329 ms, IQ1_S 187 ms, Q6_K 120 ms,
+  BF16 313 ms. Logs: `bench/q4pick/gate_a_moe7_count31.log`,
+  `bench/q4pick/profile_a_moe7_256.log`, `bench/q4pick/profile_a_moe4_256.log`,
+  `bench/q4pick/fixed_srv_moe7.log`.
+
 ### Production switch
 
 - A is now the Blood default on `0.0.0.0:8090` (pid file
-  `/data/local/tmp/qwen4chat/qwen4-chat.pid`; server pid 22370, child
-  `qwen4_stack_a16k` pid 22377 after restart). It uses 16k context, q8_0 KV in
+  `/data/local/tmp/qwen4chat/qwen4-chat.pid`; after the round-3 deploy server
+  pid is 30476, child `qwen4_stack_a16k` pid 30487, with rollback binary
+  `/data/local/tmp/qwen4chat/qwen4_stack_a16k_rollback_7c745e62` and
+  `start_a_rollback.sh`; see the round-3 deploy section). It uses 16k context, q8_0 KV in
   `/data/local/tmp/qwen4chat/kv_a`, and A's PLE table
   `/data/local/tmp/q4pick/models/ngram-Q8_0.gguf`.
 - Start/switch script: `sh /data/local/tmp/qwen4chat/start_a.sh`.

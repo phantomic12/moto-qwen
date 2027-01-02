@@ -19881,6 +19881,9 @@ static uint64_t g_moe_gather_ns = 0;
 static uint64_t g_moe_hquant_ns = 0;
 static uint64_t g_moe_gate_ns = 0;
 static uint64_t g_moe_down_ns = 0;
+static uint64_t g_moe_acc_ns = 0;
+static uint64_t g_moe_gen_ns = 0;
+static uint64_t g_moe_grp_build_ns = 0;
 static uint64_t g_moe_spin_gate_ns = 0;
 static uint64_t g_moe_spin_down_ns = 0;
 static uint64_t g_moe_gate_bar = 0;
@@ -19894,7 +19897,7 @@ static int q4_moe_op_idx(int op) {
 void q4_moe_pref_stats_reset(void) {
     g_moe_stat_new = 0; g_moe_stat_experts = 0; g_moe_stat_bytes = 0; g_moe_stat_ns = 0;
     g_moe_quant_ns = 0; g_moe_group_ns = 0; g_moe_gather_ns = 0; g_moe_hquant_ns = 0;
-    g_moe_gate_ns = 0; g_moe_down_ns = 0; g_moe_spin_gate_ns = 0; g_moe_spin_down_ns = 0;
+    g_moe_gate_ns = 0; g_moe_down_ns = 0; g_moe_acc_ns = 0; g_moe_gen_ns = 0; g_moe_grp_build_ns = 0; g_moe_spin_gate_ns = 0; g_moe_spin_down_ns = 0;
     g_moe_gate_bar = 0; g_moe_down_bar = 0;
     memset(g_moe_gt_ns, 0, sizeof g_moe_gt_ns);
     memset(g_moe_dt_ns, 0, sizeof g_moe_dt_ns);
@@ -19918,6 +19921,7 @@ void q4_moe_pref_stats_print(void) {
             (double)g_moe_gate_ns / 1e6, (double)g_moe_down_ns / 1e6,
             (double)g_moe_spin_gate_ns / 1e6, (double)g_moe_spin_down_ns / 1e6,
             (unsigned long long)g_moe_gate_bar, (unsigned long long)g_moe_down_bar);
+    fprintf(stderr, "prefill_moe_gen: acc_ms=%.1f gen_call_ms=%.1f grp_build_ms=%.1f\n", (double)g_moe_acc_ns / 1e6, (double)g_moe_gen_ns / 1e6, (double)g_moe_grp_build_ns / 1e6);
     fprintf(stderr, "prefill_moe_types: IQ1S gate_ms=%.1f gmac=%.1f gmac_s=%.2f | IQ1M gate_ms=%.1f gmac=%.1f gmac_s=%.2f | IQ2XXS gate_ms=%.1f gmac=%.1f gmac_s=%.2f down_ms=%.1f gmac=%.1f gmac_s=%.2f | IQ2XS down_ms=%.1f gmac=%.1f gmac_s=%.2f | tot_ms=%.1f tot_gmac=%.1f tot_gmac_s=%.2f\n",
             (double)g_moe_gt_ns[0] / 1e6, (double)g_moe_gt_tok[0] * 2.0 * 512.0 * 2048.0 / 1e9,
             g_moe_gt_ns[0] ? (double)g_moe_gt_tok[0] * 2.0 * 512.0 * 2048.0 / (double)g_moe_gt_ns[0] : 0.0,
@@ -20502,10 +20506,13 @@ void q4_prefill_moe_layer(uint64_t B, uint64_t il, const uint8_t *w, size_t wlen
         elist[ng++] = e;
         layer_bytes += 2u * gate_stride + down_stride;
     }
+    g_moe_grp_build_ns += q4_now_ns() - t_quant_end;
     if (generic_ty) {
+        uint64_t tg0 = q4_now_ns();
         q4_prefill_moe_generic(B, w, w_gate, w_up, w_down, gate_ty, up_ty, down_ty,
                                gate_stride, down_stride, gate_rb, down_rb,
                                elist, ng, eoff, etok, ew, q8all, qdall, bsall, out);
+        g_moe_gen_ns += q4_now_ns() - tg0;
         ng = 0;
     }
     // Diagnostic dump of all-layer routing and inputs (opt-in, no effect when unset).

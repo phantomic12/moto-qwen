@@ -3715,3 +3715,35 @@ clean KV restored (4 files), clocks `2016000,2803200,3187200`, charge limit
   `gate_a_moe1_count31.log`, `gate_a_moe3_count31.log`,
   `profile_a_moe1_256.log`, `profile_a_moe2_256.log`,
   `profile_a_moe3_256.log`, `fixed_srv_a16k.log`, `fixed_srv_moe3.log`.
+
+### Qwen4 A round 4: production deploy and combined MoE work list (2027-01-02)
+
+- Production `:8090` was switched to the round-3 build `qwen4_stack_a16k`
+  (sha256 `4449881888c8362a044431695e06039bedb08ed93f60b85439b4dca9d281bae3`,
+  same as `moe3`) with `start_a.sh`; the previous binary is kept as
+  `qwen4_stack_a16k_rollback_7c745e62` and `start_a_rollback.sh` restores it on
+  :8090 with the same `kv_a`. Server/child pids 30476/30487, `/healthz=ok`.
+  Production fixed prompts at 30-31 °C: short 55 tokens 5.867 tok/s (9.374 s),
+  long 466 tokens 11.389 tok/s (40.918 s prefill, decode 2.655 tok/s), replies
+  match (`4`; 18-token coherent long reply). Log `bench/q4pick/fixed_prod_moe3.log`.
+- `q4_moe_generic.inc` rewritten to one combined per-layer work list: one
+  parallel gate/up batch over all expert tiles, one hquant batch, one down
+  batch, one per-token output accumulation batch, with static reusable pair
+  buffers. Per-token arithmetic is identical: gate 139.1996292225017 (drift
+  +1e-13) and 256-token PPL 679.731818901628 (exact). 256-token profile
+  29.017 s (`moe3`, 30 °C) -> 28.839 s (`moe4`, 30 °C, 8.87 tok/s); final
+  instrumented build `moe7` at 31 °C is 29.286 s. Generic call at 31 °C is
+  10.408 s (gate/up 6.570 s, down 3.769 s, hquant 0.049 s, acc 0.020 s, build
+  0.002 s); the gap in `group_ms` is the NPU MoE stream on non-generic layers
+  in the NPU-on test profile (about 3.77 s), not CPU grouping; route+quant is
+  0.691 s. Fixed prompts on spare :18081 with NPU off: short 5.867 -> 5.915
+  tok/s (30 °C, noise), long 11.389 -> 11.583 tok/s (30-31 °C, +1.7%).
+- Round-4 profile at 31 °C, 256 tokens: MoE group 14,872 ms (50.8%), attention
+  5,280 ms (18.0%), norm 5,318 ms (18.2%), head/sampling 3,218 ms (11.0%),
+  remainder 593 ms, total 29,286 ms. Per-type `prefill_xtype`: IQ3_S 3,851 ms
+  (16.73 gmac/s), IQ2_XXS 2,054 ms, IQ2_XS 1,768 ms, IQ2_S 1,654 ms,
+  IQ4_XS 752 ms, IQ1_M 496 ms, IQ3_XXS 329 ms, IQ1_S 187 ms, Q6_K 120 ms,
+  BF16 313 ms. The round-4 build was not deployed; `:8090` stays on round-3.
+  Logs: `bench/q4pick/gate_a_moe7_count31.log`,
+  `bench/q4pick/profile_a_moe7_256.log`, `bench/q4pick/profile_a_moe4_256.log`,
+  `bench/q4pick/fixed_srv_moe7.log`.
