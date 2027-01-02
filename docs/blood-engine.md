@@ -3747,3 +3747,33 @@ clean KV restored (4 files), clocks `2016000,2803200,3187200`, charge limit
   Logs: `bench/q4pick/gate_a_moe7_count31.log`,
   `bench/q4pick/profile_a_moe7_256.log`, `bench/q4pick/profile_a_moe4_256.log`,
   `bench/q4pick/fixed_srv_moe7.log`.
+
+### Round 4 deploy and 32k agent test on A (2027-01-02)
+
+- Round 4 was deployed to production `:8090` as `qwen4_stack_a16k`, sha256
+  `0d3e8753d299c5fe2f3da51e3fa278756988f27e55d477413058f01447ede298` (built
+  `MAXSEQ=16384`; log shows `SERVE ready maxseq=16384`), server pid 1761,
+  child pid 1793, `/healthz=ok`. `start_a_rollback.sh` points to the round-3
+  rollback `qwen4_stack_a16k_rollback_44498818` (sha `44498818...`); older
+  rollback `qwen4_stack_a16k_rollback_7c745e62` also remains. Production fixed
+  probes at 30 °C (`bench/q4pick/fixed_prod_r4.log`): short 55 tokens reply `4`,
+  5.77 tok/s, prefill 9.533 s; long 656 tokens 12.217 tok/s prefill (53.695 s),
+  decode 2.817 tok/s, 24-token reply capped while emitting `Reasoning:`, peak
+  RSS 4,759 MiB VmHWM, min MemAvailable 4,538 MiB.
+- Spare-port A binaries were built for maxseq 32768 (`qwen4_stack_r4_32k`, sha
+  `f19fd084...`), 65536 (`qwen4_stack_r4_64k`, sha `0180bea6...`) and 131072
+  (`qwen4_stack_r4_128k`, sha `46af47ca...`). Only 32k ran. The 10-turn coding
+  agent session used fresh q8_0 KV (`kv_agent32`), 4T, NPU off, start 31 °C:
+  28,157 final prompt tokens, 70.1 min total, peak RSS 4,603 MiB (HWM 4,620),
+  min MemAvailable 3,646 MiB, peak battery 40.0 °C, recall turn exact
+  (`apply_promo_v7`, `SAVE10`, floor 0), prefix reuse on turns 2-10.
+- Prefill time is the wall: turn 2 added 20,771 tokens in 2,678.6 s (7.75
+  new tok/s); at 23k-28k context new prefill ran 5.5-5.9 tok/s (turn 8:
+  3,481 tokens in 607.4 s). Thermal service status stayed 0, but CPU
+  scaling_max_freq was capped at 1.670/1.536/1.248 GHz (cpu0/cpu4/cpu7) vs
+  cpuinfo_max 2.016/2.803/3.187 GHz. 64k and 128k were not run: at measured
+  speed 64k is about 3-4 h and 128k much longer. q8_0 did not run out of
+  headroom at 32k; q4_0 and turbo4 were not used or tested. Full tables and
+  transcripts are in `docs/qwen4-128k-agent.md` and `bench/128k_agent/`.
+
+### Production switch

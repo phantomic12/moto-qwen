@@ -224,6 +224,26 @@ paths, and **A is the Blood default on production port 8090** (switched
   `bench/q4pick/profile_a_moe7_256.log`, `bench/q4pick/profile_a_moe4_256.log`,
   `bench/q4pick/fixed_srv_moe7.log`.
 
+### Round 4 deploy to production A (2027-01-02)
+
+- `qwen4_stack_a16k` on production `:8090` was replaced with the round-4
+  build, sha256
+  `0d3e8753d299c5fe2f3da51e3fa278756988f27e55d477413058f01447ede298`, built
+  with `MAXSEQ=16384` (the restart log confirms `SERVE ready maxseq=16384`).
+  Server pid **1761**, child pid **1793**, `/healthz=ok`.
+- Rollback in place: `start_a_rollback.sh` now points at the round-3 binary
+  `/data/local/tmp/qwen4chat/qwen4_stack_a16k_rollback_44498818` (sha256
+  `4449881888c8362a044431695e06039bedb08ed93f60b85439b4dca9d281bae3`); the older
+  `/data/local/tmp/qwen4chat/qwen4_stack_a16k_rollback_7c745e62` is kept too.
+- Production fixed prompts after deploy at 30 °C (`bench/q4pick/fixed_prod_r4.log`):
+  short 55 tokens reply `4`, prefill 9.533 s, **5.77 tok/s**, peak RSS 4,259 MiB,
+  min MemAvailable 4,874 MiB; long 656 tokens prefill 53.695 s, **12.217 tok/s**,
+  decode 2.817 tok/s, 24 reply tokens (hit the 24-token cap while emitting a
+  `Reasoning:` prefix), peak RSS 4,608 / VmHWM 4,759 MiB, min MemAvailable
+  4,538 MiB, peak battery 30 °C.
+- The 64k/128k A test binaries were built but not run as full sessions. The
+  completed 32k agent test and its limits are in `docs/qwen4-128k-agent.md`.
+
 ### Production switch
 
 - A is now the Blood default on `0.0.0.0:8090` (pid file
