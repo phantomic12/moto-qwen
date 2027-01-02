@@ -1,0 +1,24 @@
+2027/01/02 00:29:57 blood child started pid=25511
+2027/01/02 00:29:57 qwen4-chat listening on 127.0.0.1:18081
+chat_template: loaded 11670 bytes from model
+qwen4_stack SERVE ready maxseq=16384
+kv_cache: miss dir=/data/local/tmp/q4pick/kv_a prompt_tokens=24 inproc=0
+serve_prefix: cached=0 lcp=0 reuse=false start=0 np=24
+q4_phase: phase=prefill threads=4 mask=0xff
+blood crash: SIGSEGV (signal 11) addr=0x0
+backtrace:
+  #0 0x60050b9048
+  #1 0x60050b7b60
+  #2 0x60050b6a74
+  #3 0x60050b962c
+  #4 0x6004ffff84
+  #5 0x600500d068
+  #6 0x6005003698
+  #7 0x600501dd1c
+  #8 0x6005025630
+  #9 0x6005064b14
+  #10 0x7f93309a34
+  #11 0x625ce004ff9e68
+  #12 0x1e93fffffffffc
+2027/01/02 00:30:46 POST /chat max_tokens=32 prompt_bytes=133 -> 502: read response header: EOF
+2027/01/02 00:30:46 blood child exited: signal: segmentation fault

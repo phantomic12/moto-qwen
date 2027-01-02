@@ -1,0 +1,7 @@
+[resume] 0/16 chunks already complete on phone, 16 to transfer
+[adb] 8/16 chunks, 0.54 GB, 6.7 MB/s
+[adb] 16/16 chunks, 1.07 GB, 6.8 MB/s
+[join] 16 parts in 1.5s, size=1073741824
+[verify] sha256 on phone for 1073741824 bytes ...
+[verify] phone sha256=d3259503faaa6fe47a7c141bb02384a0fa2528e7075e9eafc18cc6a739e0532e (1.3s) expected=d3259503faaa6fe47a7c141bb02384a0fa2528e7075e9eafc18cc6a739e0532e
+[done] C:/Users/Yoav/q4pick_tmp/bench1g.bin -> /data/local/tmp/q4pick/bench_adb8.bin (1.07 GB) in 157.1s = 6.8 MB/s (adb, workers=8)

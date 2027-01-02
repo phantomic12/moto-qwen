@@ -1,0 +1,49 @@
+[manifest] hashing 21760490208 bytes (C:/Users/Yoav/q4pick_tmp/ngram-Q8_0.gguf) ...
+[manifest] 325 chunks in 20.8s, sha256=86919bde512bb6c2291e0c51fe620b3f50115e305ca5b5c6251dd6fbc9ab1afc
+[resume] 0/325 chunks already complete on phone, 325 to transfer
+[http] serving C:/Users/Yoav/q4pick_tmp/ngram-Q8_0.gguf on 192.168.1.130:18099, workers=8
+[http] wave 1: 8 chunks, 536.9 MB in 77.5s; total 0.54 GB at 6.8 MB/s
+[http] wave 2: 8 chunks, 536.9 MB in 77.4s; total 1.07 GB at 6.9 MB/s
+[http] wave 3: 8 chunks, 536.9 MB in 77.4s; total 1.61 GB at 6.9 MB/s
+[http] wave 4: 8 chunks, 536.9 MB in 77.1s; total 2.15 GB at 6.9 MB/s
+[http] wave 5: 8 chunks, 536.9 MB in 68.3s; total 2.68 GB at 7.1 MB/s
+[http] wave 6: 8 chunks, 536.9 MB in 67.6s; total 3.22 GB at 7.2 MB/s
+[http] wave 7: 8 chunks, 536.9 MB in 65.3s; total 3.76 GB at 7.3 MB/s
+[http] wave 8: 8 chunks, 536.9 MB in 67.5s; total 4.29 GB at 7.4 MB/s
+[http] wave 9: 8 chunks, 536.9 MB in 67.1s; total 4.83 GB at 7.5 MB/s
+[http] wave 10: 8 chunks, 536.9 MB in 69.4s; total 5.37 GB at 7.5 MB/s
+[http] wave 11: 8 chunks, 536.9 MB in 70.4s; total 5.91 GB at 7.5 MB/s
+[http] wave 12: 8 chunks, 536.9 MB in 68.0s; total 6.44 GB at 7.5 MB/s
+[http] wave 13: 8 chunks, 536.9 MB in 66.2s; total 6.98 GB at 7.6 MB/s
+[http] wave 14: 8 chunks, 536.9 MB in 65.9s; total 7.52 GB at 7.6 MB/s
+[http] wave 15: 8 chunks, 536.9 MB in 68.5s; total 8.05 GB at 7.6 MB/s
+[http] wave 16: 8 chunks, 536.9 MB in 67.6s; total 8.59 GB at 7.7 MB/s
+[http] wave 17: 8 chunks, 536.9 MB in 61.4s; total 9.13 GB at 7.7 MB/s
+[http] wave 18: 8 chunks, 536.9 MB in 62.2s; total 9.66 GB at 7.8 MB/s
+[http] wave 19: 8 chunks, 536.9 MB in 61.4s; total 10.20 GB at 7.8 MB/s
+[http] wave 20: 8 chunks, 536.9 MB in 61.9s; total 10.74 GB at 7.8 MB/s
+[http] wave 21: 8 chunks, 536.9 MB in 61.3s; total 11.27 GB at 7.9 MB/s
+[http] wave 22: 8 chunks, 536.9 MB in 60.2s; total 11.81 GB at 7.9 MB/s
+[http] wave 23: 8 chunks, 536.9 MB in 60.6s; total 12.35 GB at 8.0 MB/s
+[http] wave 24: 8 chunks, 536.9 MB in 60.3s; total 12.88 GB at 8.0 MB/s
+[http] wave 25: 8 chunks, 536.9 MB in 62.2s; total 13.42 GB at 8.0 MB/s
+[http] wave 26: 8 chunks, 536.9 MB in 63.4s; total 13.96 GB at 8.0 MB/s
+[http] wave 27: 8 chunks, 536.9 MB in 64.0s; total 14.50 GB at 8.0 MB/s
+[http] wave 28: 8 chunks, 536.9 MB in 66.7s; total 15.03 GB at 8.0 MB/s
+[http] wave 29: 8 chunks, 536.9 MB in 61.0s; total 15.57 GB at 8.1 MB/s
+[http] wave 30: 8 chunks, 536.9 MB in 64.2s; total 16.11 GB at 8.1 MB/s
+[http] wave 31: 8 chunks, 536.9 MB in 62.4s; total 16.64 GB at 8.1 MB/s
+[http] wave 32: 8 chunks, 536.9 MB in 61.5s; total 17.18 GB at 8.1 MB/s
+[http] wave 33: 8 chunks, 536.9 MB in 60.2s; total 17.72 GB at 8.1 MB/s
+[http] wave 34: 8 chunks, 536.9 MB in 60.4s; total 18.25 GB at 8.2 MB/s
+[http] wave 35: 8 chunks, 536.9 MB in 60.5s; total 18.79 GB at 8.2 MB/s
+[http] wave 36: 8 chunks, 536.9 MB in 59.8s; total 19.33 GB at 8.2 MB/s
+[http] wave 37: 8 chunks, 536.9 MB in 59.6s; total 19.86 GB at 8.2 MB/s
+[http] wave 38: 8 chunks, 536.9 MB in 59.4s; total 20.40 GB at 8.2 MB/s
+[http] wave 39: 8 chunks, 536.9 MB in 60.1s; total 20.94 GB at 8.3 MB/s
+[http] wave 40: 8 chunks, 536.9 MB in 60.2s; total 21.47 GB at 8.3 MB/s
+[http] wave 41: 5 chunks, 285.7 MB in 32.7s; total 21.76 GB at 8.3 MB/s
+[join] 325 parts in 64.1s, size=21760490208
+[verify] sha256 on phone for 21760490208 bytes ...
+[verify] phone sha256=86919bde512bb6c2291e0c51fe620b3f50115e305ca5b5c6251dd6fbc9ab1afc (33.6s) expected=86919bde512bb6c2291e0c51fe620b3f50115e305ca5b5c6251dd6fbc9ab1afc
+[done] C:/Users/Yoav/q4pick_tmp/ngram-Q8_0.gguf -> /data/local/tmp/q4pick/models/ngram-Q8_0.gguf (21.76 GB) in 2630.1s = 8.3 MB/s (http, workers=8)

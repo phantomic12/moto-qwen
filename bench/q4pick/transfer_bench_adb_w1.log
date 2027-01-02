@@ -1,0 +1,23 @@
+[manifest] hashing 1073741824 bytes (C:/Users/Yoav/q4pick_tmp/bench1g.bin) ...
+[manifest] 16 chunks in 1.1s, sha256=d3259503faaa6fe47a7c141bb02384a0fa2528e7075e9eafc18cc6a739e0532e
+[resume] 0/16 chunks already complete on phone, 16 to transfer
+[adb] 1/16 chunks, 0.07 GB, 5.5 MB/s
+[adb] 2/16 chunks, 0.13 GB, 5.5 MB/s
+[adb] 3/16 chunks, 0.20 GB, 5.6 MB/s
+[adb] 4/16 chunks, 0.27 GB, 5.7 MB/s
+[adb] 5/16 chunks, 0.34 GB, 5.7 MB/s
+[adb] 6/16 chunks, 0.40 GB, 5.7 MB/s
+[adb] 7/16 chunks, 0.47 GB, 5.7 MB/s
+[adb] 8/16 chunks, 0.54 GB, 5.7 MB/s
+[adb] 9/16 chunks, 0.60 GB, 5.7 MB/s
+[adb] 10/16 chunks, 0.67 GB, 5.7 MB/s
+[adb] 11/16 chunks, 0.74 GB, 5.7 MB/s
+[adb] 12/16 chunks, 0.81 GB, 5.8 MB/s
+[adb] 13/16 chunks, 0.87 GB, 5.8 MB/s
+[adb] 14/16 chunks, 0.94 GB, 5.8 MB/s
+[adb] 15/16 chunks, 1.01 GB, 5.8 MB/s
+[adb] 16/16 chunks, 1.07 GB, 5.8 MB/s
+[join] 16 parts in 1.5s, size=1073741824
+[verify] sha256 on phone for 1073741824 bytes ...
+[verify] phone sha256=d3259503faaa6fe47a7c141bb02384a0fa2528e7075e9eafc18cc6a739e0532e (1.4s) expected=d3259503faaa6fe47a7c141bb02384a0fa2528e7075e9eafc18cc6a739e0532e
+[done] C:/Users/Yoav/q4pick_tmp/bench1g.bin -> /data/local/tmp/q4pick/bench_adb1.bin (1.07 GB) in 185.8s = 5.8 MB/s (adb, workers=1)

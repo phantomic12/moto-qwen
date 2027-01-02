@@ -1,0 +1,8 @@
+[resume] 0/16 chunks already complete on phone, 16 to transfer
+[http] serving C:/Users/Yoav/q4pick_tmp/bench1g.bin on 192.168.1.130:18099, workers=8
+[http] wave 1: 8 chunks, 536.9 MB in 76.3s; total 0.54 GB at 6.9 MB/s
+[http] wave 2: 8 chunks, 536.9 MB in 78.6s; total 1.07 GB at 6.9 MB/s
+[join] 16 parts in 1.7s, size=1073741824
+[verify] sha256 on phone for 1073741824 bytes ...
+[verify] phone sha256=49bc20df15e412a64472421e13fe86ff1c5165e18b2afccf160d4dc19fe68a14 (1.2s) expected=49bc20df15e412a64472421e13fe86ff1c5165e18b2afccf160d4dc19fe68a14
+[done] C:/Users/Yoav/q4pick_tmp/bench1g.bin -> /data/local/tmp/q4pick/bench_http8.bin (1.07 GB) in 156.4s = 6.9 MB/s (http, workers=8)
